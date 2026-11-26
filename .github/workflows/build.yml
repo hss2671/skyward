@@ -11,9 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: The codename of the one device to build for; every device when empty
-        required: false
-        default: ""
+        description: The phone to build for
+        required: true
+        default: sunstone
+        type: choice
+        options:
+          - sunstone
+          - sunstone-2
+          - all
 
 permissions:
   contents: read
@@ -97,7 +102,7 @@ jobs:
         env:
           DEVICE: ${{ inputs.device }}
         run: |
-          if [ -n "$DEVICE" ]; then
+          if [ -n "$DEVICE" ] && [ "$DEVICE" != all ]; then
             test -f "devices/$DEVICE.toml"
             echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_REF_TYPE" = tag ]; then

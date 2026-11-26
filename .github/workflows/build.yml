@@ -104,7 +104,7 @@ jobs:
             # A release is the stone family's alone: the fork carries the
             # phone it was made for, and its kernel is built from sources
             # the upstream repositories do not hold.
-            echo "devices=$(jq -nc '["sunstone"]')" >> "$GITHUB_OUTPUT"
+            echo "devices=$(jq -nc '["sunstone","sunstone-2"]')" >> "$GITHUB_OUTPUT"
           else
             echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           fi

@@ -1,13 +1,12 @@
 name: Build
 
 # Every push is linted and tested, and the recovery is built for every
-# device in devices/, each image zipped. A tag starting with v publishes
-# those zips as a release, each shown as the phone it is for. Run by hand,
-# it can build for one device alone.
+# device in devices/, each image zipped. Run by hand, it builds the phone
+# chosen from a list, and publishes the zips as a release named by the
+# time the build was made.
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       device:
@@ -19,36 +18,34 @@ on:
           - sunstone
           - sunstone-2
           - all
+      publish:
+        description: Publish the built zips as a release
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # A release goes by its tag to whoever downloads it, and a build by the
-  # version built into it, which is what it holds against the newest
-  # release's tag when it looks for an update: a tag naming another
-  # version than the one built would have every phone find an update in
-  # the very build it runs. Such a tag publishes nothing.
-  tag:
-    name: Check that the tag names the version built
-    if: github.ref_type == 'tag'
+  # A build is named by the minute it was made in, in Beijing time:
+  # 202611270115 for the 27th of November 2026, 01:15. The release takes
+  # that name as its tag, so what is downloaded says when it was built.
+  version:
+    name: Name the build by its time
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.now.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Hold the tag against the workspace's version
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
-            exit 1
-          fi
+      - id: now
+        run: echo "version=$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
 
   check:
     name: Lint and test
@@ -105,18 +102,13 @@ jobs:
           if [ -n "$DEVICE" ] && [ "$DEVICE" != all ]; then
             test -f "devices/$DEVICE.toml"
             echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF_TYPE" = tag ]; then
-            # A release is the stone family's alone: the fork carries the
-            # phone it was made for, and its kernel is built from sources
-            # the upstream repositories do not hold.
-            echo "devices=$(jq -nc '["sunstone","sunstone-2"]')" >> "$GITHUB_OUTPUT"
           else
             echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           fi
 
   recovery:
     name: Recovery for ${{ matrix.device }}
-    needs: [tools, devices]
+    needs: [version, tools, devices]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -171,9 +163,9 @@ jobs:
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
-          name="skyward-$version-$DEVICE-$STOCK"
+          name="skyward-$VERSION-$DEVICE-$STOCK"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
@@ -198,8 +190,8 @@ jobs:
 
   release:
     name: Publish the release
-    if: github.ref_type == 'tag'
-    needs: [tag, check, devices, recovery]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [version, check, devices, recovery]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -224,13 +216,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
           DEVICES: ${{ needs.devices.outputs.devices }}
         run: |
           zips=()
           for device in $(jq -r '.[]' <<< "$DEVICES"); do
             config="devices/$device.toml"
             model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
-            zip=$(ls images/skyward-"$GITHUB_REF_NAME"-"$device"-*.zip)
+            zip=$(ls images/skyward-"$VERSION"-"$device"-*.zip)
             zips+=("$zip#$model ($device)")
           done
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS
+          gh release create "$VERSION" --title "$VERSION" --generate-notes "${zips[@]}" images/SHA256SUMS

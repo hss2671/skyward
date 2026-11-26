@@ -123,21 +123,39 @@ jobs:
       - name: Read the stock build the recovery is made on
         id: stock
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
-      - name: Restore the stock recovery
+      - name: Restore the stock image
         id: cache
         uses: actions/cache@v6
         with:
-          path: stock/recovery.img
-          key: stock-recovery-${{ steps.stock.outputs.recovery }}
-      # Only what the recovery partition takes is read of the package,
-      # which is several gigabytes in all.
-      - name: Take the recovery partition out of the stock package
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
-      - name: Check the stock recovery
+          path: stock/stock.img
+          key: stock-image-${{ steps.stock.outputs.recovery }}
+      # Only what the stock partition takes is read of the package, which is
+      # several gigabytes in all; a phone that serves that partition on its
+      # own has only that image fetched.
+      - name: Take the stock image the phone serves on its own
+        if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image != ''
+        env:
+          URL: ${{ steps.stock.outputs.image }}
+        run: |
+          mkdir -p stock
+          python3 -c "import os, urllib.request; urllib.request.urlretrieve(os.environ['URL'], 'stock/stock.img')"
+      - name: Take the stock image out of the stock package
+        if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image == ''
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/stock.img
+      - name: Check the stock image
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
-        run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+        run: echo "$RECOVERY  stock/stock.img" | sha256sum --check
+      # A phone whose recovery is its boot image is built for with the
+      # kernel its sources make, which the configuration names.
+      - name: Take the kernel the recovery is made with
+        if: steps.stock.outputs.kernel != ''
+        env:
+          KERNEL: ${{ steps.stock.outputs.kernel }}
+          SUM: ${{ steps.stock.outputs.kernel_sha256 }}
+        run: |
+          curl -fsSL -o stock/kernel.img "$KERNEL"
+          echo "$SUM  stock/kernel.img" | sha256sum --check
       - name: Pack the recovery
         id: pack
         env:
@@ -146,8 +164,10 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
+          kernel=()
+          if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
-          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+          tools/skyward-pack recovery --stock stock/stock.img "${kernel[@]}" --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"

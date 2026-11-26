@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -84,19 +84,49 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
+    /// The kernel the recovery is built with, where it is not the stock
+    /// image's own: one built from the phone's kernel sources.
+    #[serde(default)]
+    pub kernel: Option<Kernel>,
+}
+
+/// A kernel to build the recovery with, an uncompressed arm64 `Image`, and
+/// where it is on the internet with its SHA-256 to check it against.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Kernel {
+    /// Where the image is downloaded from, over HTTPS.
+    pub url: String,
+    /// The image's SHA-256, in lowercase hex.
+    pub sha256: String,
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
 /// package of it, whose recovery partition the recovery is built on top
-/// of, and that partition as it should come out of the package.
+/// of, and that partition as it should come out of the package; or the
+/// partition's image itself, where it is served on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Stock {
     /// The build's version, such as OS4.0.4.0.XPACNXM.
     pub version: String,
     /// Where the package is downloaded from, over HTTPS.
-    pub package: String,
+    #[serde(default)]
+    pub package: Option<String>,
+    /// Where the partition's image is downloaded from, over HTTPS, on a
+    /// phone whose package is not served or is not the build the phone
+    /// runs.
+    #[serde(default)]
+    pub image: Option<String>,
     /// The recovery partition's SHA-256, in lowercase hex.
     pub recovery: String,
+    /// The partition the recovery is built on: `recovery` where the phone
+    /// keeps one, `boot` on a phone whose recovery is that image's, which
+    /// keeps no recovery partition of its own.
+    #[serde(default = "default_stock_partition")]
+    pub partition: String,
+}
+
+fn default_stock_partition() -> String {
+    "recovery".into()
 }
 
 /// What brings the phone's WLAN up inside a recovery, which loads none of
@@ -580,17 +610,42 @@ impl DeviceConfig {
             }
         }
         if let Some(stock) = &cfg.stock {
-            let name = stock.package.rsplit('/').next().unwrap_or_default();
-            ensure!(
-                stock.package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
-                "[stock] package: {} is not an HTTPS address of the full package of {}",
-                stock.package,
-                stock.version
-            );
+            match (&stock.package, &stock.image) {
+                (Some(package), None) => {
+                    let name = package.rsplit('/').next().unwrap_or_default();
+                    ensure!(
+                        package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
+                        "[stock] package: {package} is not an HTTPS address of the full package of {}",
+                        stock.version
+                    );
+                }
+                (None, Some(image)) => {
+                    let name = image.rsplit('/').next().unwrap_or_default();
+                    ensure!(
+                        image.starts_with("https://") && !name.is_empty() && !stock.version.is_empty(),
+                        "[stock] image: {image} is not an HTTPS address of the image of {}",
+                        stock.version
+                    );
+                }
+                _ => anyhow::bail!("[stock]: exactly one of package and image is named, and the build's version"),
+            }
             ensure!(
                 stock.recovery.len() == 64 && stock.recovery.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
                 "[stock] recovery: {} is not a SHA-256 in lowercase hex",
                 stock.recovery
+            );
+            ensure!(
+                !stock.partition.is_empty() && !stock.partition.contains('/'),
+                "[stock] partition: {} is not a partition's name",
+                stock.partition
+            );
+        }
+        if let Some(kernel) = &cfg.kernel {
+            ensure!(kernel.url.starts_with("https://"), "[kernel] url: {} is not an HTTPS address", kernel.url);
+            ensure!(
+                kernel.sha256.len() == 64 && kernel.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "[kernel] sha256: {} is not a SHA-256 in lowercase hex",
+                kernel.sha256
             );
         }
         if let Some(wlan) = &cfg.wlan {
@@ -820,10 +875,12 @@ mod tests {
             (include_str!("../../../devices/miro.toml"), "OS3.0.305.0.WOMCNXM"),
             (include_str!("../../../devices/annibale.toml"), "OS3.0.307.0.WPKCNXM"),
             (include_str!("../../../devices/warsaw.toml"), "OS3.0.309.0.WHPCNXM"),
+            (include_str!("../../../devices/sunstone.toml"), "OS2.0.6.0.UMQCNXM"),
         ] {
             let stock = DeviceConfig::parse(text).unwrap().stock.expect("a stock build to build on");
             assert_eq!(stock.version, version);
-            assert!(stock.package.ends_with(".zip") && stock.package.contains(&format!("/{version}/")), "{}", stock.package);
+            let package = stock.package.as_deref().expect("a package");
+            assert!(package.ends_with(".zip") && package.contains(&format!("/{version}/")), "{package}");
         }
     }
 
@@ -974,6 +1031,37 @@ mod tests {
         let required = Wlan { firmware: vec![settings.clone(), Firmware { optional: false, ..address.clone() }], ..wlan.clone() };
         assert_eq!(required, ishtar, "the 13 Ultra's chip, driven the same");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn a_phones_recovery_may_be_the_boot_partition_of_an_image_on_its_own() {
+        let hash = "faa425b10231a0cfe2d74ff34f344f032ee2d891ea5e9420bf4e67cd86d622a7";
+        let base = format!("[device]\ncodename = \"x\"\n[stock]\nversion = \"OS1\"\nrecovery = \"{hash}\"\n");
+        let package = DeviceConfig::parse(&format!(
+            "{base}package = \"https://d.example/OS1/x-ota_full-OS1-user-16.0-1.zip\"\n"
+        ))
+        .unwrap();
+        assert_eq!(package.stock.unwrap().partition, "recovery", "the partition every phone keeps, unless named");
+        let boot = DeviceConfig::parse(&format!(
+            "{base}image = \"https://d.example/OS1/boot.img\"\npartition = \"boot\"\n"
+        ))
+        .unwrap();
+        let stock = boot.stock.unwrap();
+        assert_eq!((stock.image.as_deref(), stock.partition.as_str()), (Some("https://d.example/OS1/boot.img"), "boot"));
+        assert!(DeviceConfig::parse(&format!("{base}image = \"https://d.example/OS1/boot.img\"\npackage = \"https://d.example/OS1/x-ota_full-OS1-user-16.0-1.zip\"\n")).is_err(), "one of them");
+        assert!(DeviceConfig::parse(&format!("{base}")).is_err(), "one of them");
+        assert!(DeviceConfig::parse(&format!("{base}image = \"http://d.example/OS1/boot.img\"\n")).is_err(), "over plain HTTP");
+        assert!(DeviceConfig::parse(&format!("{base}image = \"https://d.example/OS1/boot.img\"\npartition = \"by-name/boot\"\n")).is_err(), "not a partition's name");
+    }
+
+    #[test]
+    fn a_kernel_is_fetched_over_https_and_checked_by_its_sum() {
+        let base = "[device]\ncodename = \"x\"\n[kernel]\n";
+        let hash = "bb50a2032324cc382223ed2bca970ba1659171bb580591d7b8cd3a003b8c25eb";
+        assert!(DeviceConfig::parse(&format!("{base}url = \"https://d.example/Image\"\nsha256 = \"{hash}\"\n")).unwrap().kernel.is_some());
+        assert!(DeviceConfig::parse(&format!("{base}url = \"http://d.example/Image\"\nsha256 = \"{hash}\"\n")).is_err());
+        assert!(DeviceConfig::parse(&format!("{base}url = \"https://d.example/Image\"\nsha256 = \"{}\"\n", hash.to_uppercase())).is_err());
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().kernel.is_none());
     }
 
     #[test]

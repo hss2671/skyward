@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -1049,7 +1049,7 @@ mod tests {
         let stock = boot.stock.unwrap();
         assert_eq!((stock.image.as_deref(), stock.partition.as_str()), (Some("https://d.example/OS1/boot.img"), "boot"));
         assert!(DeviceConfig::parse(&format!("{base}image = \"https://d.example/OS1/boot.img\"\npackage = \"https://d.example/OS1/x-ota_full-OS1-user-16.0-1.zip\"\n")).is_err(), "one of them");
-        assert!(DeviceConfig::parse(&format!("{base}")).is_err(), "one of them");
+        assert!(DeviceConfig::parse(&base).is_err(), "one of them");
         assert!(DeviceConfig::parse(&format!("{base}image = \"http://d.example/OS1/boot.img\"\n")).is_err(), "over plain HTTP");
         assert!(DeviceConfig::parse(&format!("{base}image = \"https://d.example/OS1/boot.img\"\npartition = \"by-name/boot\"\n")).is_err(), "not a partition's name");
     }

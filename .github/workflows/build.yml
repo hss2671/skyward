@@ -1,23 +1,19 @@
 name: Build
 
 # Every push is linted and tested, and the recovery is built for every
-# device in devices/, each image zipped. Run by hand, it builds the phone
-# chosen from a list, and publishes the zips as a release named by the
-# time the build was made.
+# device in devices/, each image zipped. Run by hand, it builds the phones
+# whose codenames are typed in, separated by commas, and can publish the
+# zips as a release.
 on:
   push:
     branches: ["**"]
   workflow_dispatch:
     inputs:
       device:
-        description: The phone to build for
-        required: true
-        default: sunstone
-        type: choice
-        options:
-          - sunstone
-          - sunstone-2
-          - all
+        description: The phones to build for, codenames separated by commas; every phone when empty
+        required: false
+        default: sunstone,sunstone-2
+        type: string
       publish:
         description: Publish the built zips as a release
         required: false
@@ -35,18 +31,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # A build is named by the minute it was made in, in Beijing time:
-  # 202611270115 for the 27th of November 2026, 01:15. The release takes
-  # that name as its tag, so what is downloaded says when it was built.
-  version:
-    name: Name the build by its time
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.now.outputs.version }}
-    steps:
-      - id: now
-        run: echo "version=$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
-
   check:
     name: Lint and test
     runs-on: ubuntu-24.04
@@ -99,16 +83,27 @@ jobs:
         env:
           DEVICE: ${{ inputs.device }}
         run: |
-          if [ -n "$DEVICE" ] && [ "$DEVICE" != all ]; then
-            test -f "devices/$DEVICE.toml"
-            echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
+          if [ -n "$DEVICE" ]; then
+            list=()
+            for device in $(echo "$DEVICE" | tr ',' ' '); do
+              if [ -f "devices/$device.toml" ]; then
+                list+=("$device")
+              else
+                echo "::warning::devices/$device.toml is not there; skipping $device"
+              fi
+            done
+            if [ ${#list[@]} -eq 0 ]; then
+              echo "::error::none of the phones named are in devices/"
+              exit 1
+            fi
+            echo "devices=$(printf '%s\n' "${list[@]}" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           else
             echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           fi
 
   recovery:
     name: Recovery for ${{ matrix.device }}
-    needs: [version, tools, devices]
+    needs: [tools, devices]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -163,9 +158,9 @@ jobs:
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          name="skyward-$VERSION-$DEVICE-$STOCK"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          name="skyward-$version-$DEVICE-$STOCK"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
@@ -191,7 +186,7 @@ jobs:
   release:
     name: Publish the release
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [version, check, devices, recovery]
+    needs: [check, devices, recovery]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -216,14 +211,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
           DEVICES: ${{ needs.devices.outputs.devices }}
         run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          built=$(TZ=Asia/Shanghai date +%Y%m%d%H%M)
           zips=()
           for device in $(jq -r '.[]' <<< "$DEVICES"); do
             config="devices/$device.toml"
             model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
-            zip=$(ls images/skyward-"$VERSION"-"$device"-*.zip)
+            zip=$(ls images/skyward-"$version"-"$device"-*.zip)
             zips+=("$zip#$model ($device)")
           done
-          gh release create "$VERSION" --title "$VERSION" --generate-notes "${zips[@]}" images/SHA256SUMS
+          gh release create "$version" --title "$version" --notes "构建时间: $built" "${zips[@]}" images/SHA256SUMS

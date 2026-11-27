@@ -160,7 +160,8 @@ jobs:
           STOCK: ${{ steps.stock.outputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
-          name="skyward-$version-$DEVICE-$STOCK"
+          model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "devices/$DEVICE.toml" | tr ' ' '-')
+          name="skyward-$version-$model-$STOCK"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
@@ -218,8 +219,8 @@ jobs:
           zips=()
           for device in $(jq -r '.[]' <<< "$DEVICES"); do
             config="devices/$device.toml"
-            model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
-            zip=$(ls images/skyward-"$version"-"$device"-*.zip)
+            model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config" | tr ' ' '-')
+            zip=$(ls images/skyward-"$version"-"$model"-*.zip)
             zips+=("$zip#$model ($device)")
           done
           gh release create "$version" --title "$version" --notes "构建时间: $built" "${zips[@]}" images/SHA256SUMS

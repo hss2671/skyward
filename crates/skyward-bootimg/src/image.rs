@@ -167,7 +167,7 @@ mod tests {
     fn v2_image() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        for w in [4u32, 0x8000, 8, 0x1000000, 0, 0x1000000, 0x100, 4096, 2, 0x1a00011a] {
+        for w in [4u32, 0x8000, 4, 0x1000000, 0, 0x1000000, 0x100, 4096, 2, 0x1a00011a] {
             out.extend_from_slice(&w.to_le_bytes());
         }
         out.resize(4096, 0);

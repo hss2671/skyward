@@ -1,0 +1,38 @@
+[device]
+codename = "vangogh"
+brand = "Xiaomi"
+model = "小米10青春版"
+ab = false
+soc = { hans = "骁龙®765G 5G移动平台", hant = "Snapdragon® 765G 5G 行動平台", en = "Snapdragon® 765G 5G Mobile Platform" }
+os_version_prop = "ro.build.version.incremental"
+
+[display]
+width = 1080
+height = 2400
+density = 440
+diagonal = 6.57
+
+[modules]
+sources = ["vendor"]
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The baseband's settings, with the phone's own identity, and the sensors'
+# calibration.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+
+# The stock build the recovery is made on is not named here: the phone's
+# last system, V13.0.9.0.SJVCNXM, comes in a block update package, which
+# holds no recovery partition (its recovery image is the fastboot ROM's)
+# and no payload.bin, the only package form skyward-pack reads. To build
+# for this phone, take its stock recovery image from the fastboot ROM and
+# put it where the build can fetch it whole, then name it here as
+#
+# [stock]
+# version = "V13.0.9.0.SJVCNXM"
+# image = "https://example.invalid/vangogh/recovery.img"
+# recovery = "<its SHA-256, in lowercase hex>"
+# partition = "recovery"

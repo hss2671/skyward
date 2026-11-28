@@ -98,7 +98,12 @@ jobs:
             fi
             echo "devices=$(printf '%s\n' "${list[@]}" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           else
-            echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+            # A phone whose configuration names no stock build cannot be
+            # built for yet; it waits for one.
+            built=$(for config in devices/*.toml; do
+              grep -q '^\[stock\]' "$config" && basename -s .toml "$config"
+            done | jq -R . | jq -sc .)
+            echo "devices=$built" >> "$GITHUB_OUTPUT"
           fi
 
   recovery:

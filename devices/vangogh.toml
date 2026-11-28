@@ -24,15 +24,12 @@ server = "https://update.miui.com/updates/miotaV3.php"
 [backup]
 efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
 
-# The stock build the recovery is made on is not named here: the phone's
-# last system, V13.0.9.0.SJVCNXM, comes in a block update package, which
-# holds no recovery partition (its recovery image is the fastboot ROM's)
-# and no payload.bin, the only package form skyward-pack reads. To build
-# for this phone, take its stock recovery image from the fastboot ROM and
-# put it where the build can fetch it whole, then name it here as
-#
-# [stock]
-# version = "V13.0.9.0.SJVCNXM"
-# image = "https://example.invalid/vangogh/recovery.img"
-# recovery = "<its SHA-256, in lowercase hex>"
-# partition = "recovery"
+# The stock build the recovery is made on: the Chinese system's
+# V13.0.9.0.SJVCNXM. Its update package is block based and holds no
+# recovery partition, so the phone's stock recovery image is kept in this
+# tree, compressed as it is 128 MiB whole, and fetched from there.
+[stock]
+version = "V13.0.9.0.SJVCNXM"
+image = "https://raw.githubusercontent.com/hss2671/skyward/main/stock/vangogh/recovery.img.xz"
+recovery = "1632863a6c5893f9d36099051a18c1052adead69483dc58318f5d3bb53be6cef"
+partition = "recovery"

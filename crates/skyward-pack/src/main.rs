@@ -315,11 +315,11 @@ fn list(image: &Path) -> Result<()> {
     let img = BootImage::read(image)?;
     let h = &img.header;
     println!(
-        "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
+        "header v{}  kernel {} bytes  ramdisk {} bytes  {}",
+        h.version(),
         img.kernel.len(),
         img.ramdisk.len(),
-        h.osversionpatch
+        h.os_version()
     );
     if img.ramdisk.is_empty() {
         return Ok(());

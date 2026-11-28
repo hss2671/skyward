@@ -140,7 +140,21 @@ jobs:
           URL: ${{ steps.stock.outputs.image }}
         run: |
           mkdir -p stock
-          python3 -c "import os, urllib.request; urllib.request.urlretrieve(os.environ['URL'], 'stock/stock.img')"
+          python3 - <<'PY'
+          import lzma, os, urllib.request
+          path = "stock/stock.download"
+          urllib.request.urlretrieve(os.environ["URL"], path)
+          with open(path, "rb") as f:
+              packed = f.read(6) == b"\xfd7zXZ\x00"
+          if packed:
+              with open(path, "rb") as f:
+                  data = lzma.decompress(f.read())
+              with open("stock/stock.img", "wb") as f:
+                  f.write(data)
+              os.remove(path)
+          else:
+              os.replace(path, "stock/stock.img")
+          PY
       - name: Take the stock image out of the stock package
         if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image == ''
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/stock.img

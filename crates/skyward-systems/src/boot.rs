@@ -6,7 +6,7 @@
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use skyward_block::area::Area;
-use skyward_bootimg::{lz4_legacy, BootImage, Ramdisk};
+use skyward_bootimg::{lz4_legacy, BootImage, Head, Ramdisk};
 
 /// Where the program finds what to start, in the ramdisk.
 pub const START: &str = "skyward/system.toml";
@@ -110,13 +110,13 @@ pub(crate) mod tests {
     /// A version 4 init_boot image with `ramdisk` and no kernel, filling a
     /// partition of a MiB.
     pub fn template(ramdisk: &[u8]) -> Vec<u8> {
-        let header = HeaderV3 {
+        let header = Head::V3(HeaderV3 {
             kernel_size: 0,
             ramdisk_size: ramdisk.len() as u32,
             osversionpatch: OsVersionPatch(0),
             cmdline: Box::new([0; 1536]),
             v4_signature_size: Some(0),
-        };
+        });
         let mut image = BootImage { header, kernel: Vec::new(), ramdisk: ramdisk.to_vec() }.to_bytes().unwrap();
         image.resize(1 << 20, 0);
         image
@@ -136,7 +136,7 @@ pub(crate) mod tests {
     fn the_new_ramdisk_starts_the_program_with_what_it_starts_beside_it() {
         let image = init_boot(&template(b"stock"), b"program", &start()).unwrap();
         let back = BootImage::parse(&image).unwrap();
-        assert_eq!(back.header.header_version(), 4);
+        assert_eq!(back.header.version(), 4);
         assert!(back.kernel.is_empty());
         let found = entries(&back.ramdisk);
         let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
@@ -180,7 +180,7 @@ pub(crate) mod tests {
         // As the store and the partition hold it: zeros to the partition's end.
         made.resize(made.len() + 8192, 0);
         let again = BootImage::parse(&with_program(&made, None, b"new program", &start()).unwrap()).unwrap();
-        assert_eq!((again.header.header_version(), again.kernel.len()), (4, 0), "still an init_boot image");
+        assert_eq!((again.header.version(), again.kernel.len()), (4, 0), "still an init_boot image");
         let found = entries(&again.ramdisk);
         assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), [INIT, "skyward", START]);
         assert_eq!(found[0].1, b"new program");

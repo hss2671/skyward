@@ -465,7 +465,7 @@ mod tests {
                 cmdline: Box::new([0; 1536]),
                 v4_signature_size: (version == 4).then_some(0),
             };
-            let image = BootImage { header: Header::V3(h), kernel: Vec::new(), ramdisk: b"rd!".to_vec() };
+            let image = BootImage { header: Header::V3(h), kernel: Vec::new(), ramdisk: b"rd!".to_vec(), dtbo: Vec::new(), dtb: Vec::new() };
             let back = BootImage::parse(&image.to_bytes().unwrap()).unwrap();
             assert_eq!(back.header.header_version(), version);
             assert_eq!(back.ramdisk, b"rd!");

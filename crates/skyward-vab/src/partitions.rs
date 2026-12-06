@@ -69,8 +69,14 @@ fn bytes(p: &Partition) -> u64 {
 /// Map partition `p` from super read-only with device-mapper and mount it
 /// over its point. A device that does not mount is removed again.
 fn map_and_mount(p: &Partition, devices: &[(u32, u32)], slot: Slot) -> Result<Mounted> {
+    map_and_mount_named(p, devices, base(p, slot))
+}
+
+/// The same, for a super that has no slots: the partition's name is all it
+/// has, and the point is read off that.
+fn map_and_mount_named(p: &Partition, devices: &[(u32, u32)], base: &str) -> Result<Mounted> {
     let device = dm::create(&p.name, &targets(p, devices), true)?;
-    let mount_point = mount_point(base(p, slot));
+    let mount_point = mount_point(base);
     let mounted = (|| -> Result<String> {
         fs::create_dir_all(&mount_point).with_context(|| format!("create {}", mount_point.display()))?;
         Ok(mount::mount_ro_over(&device, &mount_point).with_context(|| format!("mount {}", p.name))?.to_string())
@@ -137,6 +143,33 @@ pub fn mount_partitions(slot: Slot) -> Result<Mounts> {
             _ => map_and_mount(p, &devices, slot)?,
         };
         mounts.partitions.push(mounted);
+    }
+    Ok(mounts)
+}
+
+/// Map and mount the logical partitions of a super with one set of
+/// partitions, whose names carry no slot suffix.
+pub fn mount_partitions_single() -> Result<Mounts> {
+    let super_dev = super_device();
+    let md = skyward_lp::read(&super_dev, 0)?;
+    let devices = block_devices(&md, &super_dev)?;
+    let mut mounts = Mounts { partitions: Vec::new(), damaged: md.damaged.clone() };
+    for p in md
+        .partitions
+        .iter()
+        .filter(|p| !p.extents.is_empty() && p.attributes & ATTR_DISABLED == 0)
+    {
+        let mapped = Path::new("/dev/block/mapper").join(&p.name);
+        if mapped.exists() {
+            let mount_point = mount_point(&p.name);
+            fs::create_dir_all(&mount_point).with_context(|| format!("create {}", mount_point.display()))?;
+            let filesystem = mount::mount_ro_over(&mapped, &mount_point)
+                .with_context(|| format!("mount {}", p.name))?
+                .to_string();
+            mounts.partitions.push(Mounted { partition: p.name.clone(), device: mapped, mount_point, filesystem });
+            continue;
+        }
+        mounts.partitions.push(map_and_mount_named(p, &devices, &p.name)?);
     }
     Ok(mounts)
 }

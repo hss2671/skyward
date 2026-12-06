@@ -971,6 +971,19 @@ fn recovery() -> Result<()> {
 #[cfg(target_os = "android")]
 fn prepare(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>) -> Result<Vec<skyward_config::Service>> {
     let Some(slot) = slot else {
+        // A phone with one set of partitions may still keep them in super,
+        // mapped here since its first stage leaves that to the recovery.
+        match skyward_vab::mount_partitions_single() {
+            Ok(mounts) => {
+                for d in &mounts.damaged {
+                    skyward_sys::kmsg(&format!("super: {d}"))?;
+                }
+                for m in &mounts.partitions {
+                    skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
+                }
+            }
+            Err(e) => skyward_sys::kmsg(&format!("super not mapped: {e:#}"))?,
+        }
         // Real partitions come from the recovery table, with no super or
         // slot suffix. Keep /system available to the recovery itself.
         for name in ["system", "vendor"] {

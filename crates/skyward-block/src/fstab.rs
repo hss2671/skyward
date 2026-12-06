@@ -160,7 +160,7 @@ pub fn device(entry: &Entry) -> Result<String> {
         true => format!("{}{}", entry.device, crate::slot_suffix()?.with_context(|| format!("{} is of a slot, and the phone has none", entry.device))?),
         false => entry.device.clone(),
     };
-    if Path::new(&path).exists() {
+    if Path::new(&path).is_absolute() && Path::new(&path).exists() {
         return Ok(path);
     }
     let name = Path::new(&path).file_name().with_context(|| format!("{path} names no partition"))?;
@@ -168,7 +168,13 @@ pub fn device(entry: &Entry) -> Result<String> {
     if by_name.exists() {
         return Ok(by_name.to_string_lossy().into_owned());
     }
-    anyhow::bail!("neither {path} nor {} is here", by_name.display())
+    // A logical partition lives in super: first-stage init maps it here, and
+    // a phone whose table names it by its bare name reaches it this way.
+    let mapper = Path::new("/dev/block/mapper").join(name);
+    if mapper.exists() {
+        return Ok(mapper.to_string_lossy().into_owned());
+    }
+    anyhow::bail!("neither {path} nor {} nor {} is here", by_name.display(), mapper.display())
 }
 
 /// One partition the recovery can put a filesystem on, with every way the

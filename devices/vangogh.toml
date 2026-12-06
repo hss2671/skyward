@@ -36,5 +36,5 @@ efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
 # length in milliseconds and its activate file starts that drive.
 [haptics]
 timed = "/sys/bus/i2c/devices/3-005a"
-drive = 40
-strength = { lightest = 0.3, strongest = 1.0 }
+drive = 160
+strength = { lightest = 0.5, strongest = 1.0 }

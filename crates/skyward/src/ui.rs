@@ -228,12 +228,14 @@ fn normal_max(max: u32) -> Result<u32> {
             .map_err(|_| anyhow!("{} is not one cell", path.display()))?;
         Ok(u32::from_be_bytes(cell))
     };
-    let (normal, full) = NORMAL_MAX
+    // An older panel may give none of them: its brightness is run over the
+    // whole range the backlight class reports, so that range is the answer.
+    let Some((normal, full)) = NORMAL_MAX
         .iter()
         .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| {
-            format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}")
-        })?;
+    else {
+        return Ok(max);
+    };
     let (normal, full) = (cell(normal)?, cell(full)?);
     ensure!(
         normal > 0 && normal <= full,

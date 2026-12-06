@@ -1,9 +1,9 @@
 [device]
 codename = "vangogh"
 brand = "Xiaomi"
-model = "小米10青春版"
+model = "Mi 10 Lite Zoom"
 ab = false
-soc = { hans = "骁龙®765G 5G移动平台", hant = "Snapdragon® 765G 5G 行動平台", en = "Snapdragon® 765G 5G Mobile Platform" }
+soc = { hans = "高通骁龙 765G", hant = "高通驍龍 765G", en = "Qualcomm Snapdragon 765G" }
 os_version_prop = "ro.build.version.incremental"
 
 [display]

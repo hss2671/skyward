@@ -205,8 +205,7 @@ jobs:
           STOCK: ${{ steps.stock.outputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
-          model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "devices/$DEVICE.toml" | tr ' ' '-')
-          name="skyward-$model-$DEVICE-$version"
+          name="skyward-$DEVICE-$version"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
@@ -265,7 +264,7 @@ jobs:
             device=$(basename "$config" .toml)
             model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
             model_name=$(echo "$model" | tr ' ' '-')
-            zip=$(ls images/skyward-"$model_name"-"$device"-*.zip)
+            zip=$(ls images/skyward-"$device"-*.zip)
             zips+=("$zip#$model ($device)")
           done
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS

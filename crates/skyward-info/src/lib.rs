@@ -318,7 +318,19 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
 /// The system can use either the old root or system-as-root layout.
 pub fn legacy_installed_props() -> Result<HashMap<String, String>> {
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
-    for file in ["/system_root/build.prop", "/system_root/system/build.prop", "/vendor/default.prop", "/vendor/build.prop"] {
+    for file in [
+        // init's order: system, then vendor, then product overrides.
+        "/system_root/build.prop",
+        "/system_root/system/build.prop",
+        "/mnt/system/build.prop",
+        "/mnt/system/system/build.prop",
+        "/vendor/default.prop",
+        "/vendor/build.prop",
+        "/mnt/vendor/default.prop",
+        "/mnt/vendor/build.prop",
+        "/product/etc/build.prop",
+        "/mnt/product/etc/build.prop",
+    ] {
         let path = Path::new(file);
         if path.is_file() {
             rsproperties::load_properties_from_file(path, None, "u:r:init:s0", &mut props)

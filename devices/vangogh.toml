@@ -11,6 +11,9 @@ width = 1080
 height = 2400
 density = 440
 diagonal = 6.57
+# The 4.19 display driver does not come back from a full power-down: the
+# screen rests in low-power mode instead, and only the backlight goes out.
+keep_powered = true
 
 [modules]
 sources = ["vendor"]

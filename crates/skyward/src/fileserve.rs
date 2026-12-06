@@ -764,9 +764,9 @@ fn listing(dir: &File, relative: &Path) -> Result<String> {
                 walked.push('/');
             }
             walked.push_str(part);
+            let href = format!("/{}", url_encode(&walked));
             crumbs.push_str(&format!(
-                " <span>/</span> <a href=\"{}/\">{}</a>",
-                format!("/{}", url_encode(&walked)),
+                " <span>/</span> <a href=\"{href}\">{}</a>",
                 html_escape(part)
             ));
         }

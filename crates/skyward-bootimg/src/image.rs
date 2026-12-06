@@ -17,6 +17,10 @@ pub struct BootImage {
     pub header: Header,
     pub kernel: Vec<u8>,
     pub ramdisk: Vec<u8>,
+    /// The recovery DTBO section a version 1 or 2 image may carry.
+    pub dtbo: Vec<u8>,
+    /// The device tree blob section a version 2 image may carry.
+    pub dtb: Vec<u8>,
 }
 
 fn section(bytes: &[u8], at: usize, len: u32, what: &str) -> Result<Vec<u8>> {
@@ -39,12 +43,7 @@ fn page(header: &Header) -> Result<usize> {
 fn supported(header: &Header) -> Result<()> {
     if let Header::V0(h) = header {
         ensure!(h.second_bootloader_size == 0, "second-stage bootloader sections are not supported");
-        let (dtbo, dtb) = match h.versioned {
-            HeaderV0Versioned::V0 => (0, 0),
-            HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => (recovery_dtbo_size, 0),
-            HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => (recovery_dtbo_size, dtb_size),
-        };
-        ensure!(dtbo == 0 && dtb == 0, "separate recovery DTBO/DTB sections are not supported; appended kernel DTBs are preserved");
+        // The DTBO and DTB sections are kept as they are.
     }
     Ok(())
 }
@@ -84,7 +83,26 @@ impl BootImage {
         supported(&header)?;
         let (kernel_at, ramdisk_at) = positions(&header);
         let (kernel_len, ramdisk_len) = sizes(&header);
-        let end = ramdisk_at.checked_add(ramdisk_len as usize).context("ramdisk size overflow")?;
+        let kernel = section(bytes, kernel_at, kernel_len, "kernel")?;
+        let ramdisk = section(bytes, ramdisk_at, ramdisk_len, "ramdisk")?;
+        let mut end = ramdisk_at.checked_add(ramdisk_len as usize).context("ramdisk size overflow")?;
+        let (dtbo, dtb) = match &header {
+            Header::V0(h) => {
+                let (dtbo_len, dtb_len) = match h.versioned {
+                    HeaderV0Versioned::V0 => (0, 0),
+                    HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => (recovery_dtbo_size, 0),
+                    HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => (recovery_dtbo_size, dtb_size),
+                };
+                let dtbo = section(bytes, h.recovery_dtbo_position(), dtbo_len, "recovery dtbo")?;
+                if dtbo_len > 0 { end = h.recovery_dtbo_position() + dtbo_len as usize; }
+                let dtb = match (h.dtb_position(), dtb_len) {
+                    (Some(at), len) if len > 0 => { end = at + len as usize; section(bytes, at, len, "dtb")? }
+                    _ => Vec::new(),
+                };
+                (dtbo, dtb)
+            }
+            Header::V3(_) => (Vec::new(), Vec::new()),
+        };
         let after = end.div_ceil(pg).checked_mul(pg).context("image size overflow")?;
         if matches!(&header, Header::V0(_)) {
             // Header versions and verified-boot versions are independent:
@@ -100,9 +118,7 @@ impl BootImage {
             ensure!(tail.iter().all(|&b| b == 0) || boot_signature(tail, after).is_some(),
                 "unrecognised data after the legacy ramdisk");
         }
-        let kernel = section(bytes, kernel_at, kernel_len, "kernel")?;
-        let ramdisk = section(bytes, ramdisk_at, ramdisk_len, "ramdisk")?;
-        Ok(BootImage { header, kernel, ramdisk })
+        Ok(BootImage { header, kernel, ramdisk, dtbo, dtb })
     }
 
     /// The image with sizes taken from its parts. A version 4 header keeps its
@@ -114,14 +130,30 @@ impl BootImage {
             Header::V0(h) => {
                 h.kernel_size = u32::try_from(self.kernel.len()).context("kernel size")?;
                 h.ramdisk_size = u32::try_from(self.ramdisk.len()).context("ramdisk size")?;
+                let dtbo_size = u32::try_from(self.dtbo.len()).context("recovery dtbo size")?;
+                let dtb_size = u32::try_from(self.dtb.len()).context("dtb size")?;
+                match &mut h.versioned {
+                    HeaderV0Versioned::V0 => {}
+                    HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => *recovery_dtbo_size = dtbo_size,
+                    HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size: size, .. } => {
+                        *recovery_dtbo_size = dtbo_size;
+                        *size = dtb_size;
+                    }
+                }
                 let mut hash = Sha1::new();
                 hash.update(&self.kernel);
                 hash.update(h.kernel_size.to_le_bytes());
                 hash.update(&self.ramdisk);
                 hash.update(h.ramdisk_size.to_le_bytes());
                 hash.update(0u32.to_le_bytes()); // second stage size, including when absent
-                if h.header_version() >= 1 { hash.update(0u32.to_le_bytes()); }
-                if h.header_version() >= 2 { hash.update(0u32.to_le_bytes()); }
+                if h.header_version() >= 1 {
+                    hash.update(&self.dtbo);
+                    hash.update(dtbo_size.to_le_bytes());
+                }
+                if h.header_version() >= 2 {
+                    hash.update(&self.dtb);
+                    hash.update(dtb_size.to_le_bytes());
+                }
                 h.hash_digest = [0; 32];
                 h.hash_digest[..20].copy_from_slice(&hash.finalize());
             }
@@ -139,6 +171,10 @@ impl BootImage {
         out.extend_from_slice(&self.kernel);
         pad(&mut out, pg);
         out.extend_from_slice(&self.ramdisk);
+        pad(&mut out, pg);
+        out.extend_from_slice(&self.dtbo);
+        pad(&mut out, pg);
+        out.extend_from_slice(&self.dtb);
         pad(&mut out, pg);
         Ok(out)
     }

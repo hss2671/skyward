@@ -28,6 +28,7 @@ fn patch(elf: &mut [u8], interpreter: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn stage(program: &str, loader: &str) -> Result<PathBuf> {
     ensure!(Path::new(loader).is_absolute() && Path::new(loader).is_file(), "installed interpreter is missing: {loader}");
     let mut elf = fs::read(program).with_context(|| format!("read {program} for RAM interpreter staging"))?;

@@ -327,9 +327,7 @@ mod tests {
     fn wireless_transfer_is_opt_in_and_keeps_no_stale_address() {
         let empty = Settings::read("{}").unwrap();
         assert!(!empty.file_serve);
-        let mut state = State::default();
-        state.file_serve = true;
-        state.file_serve_url = Some("http://192.168.1.2:8080/".into());
+        let state = State { file_serve: true, file_serve_url: Some("http://192.168.1.2:8080/".into()), ..Default::default() };
         let text = Settings::of(&state).text();
         assert!(!text.contains("192.168.1.2"));
         let mut restored = State::default();

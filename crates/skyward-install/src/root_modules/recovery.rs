@@ -75,11 +75,11 @@ impl Install {
         for m in Store::new(adb).read()? {
             for tree in ["modules", "modules_update"] {
                 let path = adb.join(tree).join(&m.id);
-                if let Some(dir) = open_dir(&path)? {
-                    if let Some(prop) = property(&dir)? {
-                        ensure!(prop_field(&prop, "metamodule").is_none_or(|v| !matches!(v, "1" | "true")),
-                            "KernelSU metamodule detected; use its Android installer");
-                    }
+                if let Some(dir) = open_dir(&path)?
+                    && let Some(prop) = property(&dir)?
+                {
+                    ensure!(prop_field(&prop, "metamodule").is_none_or(|v| !matches!(v, "1" | "true")),
+                        "KernelSU metamodule detected; use its Android installer");
                 }
             }
         }

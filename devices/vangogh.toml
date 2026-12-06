@@ -1,7 +1,7 @@
 [device]
 codename = "vangogh"
 brand = "Xiaomi"
-model = "Mi 10 Lite Zoom"
+model = "Xiaomi 10 Lite Zoom"
 ab = false
 soc = { hans = "高通骁龙 765G", hant = "高通驍龍 765G", en = "Qualcomm Snapdragon 765G" }
 os_version_prop = "ro.build.version.incremental"

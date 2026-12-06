@@ -31,3 +31,10 @@ server = "https://update.miui.com/updates/miotaV3.php"
 
 [backup]
 efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+
+# The AW8624 motor driver plays a timed drive: its duration file takes the
+# length in milliseconds and its activate file starts that drive.
+[haptics]
+timed = "/sys/bus/i2c/devices/3-005a"
+drive = 40
+strength = { lightest = 0.3, strongest = 1.0 }

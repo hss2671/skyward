@@ -523,7 +523,7 @@ fn inherit_storage_metadata(file: &File, parent: &File) -> io::Result<()> {
     if unsafe { libc::fstatfs(parent.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let kind: u64 = unsafe { stat.assume_init() }.f_type.into();
+    let kind = unsafe { stat.assume_init() }.f_type;
     if [0x4d44, 0x2011_bab0, 0x6573_5546, 0x5dca_2df5].contains(&kind) {
         return Ok(());
     }

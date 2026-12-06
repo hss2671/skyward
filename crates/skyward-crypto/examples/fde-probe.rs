@@ -39,10 +39,10 @@ fn main() -> anyhow::Result<()> {
         let code = read.i32()?; println!("key characteristics={code}");
         if code == 0 {
             let frames=read.pointed()?;
-            for (label, frame) in ["software","hardware"].iter().zip(frames.chunks_exact(16)) {
+            for (label, frame) in ["software","hardware"].iter().zip(frames.as_chunks::<16>().0) {
                 let count=u32::from_le_bytes(frame[8..12].try_into()?) as usize;
                 let raw=read.pointed()?; ensure!(raw.len()==count*32,"bad characteristics");
-                for p in raw.chunks_exact(32) {
+                for p in raw.as_chunks::<32>().0 {
                     let tag=u32::from_le_bytes(p[..4].try_into()?);
                     let val=u64::from_le_bytes(p[8..16].try_into()?); let _=read.pointed()?;
                     if tag >> 28 != 9 {println!("{label} tag={tag:#x} value={val}");}

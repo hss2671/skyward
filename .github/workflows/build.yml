@@ -5,9 +5,12 @@ name: Build
 # those zips as a release, each shown as the phone it is for. Run by hand,
 # it can build for one device alone.
 on:
-  push:
-    branches: ["**"]
-    tags: ["v*"]
+  # A push no longer builds: builds are asked for by hand, so that a push
+  # of a configuration still being worked on does not spend a run on every
+  # phone it names.
+  # push:
+  #   branches: ["**"]
+  #   tags: ["v*"]
   workflow_dispatch:
     inputs:
       device:

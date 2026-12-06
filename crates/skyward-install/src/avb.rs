@@ -283,7 +283,7 @@ pub fn set_checks(
         .map_err(|_| io::Error::other("vbmeta writer was interrupted"))?;
     let mask = VERITY_DISABLED | VERIFICATION_DISABLED;
     let disabled =
-        u32::from(!verity) * VERITY_DISABLED | u32::from(!verification) * VERIFICATION_DISABLED;
+        (u32::from(!verity) * VERITY_DISABLED) | (u32::from(!verification) * VERIFICATION_DISABLED);
     let mut patches = Vec::new();
     for suffix in suffixes {
         if suffixes.iter().filter(|s| *s == suffix).count() != 1 {

@@ -156,7 +156,7 @@ jobs:
       # A phone that serves its stock image on its own has only that image
       # fetched, unpacked when it is kept packed.
       - name: Take the stock image the phone serves on its own
-        if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image != ''
+        if: steps.stock.outputs.image != '' && hashFiles('stock/stock.img') == ''
         env:
           URL: ${{ steps.stock.outputs.image }}
         run: |
@@ -179,7 +179,7 @@ jobs:
       # Only what the stock partition takes is read of the package, which is
       # several gigabytes in all.
       - name: Take the stock image out of the stock package
-        if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image == ''
+        if: steps.stock.outputs.image == '' && hashFiles('stock/stock.img') == ''
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/stock.img
       - name: Check the stock image
         env:

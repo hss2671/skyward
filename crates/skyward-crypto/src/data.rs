@@ -537,6 +537,13 @@ fn ensure_plain(dir: &Path) -> Result<()> {
     let result = unsafe { libc::ioctl(file.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) };
     anyhow::ensure!(result != 0, "{} has an encryption policy and needs keys", dir.display());
     let error = std::io::Error::last_os_error();
+    // A v2 policy is invisible to the v1 query above, which answers as if
+    // the inode carried none. Android 12 phones set v2 policies, so ask for
+    // that form too before calling the directory plain.
+    const GET_POLICY_V2: u32 = 0x8020_6632;
+    let mut policy_v2 = [0u8; 32];
+    let result_v2 = unsafe { libc::ioctl(file.as_raw_fd(), GET_POLICY_V2 as libc::Ioctl, policy_v2.as_mut_ptr()) };
+    anyhow::ensure!(result_v2 != 0, "{} has an encryption policy and needs keys", dir.display());
     match error.raw_os_error() {
         Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTTY) => Ok(()),
         Some(libc::ENOENT) => {

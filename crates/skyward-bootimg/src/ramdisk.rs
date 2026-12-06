@@ -48,16 +48,60 @@ pub struct Ramdisk {
     pub entries: Vec<Entry>,
 }
 
+/// How a boot image's ramdisk is compressed. The kernel reads whichever
+/// format its own build allows, so a recovery is packed as the base it is
+/// built on already is: gzip where a 4.4 or 4.19 Qualcomm kernel is built
+/// with RD_GZIP, LZ4 where the newer ones ship RD_LZ4. An explicit
+/// device override may select LZMA-alone on a verified RD_LZMA kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Gzip,
+    Lz4,
+    /// LZMA-alone, not XZ; requires CONFIG_RD_LZMA in the target kernel.
+    Lzma,
+}
+
+impl Format {
+    /// The format `bytes` are compressed with: gzip, or LZ4 in either
+    /// the frame or the legacy block framing the kernel's initramfs
+    /// unpacker reads, or LZMA-alone with the default LZMA properties.
+    pub fn of(bytes: &[u8]) -> Result<Format> {
+        match bytes {
+            [0x1f, 0x8b, ..] => Ok(Format::Gzip),
+            // Default LZMA lc/lp/pb properties and a page-aligned dictionary,
+            // as the kernel's initramfs decoder identifies LZMA-alone.
+            [0x5d, 0x00, ..] => Ok(Format::Lzma),
+            [0x04, b'"', b'M', 0x18, ..] | [0x02, 0x21, 0x4c, 0x18, ..] => Ok(Format::Lz4),
+            other => bail!(
+                "ramdisk starts with {}, which is neither gzip, LZ4 nor LZMA-alone",
+                other
+                    .iter()
+                    .take(4)
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        }
+    }
+}
+
 impl Ramdisk {
-    /// Unpack a compressed newc archive, as Android boot images carry one:
-    /// gzip on the phones whose stock ramdisk is gzip, LZ4 frame otherwise.
+    /// Unpack a compressed newc archive, as Android boot images carry it.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
         let mut cpio = Vec::new();
-        if compressed.starts_with(&[0x1f, 0x8b]) {
-            flate2::read::MultiGzDecoder::new(compressed).read_to_end(&mut cpio).context("gzip decode")?;
-        } else {
-            lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
-        }
+        match Format::of(compressed)? {
+            Format::Gzip => {
+                std::io::copy(&mut flate2::read::GzDecoder::new(compressed), &mut cpio).context("gzip decode")?
+            }
+            Format::Lz4 => {
+                std::io::copy(&mut lz4_flex::frame::FrameDecoder::new(compressed), &mut cpio).context("lz4 decode")?
+            }
+            Format::Lzma => {
+                lzma_rs::lzma_decompress(&mut Cursor::new(compressed), &mut cpio)
+                    .context("LZMA-alone decode")?;
+                cpio.len() as u64
+            }
+        };
         let mut entries = Vec::new();
         let mut rest = Cursor::new(cpio.as_slice());
         loop {
@@ -84,11 +128,24 @@ impl Ramdisk {
         Ok(Ramdisk { entries })
     }
 
-    /// Pack as a newc archive compressed the way AOSP packs boot ramdisks,
-    /// with the reference `lz4` tool in legacy framing (the kernel's initramfs
-    /// unpacker reads no other LZ4 framing) at its highest compression.
+    /// Pack new ramdisks in the existing LZ4 format.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        lz4_tool(&self.archive()?)
+        self.encode_as(Format::Lz4)
+    }
+
+    /// Pack as a newc archive in the selected format: gzip in process,
+    /// legacy LZ4 through the lz4 tool, or LZMA-alone through xz --format=lzma.
+    pub fn encode_as(&self, format: Format) -> Result<Vec<u8>> {
+        let cpio = self.archive()?;
+        match format {
+            Format::Gzip => {
+                let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(9));
+                gz.write_all(&cpio).context("gzip encode")?;
+                gz.finish().context("gzip encode")
+    }
+            Format::Lz4 => lz4_tool(&cpio),
+            Format::Lzma => lzma_tool(&cpio),
+        }
     }
 
     /// Pack as a newc archive, uncompressed.
@@ -113,6 +170,18 @@ impl Ramdisk {
         }
         cpio::newc::trailer(&mut cpio)?;
         Ok(cpio)
+    }
+
+    /// Take out `at`, whether one file or a whole folder with everything
+    /// under it, and report how many entries went with it. A base built by
+    /// someone else carries the resources of the recovery it came from, which
+    /// a packed image has no reason to keep: they are the room the new
+    /// recovery would rather have for itself.
+    pub fn drop_at(&mut self, at: &str) -> usize {
+        let under = format!("{at}/");
+        let before = self.entries.len();
+        self.entries.retain(|e| e.name != at && !e.name.starts_with(&under));
+        before - self.entries.len()
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
@@ -297,9 +366,51 @@ fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// The host encoder writes LZMA-alone with an 8 MiB dictionary. Do not
+/// use xz's default XZ container: old Android kernels may only enable LZMA.
+fn lzma_tool(input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::new("xz")
+        .args(["--format=lzma", "-6", "--stdout"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("run xz for LZMA-alone (install xz-utils on Debian/Ubuntu)")?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().context("LZMA-alone encoder")?;
+    let fed = writer.join().expect("LZMA writer thread");
+    if !out.status.success() {
+        bail!("LZMA-alone encoder exited with {}", out.status);
+    }
+    fed.context("feed LZMA encoder")?;
+    Ok(out.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lzma_alone_round_trip_preserves_links_and_device_nodes() {
+        let mut rd = Ramdisk { entries: Vec::new() };
+        rd.add("system/bin/recovery", 0o750, b"recovery data".repeat(64)).unwrap();
+        rd.link("init", "/system/bin/init").unwrap();
+        rd.entries.push(Entry {
+            name: "dev/console".into(), mode: 0o020600, uid: 1, gid: 2,
+            mtime: 123, nlink: 1, dev: (0, 0), rdev: (5, 1), data: Vec::new(),
+        });
+        let bytes = rd.encode_as(Format::Lzma).unwrap();
+        assert_eq!(Format::of(&bytes).unwrap(), Format::Lzma);
+        let back = Ramdisk::decode(&bytes).unwrap();
+        for (a, b) in rd.entries.iter().zip(&back.entries) {
+            assert_eq!((&a.name, a.mode, a.uid, a.gid, a.mtime, a.nlink, a.dev, a.rdev, &a.data),
+                (&b.name, b.mode, b.uid, b.gid, b.mtime, b.nlink, b.dev, b.rdev, &b.data));
+        }
+        assert_eq!(rd.entries.len(), back.entries.len());
+        assert!(Ramdisk::decode(&bytes[..bytes.len() / 2]).is_err());
+        assert!(Format::of(b"\xfd7zXZ\0").is_err(), "do not confuse XZ with LZMA-alone");
+    }
 
     #[test]
     fn round_trip_keeps_metadata() {
@@ -316,7 +427,7 @@ mod tests {
             rdev: (5, 1),
             data: Vec::new(),
         });
-        let back = Ramdisk::decode(&rd.encode().unwrap()).unwrap();
+        let back = Ramdisk::decode(&rd.encode_as(Format::Gzip).unwrap()).unwrap();
         let names: Vec<&str> = back.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["system", "system/bin", "system/bin/recovery", "dev/console"]);
         let bin = back.find("system/bin/recovery").unwrap();
@@ -356,7 +467,7 @@ mod tests {
         vendor.add("lib/modules/ufs_qcom.ko", 0o644, b"module".to_vec()).unwrap();
         let mut ours = Ramdisk { entries: Vec::new() };
         ours.add("init", 0o750, b"program".to_vec()).unwrap();
-        let joined = [vendor.encode().unwrap(), lz4_legacy(&ours.archive().unwrap())].concat();
+        let joined = [vendor.encode_as(Format::Lz4).unwrap(), lz4_legacy(&ours.archive().unwrap())].concat();
         assert_eq!(unpacked_by_the_tool(&joined), [vendor.archive().unwrap(), ours.archive().unwrap()].concat(), "both archives, one after the other");
     }
 
@@ -366,7 +477,7 @@ mod tests {
         rd.add("system/bin/recovery", 0o750, b"binary".to_vec()).unwrap();
         rd.link("system/bin/zstd", "recovery").unwrap();
         rd.link("sbin/sh", "/system/bin/sh").unwrap();
-        let back = Ramdisk::decode(&rd.encode().unwrap()).unwrap();
+        let back = Ramdisk::decode(&rd.encode_as(Format::Gzip).unwrap()).unwrap();
         let zstd = back.find("system/bin/zstd").unwrap();
         assert_eq!((zstd.mode, zstd.data.as_slice()), (S_IFLNK | LINK_MODE, b"recovery".as_slice()));
         assert_eq!((zstd.uid, zstd.gid, zstd.nlink), (0, 0, 1));
@@ -451,7 +562,7 @@ mod tests {
         });
         let count = rd.entries.len();
         rd.link("system/bin/unzip", "recovery").unwrap();
-        let back = Ramdisk::decode(&rd.encode().unwrap()).unwrap();
+        let back = Ramdisk::decode(&rd.encode_as(Format::Gzip).unwrap()).unwrap();
         let unzip = back.find("system/bin/unzip").unwrap();
         assert_eq!((unzip.data.as_slice(), unzip.mode, unzip.gid), (b"recovery".as_slice(), S_IFLNK | 0o755, 2000));
         assert_eq!(back.entries.len(), count, "no second entry of the name");

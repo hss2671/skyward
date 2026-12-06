@@ -126,13 +126,15 @@ mod tests {
     }
 
     #[test]
-    fn the_home_pages_word_on_a_waiting_update_opens_its_page() {
-        let (f, mut i) = (fonts(), info());
-        i.snapshot = SnapshotState::Snapshotted;
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Update)), vec![Effect::ReadUpdate]);
-        assert_eq!(app.screen(), Screen::Update);
-    }
+fn the_home_pages_word_on_a_waiting_update_opens_its_page() {
+    let (f, mut i) = (fonts(), info());
+    i.slot = Some(Slot::A);
+    i.snapshot = SnapshotState::Snapshotted;
+    let mut app = App::new(Screen::Home, W, H, PPD);
+    assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Update)), vec![Effect::ReadUpdate]);
+    assert_eq!(app.screen(), Screen::Update);
+}
+
 
     #[test]
     fn the_slot_page_switches_to_the_slot_picked() {

@@ -1,6 +1,5 @@
 use crate::app::{
-    BackupRefusal, Data, EraseStop, FileKind, FileRow, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
-    TIME_ZONES,
+    BackupRefusal, Data, EraseStop, FileKind, FileRow, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, TIME_ZONES,
 };
 use crate::lang::{Lang, Text};
 use crate::texts;
@@ -200,6 +199,42 @@ pub fn snapshot(l: Lang, s: &SnapshotState) -> &'static str {
     })
 }
 
+/// What a partition offered for backup is called on the page. The names
+/// come from the phone's own table and boot list, so they are the same the
+/// world over where the phone is Android's own shape; where one of them is
+/// not known the name is said as it is, because the phone's own word beats a
+/// wrong one of ours.
+pub fn partition(l: Lang, name: &str) -> String {
+    let words = match name {
+        "boot" => texts::image::BOOT,
+        "init_boot" => crate::lang::legacy("首次启动镜像", "首次啟動映像檔", "Initial boot image"),
+        "vendor_boot" => crate::lang::legacy("厂商启动镜像", "廠商啟動映像檔", "Vendor boot image"),
+        "dtbo" => texts::image::role::DTBO,
+        "vbmeta" => crate::lang::legacy("校验设置", "驗證設定", "Verification settings"),
+        "recovery" => texts::reboot::target::RECOVERY,
+        "system" => texts::reboot::target::SYSTEM,
+        "system_ext" => crate::lang::legacy("系统扩展", "系統擴充", "System extensions"),
+        "vendor" | "cust" => crate::lang::legacy("厂商分区", "廠商分割區", "Vendor"),
+        "product" => crate::lang::legacy("预装应用", "預裝應用程式", "Product"),
+        "odm" => crate::lang::legacy("厂商定制", "廠商客製", "ODM"),
+        "cache" => crate::lang::legacy("缓存", "快取", "Cache"),
+        "persist" => crate::lang::legacy("出厂留存", "出廠留存", "Persist"),
+        "modem" => crate::lang::legacy("基带固件", "基頻韌體", "Modem firmware"),
+        "data" => crate::lang::legacy("数据（应用与设置）", "資料（應用程式與設定）", "Data (apps and settings)"),
+        "media" => return l.pick(texts::backup::part::MEDIA).to_string(),
+        "metadata" => crate::lang::legacy("密钥留存", "金鑰留存", "Metadata"),
+        // The four that hold the radio's own identity and calibration, said
+        // as the recoveries that back them up name them, with the partition
+        // each word stands for kept after it.
+        name @ ("modemst1" | "modemst2" | "fsg" | "fsc") => {
+            let which = l.pick(crate::lang::legacy("基带信息", "基頻資訊", "Baseband settings"));
+            return format!("{which} ({name})");
+        }
+        other => return other.to_string(),
+    };
+    l.pick(words).to_string()
+}
+
 /// Why super is off limits while an update is in flight; `None` when it is not.
 pub fn snapshot_note(l: Lang, s: &SnapshotState) -> Option<&'static str> {
     let text = match s {
@@ -359,6 +394,8 @@ pub fn part(l: Lang, p: Part) -> &'static str {
         Part::Data => texts::wipe::part::DATA,
         Part::Cache => texts::wipe::part::CACHE,
         Part::Metadata => texts::wipe::part::METADATA,
+        Part::System => crate::lang::legacy("system 分区", "system 分割區", "system partition"),
+        Part::Vendor => crate::lang::legacy("vendor 分区", "vendor 分割區", "vendor partition"),
         Part::AppData => texts::wipe::part::APP_DATA,
         Part::Media => texts::wipe::part::MEDIA,
         Part::AppCaches => texts::wipe::part::APP_CACHES,
@@ -429,6 +466,8 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
         EraseStop::Update(Hold::Merging) => (said(stopped::UPDATE_MERGING), None),
         EraseStop::Update(Hold::MergeFailed) => (said(stopped::UPDATE_FAILED), None),
         EraseStop::NotRebuilt => (said(stopped::NOT_REBUILT), None),
+        EraseStop::NoMetadata => (said(crate::lang::legacy("本机没有 metadata 分区。", "本機沒有 metadata 分割區。", "This phone has no metadata partition.")), None),
+        EraseStop::NoPartition(name) => (l.among(format!("本机没有 {name} 分区。"), format!("本機沒有 {name} 分割區。"), format!("This phone has no {name} partition.")), None),
         EraseStop::NoCache => (said(stopped::NO_CACHE), None),
         EraseStop::Erased => (said(stopped::ERASED), None),
         EraseStop::Closed(why) => (said(stopped::CLOSED), Some(why.clone())),
@@ -438,6 +477,8 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
                 Part::Data => failed::DATA,
                 Part::Cache => failed::CACHE,
                 Part::Metadata => failed::METADATA,
+                Part::System => crate::lang::legacy("未能格式化 system 分区。", "未能格式化 system 分割區。", "Could not format the system partition."),
+                Part::Vendor => crate::lang::legacy("未能格式化 vendor 分区。", "未能格式化 vendor 分割區。", "Could not format the vendor partition."),
                 Part::AppData => failed::APP_DATA,
                 Part::Media => failed::MEDIA,
                 Part::AppCaches => failed::APP_CACHES,
@@ -758,9 +799,16 @@ pub fn file_line(l: Lang, f: &FileRow, now: i64, zone: &TimeZone) -> String {
     }
 }
 
-/// The parts a backup holds: `启动分区、系统分区`.
 pub fn parts(l: Lang, held: &[bool; 5]) -> String {
-    list(l, BACKUP_PARTS.iter().zip(held).filter(|&(_, &on)| on).map(|(name, _)| l.pick(*name)))
+    list(l, crate::app::BACKUP_PARTS.iter().zip(held).filter(|&(_, &on)| on).map(|(name, _)| l.pick(*name)))
+}
+
+/// What a backup holds, said by partition: `启动镜像、系统、缓存`. The
+/// names come from the phone's own table, so each is put the way [`partition`]
+/// puts it, and a name nobody has a word for yet is said as the phone says it.
+pub fn partitions(l: Lang, names: &[String]) -> String {
+    let words: Vec<String> = names.iter().map(|name| partition(l, name)).collect();
+    list(l, words.iter().map(|word| word.as_str()))
 }
 
 /// What an image is, and what it holds.
@@ -787,16 +835,16 @@ pub fn partition_role(l: Lang, partition: &FlashTarget) -> &'static str {
     use texts::image::role;
     l.pick(match (partition.place, partition.name.as_str()) {
         (FlashPlace::Logical, _) => role::LOGICAL,
-        (FlashPlace::Single, _) => role::WHOLE_SUPER,
-        (FlashPlace::Slotted, "boot") => role::BOOT,
-        (FlashPlace::Slotted, "init_boot") => role::INIT_BOOT,
-        (FlashPlace::Slotted, "recovery") => role::RECOVERY,
-        (FlashPlace::Slotted, "vendor_boot") => role::VENDOR_BOOT,
-        (FlashPlace::Slotted, "dtbo") => role::DTBO,
-        (FlashPlace::Slotted, "vbmeta") => role::VBMETA,
-        (FlashPlace::Slotted, "vbmeta_system") => role::VBMETA_SYSTEM,
-        (FlashPlace::Slotted, "vbmeta_vendor") => role::VBMETA_VENDOR,
-        (FlashPlace::Slotted, _) => role::PARTITION,
+        (FlashPlace::Single, "super") => role::WHOLE_SUPER,
+        (_, "boot") => role::BOOT,
+        (_, "init_boot") => role::INIT_BOOT,
+        (_, "recovery") => role::RECOVERY,
+        (_, "vendor_boot") => role::VENDOR_BOOT,
+        (_, "dtbo") => role::DTBO,
+        (_, "vbmeta") => role::VBMETA,
+        (_, "vbmeta_system") => role::VBMETA_SYSTEM,
+        (_, "vbmeta_vendor") => role::VBMETA_VENDOR,
+        (_, _) => role::PARTITION,
     })
 }
 
@@ -1039,7 +1087,9 @@ pub fn unanswered(l: Lang, why: &Unanswered) -> String {
 /// out; one in another form shows as it came.
 pub fn package_size(size: &str) -> String {
     match size.char_indices().last() {
-        Some((at, unit @ ('K' | 'M' | 'G' | 'T'))) if size[..at].parse::<f64>().is_ok() => format!("{} {unit}B", &size[..at]),
+        Some((at, unit @ ('K' | 'M' | 'G' | 'T'))) if size[..at].parse::<f64>().is_ok() => {
+            format!("{} {unit}B", &size[..at])
+        }
         _ => size.to_string(),
     }
 }
@@ -1264,7 +1314,9 @@ mod tests {
 
     #[test]
     fn screen_off_times() {
-        let labels = |l| crate::app::SCREEN_OFF.iter().map(|&ms| screen_off(l, ms)).collect::<Vec<String>>();
+        let labels = |l| {
+            crate::app::SCREEN_OFF.iter().map(|&ms| screen_off(l, ms)).collect::<Vec<String>>()
+        };
         assert_eq!(labels(HANS), ["15 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟", "永不"]);
         assert_eq!(labels(Lang::Hant), ["15 秒", "30 秒", "1 分鐘", "2 分鐘", "5 分鐘", "10 分鐘", "永不"]);
         assert_eq!(labels(Lang::En), ["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "Never"]);

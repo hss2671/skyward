@@ -45,7 +45,12 @@ impl App {
             self.say(self.state.lang.pick(texts::toast::PATTERN_SHORT), now);
             return Vec::new();
         }
-        self.unlock(drawn.iter().map(|i| (b'1' + *i as u8) as char).collect())
+        // **A pattern is kept as the digits it is drawn on**, not as the
+        // number of each dot: Android turns each dot into `'1' + dot` when it
+        // makes the credential, so the pattern that joins 1, 2, 3, 6, 9 is
+        // the four bytes `12369` — measured, and the reason a pattern given
+        // as `[0, 1, 2, 5, 8]` is turned away as a wrong credential.
+        self.unlock(drawn.iter().map(|i| b'1' + *i as u8).collect())
     }
 
     /// A volume key: the first lights the control the keys were last on
@@ -324,21 +329,26 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_reach_the_last_row_of_a_home_page_grown_by_an_update_notice() {
-        let f = fonts();
-        let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
-        assert!(y > SNUG as f32, "below the screen to start with");
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Reboot)));
-        for ms in (0..3000).step_by(8) {
-            app.tick(ms);
-        }
-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
-        assert!(y < SNUG as f32, "the page scrolled the lit row into view");
-        press(&mut app, Key::Power, 3000);
-        assert_eq!(app.screen(), Screen::Reboot);
+fn the_keys_reach_the_last_row_of_a_home_page_grown_by_an_update_notice() {
+    let f = fonts();
+    let i = DeviceInfo {
+        slot: Some(Slot::A),
+        snapshot: SnapshotState::Snapshotted,
+        ..info()
+    };
+    let mut app = App::new(Screen::Home, W, SNUG, PPD);
+    let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
+    assert!(y > SNUG as f32, "below the screen to start with");
+    light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Reboot)));
+    for ms in (0..3000).step_by(8) {
+        app.tick(ms);
     }
+    let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
+    assert!(y < SNUG as f32, "the page scrolled the lit row into view");
+    press(&mut app, Key::Power, 3000);
+    assert_eq!(app.screen(), Screen::Reboot);
+}
+
 
     #[test]
     fn without_a_touchscreen_the_first_control_is_lit_at_once() {
@@ -507,60 +517,85 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_join_a_patterns_dots_and_end_it_on_the_last_one_joined() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Decrypt, W, H, PPD);
-        app.data_waiting(Some((0, Keys::Pattern)));
-        app.frame(&f, &i);
+fn the_keys_join_a_patterns_dots_and_end_it_on_the_last_one_joined() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Decrypt, W, H, PPD);
+    app.data_waiting(Some((0, Keys::Pattern)));
+    app.frame(&f, &i);
+    press(&mut app, Key::VolumeDown, 0);
+    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(0)), "the grid's first dot is lit first");
+    assert!(press(&mut app, Key::Power, 0).is_empty());
+    assert_eq!(app.state.pattern, [0]);
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.0.as_str()),
+        Some("连接完成后，在最后一个点上再按一次电源键")
+    );
+    press(&mut app, Key::Power, 0);
+    assert!(app.state.pattern.is_empty(), "ended at one dot, the pattern is wiped");
+    assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("请至少连接 4 个点"));
+    press(&mut app, Key::Power, 0);
+    press(&mut app, Key::VolumeDown, 0);
+    press(&mut app, Key::VolumeDown, 0);
+    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(2)));
+    press(&mut app, Key::Power, 0);
+    assert_eq!(app.state.pattern, [0, 1, 2], "the dot passed straight over is joined on the way");
+    for _ in 0..6 {
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(0)), "the grid's first dot is lit first");
-        assert!(press(&mut app, Key::Power, 0).is_empty());
-        assert_eq!(app.state.pattern, [0]);
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("连接完成后，在最后一个点上再按一次电源键"));
-        press(&mut app, Key::Power, 0);
-        assert!(app.state.pattern.is_empty(), "ended at one dot, the pattern is wiped");
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("请至少连接 4 个点"));
-        press(&mut app, Key::Power, 0);
-        press(&mut app, Key::VolumeDown, 0);
-        press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(2)));
-        press(&mut app, Key::Power, 0);
-        assert_eq!(app.state.pattern, [0, 1, 2], "the dot passed straight over is joined on the way");
-        for _ in 0..6 {
-            press(&mut app, Key::VolumeDown, 0);
-        }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(8)));
-        press(&mut app, Key::Power, 0);
-        assert_eq!(app.state.pattern, [0, 1, 2, 5, 8]);
-        press(&mut app, Key::VolumeUp, 0);
-        press(&mut app, Key::VolumeUp, 0);
-        press(&mut app, Key::Power, 0);
-        assert_eq!(app.state.pattern, [0, 1, 2, 5, 8, 7, 6], "two along the row joins the one between first");
-        press(&mut app, Key::VolumeDown, 0);
-        assert!(press(&mut app, Key::Power, 0).is_empty(), "a dot joined already is not joined again");
-        press(&mut app, Key::VolumeUp, 0);
-        assert_eq!(press(&mut app, Key::Power, 0), vec![Effect::Unlock { user: 0, code: "1236987".into() }], "the last one joined ends it");
     }
+    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(8)));
+    press(&mut app, Key::Power, 0);
+    assert_eq!(app.state.pattern, [0, 1, 2, 5, 8]);
+    press(&mut app, Key::VolumeUp, 0);
+    press(&mut app, Key::VolumeUp, 0);
+    press(&mut app, Key::Power, 0);
+    assert_eq!(
+        app.state.pattern,
+        [0, 1, 2, 5, 8, 7, 6],
+        "two along the row joins the one between first"
+    );
+    press(&mut app, Key::VolumeDown, 0);
+    assert!(
+        press(&mut app, Key::Power, 0).is_empty(),
+        "a dot joined already is not joined again"
+    );
+    press(&mut app, Key::VolumeUp, 0);
+    assert_eq!(
+        press(&mut app, Key::Power, 0),
+        vec![Effect::Unlock {
+            user: 0,
+            code: b"1236987".to_vec()
+        }],
+        "the last one joined ends it"
+    );
+}
+
 
     #[test]
-    fn the_keys_type_a_screen_locks_code_on_its_keypad() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Decrypt, W, H, PPD);
-        app.data_waiting(Some((0, Keys::Digits)));
-        app.frame(&f, &i);
-        for ch in ['2', '5', '8', '0'] {
-            light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Char(ch))));
-            press(&mut app, Key::Power, 0);
-        }
-        assert_eq!(app.state.code, "2580");
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Enter)));
-        assert_eq!(press(&mut app, Key::Power, 0), vec![Effect::Unlock { user: 0, code: "2580".into() }]);
+fn the_keys_type_a_screen_locks_code_on_its_keypad() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Decrypt, W, H, PPD);
+    app.data_waiting(Some((0, Keys::Digits)));
+    app.frame(&f, &i);
+    for ch in ['2', '5', '8', '0'] {
+        light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Char(ch))));
+        press(&mut app, Key::Power, 0);
     }
+    assert_eq!(app.state.code, "2580");
+    light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Enter)));
+    assert_eq!(
+        press(&mut app, Key::Power, 0),
+        vec![Effect::Unlock {
+            user: 0,
+            code: b"2580".to_vec()
+        }]
+    );
+}
+
 
     #[test]
     fn the_power_key_held_on_an_entry_opens_what_can_be_done_with_it() {
         let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Advanced, W, H, PPD);
+        let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Files));
         app.set_files("/".into(), Ok(vec![entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
         app.frame(&f, &i);

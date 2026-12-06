@@ -134,7 +134,7 @@ impl Battery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Boot {
-    /// From `androidboot.vbmeta.device_state`.
+    /// From explicit bootloader lock flags, with verified-boot state as fallback.
     pub unlocked: Option<bool>,
     /// `androidboot.verifiedbootstate`: green, yellow, orange or red.
     pub verified: Option<String>,
@@ -149,12 +149,12 @@ pub fn collect(cfg: &DeviceConfig) -> Result<DeviceInfo> {
 /// cannot be read, as the pages do when they come up.
 pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<DeviceInfo> {
     let d = &cfg.display;
-    let unlocked = match skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref() {
-        None => None,
-        Some("locked") => Some(false),
-        Some("unlocked") => Some(true),
-        Some(other) => bail!("androidboot.vbmeta.device_state {other:?}"),
-    };
+    let verified = skyward_block::boot_param("androidboot.verifiedbootstate")?;
+    let unlocked = boot_unlocked(
+        skyward_block::boot_param("androidboot.flash.locked")?.as_deref(),
+        skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref(),
+        verified.as_deref(),
+    );
     let system = SystemProps::current()?;
     Ok(DeviceInfo {
         // The system names the exact edition; the configured model covers a
@@ -176,8 +176,20 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         battery,
         slot: skyward_vab::current_slot()?,
         snapshot: skyward_vab::snapshot_state()?,
-        boot: Boot { unlocked, verified: skyward_block::boot_param("androidboot.verifiedbootstate")? },
+        boot: Boot { unlocked, verified },
     })
+}
+
+/// Treat explicit locked flags as authoritative; a verification failure
+/// alone must never grant permission to edit the boot chain.
+fn boot_unlocked(flash: Option<&str>, vbmeta: Option<&str>, verified: Option<&str>) -> Option<bool> {
+    if flash == Some("1") || vbmeta == Some("locked") { return Some(false); }
+    if flash == Some("0") || vbmeta == Some("unlocked") { return Some(true); }
+    match verified {
+        Some("orange") => Some(true),
+        Some("green" | "yellow") => Some(false),
+        _ => None,
+    }
 }
 
 /// The property Android keeps its time zone under, by the zone's name in
@@ -245,7 +257,7 @@ impl SystemProps {
         }
         let read = match skyward_vab::current_slot()? {
             Some(slot) => installed_props(slot),
-            None => Ok(HashMap::new()),
+            None => legacy_installed_props(),
         };
         let why = read.as_ref().err().map(|e| format!("{e:#}"));
         if PROPS_UNREAD.lock().expect("nothing panics while it is held").untold(why.as_deref()) {
@@ -297,6 +309,20 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
             }
             rsproperties::load_properties_from_file(&path, None, "u:r:init:s0", &mut props)
                 .with_context(|| format!("read {}", path.display()))?;
+        }
+    }
+    Ok(props)
+}
+
+/// Installed properties on a phone with real, unslotted partitions.
+/// The system can use either the old root or system-as-root layout.
+pub fn legacy_installed_props() -> Result<HashMap<String, String>> {
+    let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
+    for file in ["/system_root/build.prop", "/system_root/system/build.prop", "/vendor/default.prop", "/vendor/build.prop"] {
+        let path = Path::new(file);
+        if path.is_file() {
+            rsproperties::load_properties_from_file(path, None, "u:r:init:s0", &mut props)
+                .with_context(|| format!("read {file}"))?;
         }
     }
     Ok(props)
@@ -474,6 +500,17 @@ fn said_online(read: std::io::Result<String>) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avb_writes_require_positive_evidence_that_the_bootloader_is_unlocked() {
+        assert_eq!(boot_unlocked(Some("0"), None, None), Some(true));
+        assert_eq!(boot_unlocked(None, Some("unlocked"), None), Some(true));
+        assert_eq!(boot_unlocked(None, None, Some("orange")), Some(true));
+        assert_eq!(boot_unlocked(Some("1"), Some("unlocked"), Some("orange")), Some(false));
+        assert_eq!(boot_unlocked(None, Some("locked"), Some("orange")), Some(false));
+        assert_eq!(boot_unlocked(None, None, Some("red")), None);
+        assert_eq!(boot_unlocked(None, None, None), None);
+    }
 
     #[test]
     fn cpulist_ranges_and_singles() {

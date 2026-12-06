@@ -95,9 +95,15 @@ impl App {
     /// Send what was entered at the screen lock of the user whose own
     /// files wait. It is taken as it is sent, so the dots clear while it is
     /// checked, and nothing more is entered until it has been.
-    pub(super) fn unlock(&mut self, code: String) -> Vec<Effect> {
-        let Data::Locked { user, keys, .. } = self.state.data else { unreachable!("only a screen lock waiting takes what is entered") };
-        self.state.data = Data::Locked { user, keys, checking: true };
+    pub(super) fn unlock(&mut self, code: Vec<u8>) -> Vec<Effect> {
+        let Data::Locked { user, keys, .. } = self.state.data else {
+            unreachable!("only a screen lock waiting takes what is entered")
+        };
+        self.state.data = Data::Locked {
+            user,
+            keys,
+            checking: true,
+        };
         self.refresh();
         vec![Effect::Unlock { user, code }]
     }
@@ -136,8 +142,12 @@ impl App {
     }
 
     pub(super) fn repaint_pattern(&mut self, t: &Theme) {
-        let Some(fr) = self.frame.as_mut() else { return };
-        let Some((cx, cy, span)) = fr.pattern else { return };
+        let Some(fr) = self.frame.as_mut() else {
+            return;
+        };
+        let Some((cx, cy, span)) = fr.pattern else {
+            return;
+        };
         let r = span / 2.0 + t.m.dp(16.0);
         fr.canvas.fill_rect(cx - r, cy - r, r * 2.0, r * 2.0, t.pal.bg);
         widgets::pattern_lock(&mut fr.canvas, t, cx, cy, span, &self.state.pattern);
@@ -186,27 +196,41 @@ mod tests {
     }
 
     #[test]
-    fn the_code_typed_on_the_keypad_is_sent_once_and_checked_before_more_is_taken() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Decrypt, W, H, PPD);
-        app.data_waiting(Some((0, Keys::Digits)));
-        for ch in "1234".chars() {
-            tap(&mut app, &f, &i, Action::Type(Cap::Char(ch)));
-        }
-        assert_eq!(app.state.code, "1234");
-        tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
-        assert_eq!(app.state.code, "123");
-        let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        assert_eq!(fx, vec![Effect::Unlock { user: 0, code: "123".into() }]);
-        assert_eq!(app.state.code, "", "what was typed is gone once it is sent");
-        assert_eq!(app.state.data, Data::Locked { user: 0, keys: Keys::Digits, checking: true });
-        assert!(!keys_shown(&mut app, &f, &i), "nothing more is taken while it is checked");
-        app.unlock_failed("the secure world does not recognise that credential".into(), 0);
-        assert!(keys_shown(&mut app, &f, &i), "turned down, it is asked for again");
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "with why");
-        app.data_waiting(None);
-        assert_eq!(app.state.data, Data::Open);
+fn the_code_typed_on_the_keypad_is_sent_once_and_checked_before_more_is_taken() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Decrypt, W, H, PPD);
+    app.data_waiting(Some((0, Keys::Digits)));
+    for ch in "1234".chars() {
+        tap(&mut app, &f, &i, Action::Type(Cap::Char(ch)));
     }
+    assert_eq!(app.state.code, "1234");
+    tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
+    assert_eq!(app.state.code, "123");
+    let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
+    assert_eq!(
+        fx,
+        vec![Effect::Unlock {
+            user: 0,
+            code: b"123".to_vec()
+        }]
+    );
+    assert_eq!(app.state.code, "", "what was typed is gone once it is sent");
+    assert_eq!(
+        app.state.data,
+        Data::Locked {
+            user: 0,
+            keys: Keys::Digits,
+            checking: true
+        }
+    );
+    assert!(!keys_shown(&mut app, &f, &i), "nothing more is taken while it is checked");
+    app.unlock_failed("the secure world does not recognise that credential".into(), 0);
+    assert!(keys_shown(&mut app, &f, &i), "turned down, it is asked for again");
+    assert_eq!(app.deadline(0), Some(TOAST_MS), "with why");
+    app.data_waiting(None);
+    assert_eq!(app.state.data, Data::Open);
+}
+
 
     #[test]
     fn nothing_typed_is_not_sent() {
@@ -218,22 +242,33 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_is_sent_as_the_numbers_of_the_dots_it_joins() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Decrypt, W, H, PPD);
-        app.data_waiting(Some((0, Keys::Pattern)));
-        let (cx, cy, span) = app.frame(&f, &i).pattern.expect("the grid is on the page");
-        let dots = widgets::pattern_dots(cx, cy, span);
-        let scroll = app.top().1;
-        app.touch(Touch::Down(dots[0].0, dots[0].1 - scroll), &f, 0);
-        for &which in &[1usize, 4, 7] {
-            app.touch(Touch::Move(dots[which].0, dots[which].1 - scroll), &f, 0);
-        }
-        let fx = app.touch(Touch::Up, &f, 0);
-        assert_eq!(fx, vec![Effect::Unlock { user: 0, code: "1258".into() }], "the dots counted from one across the rows");
-        assert!(app.state.pattern.is_empty(), "the grid is cleared once it is sent");
-        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Pattern), "nothing more is drawn while it is checked");
+fn a_pattern_is_sent_as_the_numbers_of_the_dots_it_joins() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Decrypt, W, H, PPD);
+    app.data_waiting(Some((0, Keys::Pattern)));
+    let (cx, cy, span) = app.frame(&f, &i).pattern.expect("the grid is on the page");
+    let dots = widgets::pattern_dots(cx, cy, span);
+    let scroll = app.top().1;
+    app.touch(Touch::Down(dots[0].0, dots[0].1 - scroll), &f, 0);
+    for &which in &[1usize, 4, 7] {
+        app.touch(Touch::Move(dots[which].0, dots[which].1 - scroll), &f, 0);
     }
+    let fx = app.touch(Touch::Up, &f, 0);
+    assert_eq!(
+        fx,
+        vec![Effect::Unlock {
+            user: 0,
+            code: b"1258".to_vec()
+        }],
+        "the digits the dots are drawn on, in the order joined"
+    );
+    assert!(app.state.pattern.is_empty(), "the grid is cleared once it is sent");
+    assert!(
+        app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Pattern),
+        "nothing more is drawn while it is checked"
+    );
+}
+
 
     #[test]
     fn a_pattern_too_short_to_be_one_is_not_sent() {

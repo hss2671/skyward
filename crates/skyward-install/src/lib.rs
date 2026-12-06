@@ -5,6 +5,7 @@
 
 pub mod adb;
 pub mod asked;
+pub mod avb;
 pub mod blockmap;
 pub mod commands;
 pub mod fuse;
@@ -12,6 +13,7 @@ pub mod image;
 pub mod keep;
 pub mod ota;
 pub mod package;
+pub mod root_modules;
 pub mod script;
 pub mod signature;
 pub mod upgrade;

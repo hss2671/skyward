@@ -80,8 +80,8 @@ pub enum ItemState {
 pub enum ItemEnd {
     Erased,
     Unshared,
-    /// It holds this filesystem, none where blkid knows of none, and shares
-    /// no blocks.
+    /// It holds this filesystem, none where the partition names none, and
+    /// shares no blocks.
     NotShared(String),
     /// Nothing was wrong with the filesystem.
     Clean,
@@ -91,6 +91,7 @@ pub enum ItemEnd {
     /// does not tell it.
     Failed(Option<String>),
 }
+
 
 /// Why partition work stopped before going through the partitions.
 #[derive(Clone, Debug, PartialEq, Eq)]

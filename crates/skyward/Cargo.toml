@@ -11,6 +11,12 @@ workspace = true
 name = "skyward"
 path = "src/main.rs"
 
+[features]
+default = ["wifi"]
+# Leave this off for small recovery partitions. Local flashing, ADB and
+# MTP remain available; WLAN and online updates are omitted.
+wifi = ["dep:ureq", "skyward-net/https"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { version = "4.5.51", features = ["derive"] }
@@ -24,6 +30,7 @@ skyward-sys = { path = "../skyward-sys" }
 skyward-lp = { path = "../skyward-lp" }
 
 [dev-dependencies]
+libc = { workspace = true }
 tempfile = "3.27.0"
 zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = { version = "0.14.3", default-features = false }
@@ -43,5 +50,5 @@ skyward-mtp = { path = "../skyward-mtp" }
 skyward-omapi = { path = "../skyward-omapi" }
 skyward-programs = { path = "../skyward-programs" }
 skyward-systems = { path = "../skyward-systems" }
-skyward-net = { path = "../skyward-net" }
-ureq = { version = "=3.5.0", default-features = false }
+skyward-net = { path = "../skyward-net", default-features = false }
+ureq = { version = "=3.5.0", default-features = false, optional = true }

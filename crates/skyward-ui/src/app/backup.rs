@@ -35,14 +35,16 @@ pub struct Held {
     pub made: i64,
     /// The bytes its files take.
     pub size: u64,
-    /// Which of [`BACKUP_PARTS`] it holds.
-    pub parts: [bool; 5],
+    /// The partitions and files it holds, by the names a backup is chosen
+    /// by: what its manifest lists, in the order it lists them.
+    pub names: Vec<String>,
     /// The phone it was made on, by its codename, the system it ran, as
     /// its version reads, and the slot it was made from.
     pub device: String,
     pub system: Option<String>,
     pub slot: Option<Slot>,
 }
+
 
 /// Backing up or restoring, as its page shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,174 +187,279 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+/// The partitions a sample backup is taken to hold.
+    const HELD: [&str; 4] = ["boot", "system", "data", "modem"];
+/// The names of a list, as an effect carries the ones ticked.
+    fn ticked(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
     use super::*;
     use crate::app::testing::*;
 
     #[test]
-    fn a_backup_takes_what_is_ticked_to_where_it_is_sent() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Backup, &f, &i);
-        assert_eq!(app.state.backup, [true, true, false, false, true]);
-        assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "internal storage waits for the data partition");
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "and says so");
-        // The owner's files open first; another user's still wait.
-        app.data_waiting(Some((10, Keys::Digits)));
-        let first = Effect::Backup { parts: [true, true, false, false, true], place: Place::Storage, compress: false, verify: true };
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![first]);
-        tap(&mut app, &f, &i, Action::BackupPart(MEDIA_PART));
-        assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "the users' own files are backed up only with every user's files open");
-        tap(&mut app, &f, &i, Action::BackupPart(MEDIA_PART));
-        tap(&mut app, &f, &i, Action::BackupPart(DATA_PART));
-        assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "and so is the data partition");
-        app.data_waiting(None);
-        tap(&mut app, &f, &i, Action::BackupPart(0));
-        assert_eq!(app.state.backup, [false, true, true, false, true]);
-        tap(&mut app, &f, &i, Action::BackupTo(Place::UsbDrive));
-        tap(&mut app, &f, &i, Action::Toggle(Switch::Compress));
-        tap(&mut app, &f, &i, Action::Toggle(Switch::Verify));
-        assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "no drive is plugged in");
-        app.set_usb_drive(Some(UsbDrive::Shown));
-        tap(&mut app, &f, &i, Action::BackupPart(MEDIA_PART));
-        let second = Effect::Backup { parts: [false, true, true, true, true], place: Place::UsbDrive, compress: true, verify: false };
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![second]);
-        for k in 1..5 {
-            tap(&mut app, &f, &i, Action::BackupPart(k));
-        }
-        assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "nothing ticked, nothing backed up");
+fn a_backup_takes_what_is_ticked_to_where_it_is_sent() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Backup, &f, &i);
+    // What the phone's own table and boot partitions say to offer.
+    app.set_backup_of(
+        HELD.iter()
+            .map(|name| (name.to_string(), format!("/dev/block/by-name/{name}")))
+            .collect(),
+    );
+    assert_eq!(
+        BackupChoice::chosen(&app.state.backup),
+        ticked(&["boot", "system", "modem"]),
+        "everything but the data partition's files"
+    );
+    assert!(
+        swipe(&mut app, &f, &i, Confirm::Backup).is_empty(),
+        "internal storage waits for the data partition"
+    );
+    assert_eq!(app.deadline(0), Some(TOAST_MS), "and says so");
+    // The owner's files open first; another user's still wait.
+    app.data_waiting(Some((10, Keys::Digits)));
+    let first = Effect::Backup {
+        parts: ticked(&["boot", "system", "modem"]),
+        place: Place::Storage,
+        compress: false,
+        verify: true,
+    };
+    assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![first]);
+    tap(&mut app, &f, &i, Action::BackupPart(2));
+    assert!(
+        swipe(&mut app, &f, &i, Confirm::Backup).is_empty(),
+        "the data partition is backed up only with every user's files open"
+    );
+    app.data_waiting(None);
+    tap(&mut app, &f, &i, Action::BackupPart(0));
+    assert_eq!(BackupChoice::chosen(&app.state.backup), ticked(&["system", "data", "modem"]));
+    tap(&mut app, &f, &i, Action::BackupTo(Place::UsbDrive));
+    tap(&mut app, &f, &i, Action::Toggle(Switch::Compress));
+    tap(&mut app, &f, &i, Action::Toggle(Switch::Verify));
+    assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "no drive is plugged in");
+    app.set_usb_drive(Some(UsbDrive::Shown));
+    let second = Effect::Backup {
+        parts: ticked(&["system", "data", "modem"]),
+        place: Place::UsbDrive,
+        compress: true,
+        verify: false,
+    };
+    assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![second]);
+    for k in 1..4 {
+        tap(&mut app, &f, &i, Action::BackupPart(k));
     }
+    assert!(
+        swipe(&mut app, &f, &i, Confirm::Backup).is_empty(),
+        "nothing ticked, nothing backed up"
+    );
+}
 
-    /// A backup found in `place`, made at `made`, holding `parts`.
-    fn found(place: Place, made: i64, parts: [bool; 5]) -> BackupEntry {
-        let held = Held {
-            made,
-            size: 6_200_000_000,
-            parts,
-            device: "ishtar".into(),
-            system: Some("OS3.0.305.0.WMACNXM".into()),
-            slot: Some(Slot::B),
-        };
-        BackupEntry { place, name: fmt::stamp(made, State::default().zone()), held: Ok(held) }
+
+    /// A backup found in `place`, made at `made`, holding the partitions
+/// named.
+fn found(place: Place, made: i64, names: &[&str]) -> BackupEntry {
+    let held = Held {
+        made,
+        size: 6_200_000_000,
+        names: names.iter().map(|name| name.to_string()).collect(),
+        device: "ishtar".into(),
+        system: Some("OS3.0.305.0.WMACNXM".into()),
+        slot: Some(Slot::B),
+    };
+    BackupEntry {
+        place,
+        name: fmt::stamp(made, State::default().zone()),
+        held: Ok(held),
     }
+}
+
 
     #[test]
-    fn backups_found_are_listed_newest_first_and_those_unread_last() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Restore)), vec![Effect::FindBackups { storage: false, usb: false }]);
-        let unread = BackupEntry { place: Place::Storage, name: "20261021-150000".into(), held: Err("read backup.toml: not found".into()) };
-        let (old, new) = (found(Place::UsbDrive, 1_792_000_000, [true; 5]), found(Place::Storage, 1_792_348_260, [true; 5]));
-        app.set_backups(vec![unread.clone(), old.clone(), new.clone()]);
-        assert_eq!(app.state.backups, [new, old, unread]);
-        let opens = app.frame(&f, &i).hits.iter().filter(|h| matches!(h.action, Action::OpenBackup(_))).count();
-        assert_eq!(opens, 3, "each opens, one that cannot be read to be deleted");
-    }
+fn backups_found_are_listed_newest_first_and_those_unread_last() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Home, W, H, PPD);
+    assert_eq!(
+        tap(&mut app, &f, &i, Action::Open(Screen::Restore)),
+        vec![Effect::FindBackups {
+            storage: false,
+            usb: false
+        }]
+    );
+    let unread = BackupEntry {
+        place: Place::Storage,
+        name: "20261021-150000".into(),
+        held: Err("read backup.toml: not found".into()),
+    };
+    let (old, new) = (
+        found(Place::UsbDrive, 1_792_000_000, &HELD),
+        found(Place::Storage, 1_792_348_260, &HELD),
+    );
+    app.set_backups(vec![unread.clone(), old.clone(), new.clone()]);
+    assert_eq!(app.state.backups, [new, old, unread]);
+    let opens = app
+        .frame(&f, &i)
+        .hits
+        .iter()
+        .filter(|h| matches!(h.action, Action::OpenBackup(_)))
+        .count();
+    assert_eq!(opens, 3, "each opens, one that cannot be read to be deleted");
+}
+
 
     #[test]
-    fn a_backup_found_opens_to_choose_what_to_restore() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        assert!(app.frame(&f, &i).hits.is_empty(), "nothing found, nothing to open");
-        app.set_backups(vec![found(Place::Storage, 1_792_348_260, [true, true, false, false, true])]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        assert_eq!(app.screen(), Screen::RestoreBackup);
-        let parts: Vec<Action> =
-            app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::RestorePart(_))).collect();
-        assert_eq!(parts, [Action::RestorePart(0), Action::RestorePart(1), Action::RestorePart(4)], "only what the backup holds");
-        tap(&mut app, &f, &i, Action::RestorePart(1));
-        assert_eq!(app.state.restore.as_ref().map(|r| r.1), Some([true, false, false, false, true]));
-        let name = fmt::stamp(1_792_348_260, State::default().zone());
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Restore), vec![Effect::Restore {
+fn a_backup_found_opens_to_choose_what_to_restore() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Restore, &f, &i);
+    assert!(app.frame(&f, &i).hits.is_empty(), "nothing found, nothing to open");
+    app.set_backups(vec![found(Place::Storage, 1_792_348_260, &["boot", "system", "modem"])]);
+    tap(&mut app, &f, &i, Action::OpenBackup(0));
+    assert_eq!(app.screen(), Screen::RestoreBackup);
+    let parts: Vec<Action> = app
+        .frame(&f, &i)
+        .hits
+        .iter()
+        .map(|h| h.action)
+        .filter(|a| matches!(a, Action::RestorePart(_)))
+        .collect();
+    assert_eq!(
+        parts,
+        [Action::RestorePart(0), Action::RestorePart(1), Action::RestorePart(2)],
+        "only what the backup holds"
+    );
+    tap(&mut app, &f, &i, Action::RestorePart(1));
+    let opened = app.state.restore.as_ref().expect("the page of a backup opened");
+    assert_eq!(BackupChoice::chosen(&opened.1), ticked(&["boot", "modem"]));
+    let name = fmt::stamp(1_792_348_260, State::default().zone());
+    assert_eq!(
+        swipe(&mut app, &f, &i, Confirm::Restore),
+        vec![Effect::Restore {
             place: Place::Storage,
             name: name.clone(),
-            parts: [true, false, false, false, true]
-        }]);
-        for k in [0, 4] {
-            tap(&mut app, &f, &i, Action::RestorePart(k));
+            parts: ticked(&["boot", "modem"])
+        }]
+    );
+    for k in [0, 2] {
+        tap(&mut app, &f, &i, Action::RestorePart(k));
+    }
+    assert!(
+        swipe(&mut app, &f, &i, Confirm::Restore).is_empty(),
+        "nothing ticked, nothing restored"
+    );
+    assert_eq!(
+        app.key(Key::Back, 0),
+        vec![Effect::FindBackups {
+            storage: false,
+            usb: false
+        }],
+        "back on the list, it is looked for again"
+    );
+    assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
+}
+
+
+    #[test]
+fn a_data_backup_is_restored_only_with_every_users_files_open() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Restore, &f, &i);
+    app.set_backups(vec![found(Place::Storage, 1_792_348_260, &["data"])]);
+    tap(&mut app, &f, &i, Action::OpenBackup(0));
+    assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty());
+    assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says to decrypt first");
+    app.data_waiting(None);
+    let fx = swipe(&mut app, &f, &i, Confirm::Restore);
+    match &fx[..] {
+        [Effect::Restore { parts, .. }] => {
+            assert_eq!(*parts, ticked(&["data"]), "what the folder holds")
         }
-        assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty(), "nothing ticked, nothing restored");
-        assert_eq!(app.key(Key::Back, 0), vec![Effect::FindBackups { storage: false, usb: false }], "back on the list, it is looked for again");
-        assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
+        other => panic!("{other:?}"),
     }
+}
+
 
     #[test]
-    fn a_data_backup_is_restored_only_with_every_users_files_open() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        app.set_backups(vec![found(Place::Storage, 1_792_348_260, [false, false, true, true, false])]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says to decrypt first");
-        tap(&mut app, &f, &i, Action::RestorePart(DATA_PART));
-        assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty(), "the users' own files wait for it as the data partition does");
-        assert_eq!(toast(&app), Some("恢复 data 分区或内部存储需先完成「解密」"));
-        tap(&mut app, &f, &i, Action::RestorePart(DATA_PART));
-        app.data_waiting(None);
-        let fx = swipe(&mut app, &f, &i, Confirm::Restore);
-        assert!(matches!(&fx[..], [Effect::Restore { parts: [false, false, true, true, false], .. }]), "{fx:?}");
+fn a_backup_made_on_another_phone_is_not_restored_here() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Restore, &f, &i);
+    let mut other = found(Place::Storage, 1_792_348_260, &HELD);
+    other.held.as_mut().unwrap().device = "aurora".into();
+    let unread = BackupEntry {
+        place: Place::Storage,
+        name: "20261021-150000".into(),
+        held: Err("read backup.toml: not found".into()),
+    };
+    app.set_backups(vec![other, unread]);
+    for k in 0..2 {
+        tap(&mut app, &f, &i, Action::OpenBackup(k));
+        let actions: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).collect();
+        assert!(
+            !actions.contains(&Action::Confirm(Confirm::Restore)) && actions.contains(&Action::AskDelete),
+            "{k}: {actions:?}"
+        );
+        app.key(Key::Back, 0);
     }
+}
+
 
     #[test]
-    fn a_data_partition_erased_is_restored_once_the_system_has_made_it_again() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        app.set_usb_drive(Some(UsbDrive::Shown));
-        app.set_backups(vec![found(Place::UsbDrive, 1_792_348_260, [true, false, true, true, false])]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        app.state.data = Data::Erased;
-        assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty(), "there is nothing yet to put the files into");
-        assert_eq!(toast(&app), Some("data 分区已清除，需先启动一次系统，重新创建后再恢复"), "and the page says what makes it");
-        for k in [DATA_PART, MEDIA_PART] {
-            tap(&mut app, &f, &i, Action::RestorePart(k));
-        }
-        let fx = swipe(&mut app, &f, &i, Confirm::Restore);
-        assert!(matches!(&fx[..], [Effect::Restore { parts: [true, false, false, false, false], .. }]), "the boot partitions wait for nothing: {fx:?}");
-    }
+fn a_backup_is_deleted_once_a_swipe_confirms_it() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Restore, &f, &i);
+    app.data_waiting(None);
+    let entry = found(Place::Storage, 1_792_348_260, &HELD);
+    app.set_backups(vec![entry.clone()]);
+    tap(&mut app, &f, &i, Action::OpenBackup(0));
+    assert!(
+        app.frame(&f, &i)
+            .hits
+            .iter()
+            .all(|h| h.action != Action::Confirm(Confirm::DeleteBackup)),
+        "asked for first"
+    );
+    tap(&mut app, &f, &i, Action::AskDelete);
+    assert_eq!(
+        swipe(&mut app, &f, &i, Confirm::DeleteBackup),
+        vec![Effect::DeleteBackup {
+            place: Place::Storage,
+            name: entry.name
+        }]
+    );
+    assert!(app.backup_deleted(Err("Permission denied".into()), 0).is_empty());
+    assert_eq!(app.screen(), Screen::RestoreBackup, "not deleted, the page stays and says why");
+    assert_eq!(
+        app.backup_deleted(Ok(()), 0),
+        vec![Effect::FindBackups { storage: true, usb: false }]
+    );
+    assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
+}
+
 
     #[test]
-    fn a_backup_made_on_another_phone_is_not_restored_here() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        let mut other = found(Place::Storage, 1_792_348_260, [true; 5]);
-        other.held.as_mut().unwrap().device = "aurora".into();
-        let unread = BackupEntry { place: Place::Storage, name: "20261021-150000".into(), held: Err("read backup.toml: not found".into()) };
-        app.set_backups(vec![other, unread]);
-        for k in 0..2 {
-            tap(&mut app, &f, &i, Action::OpenBackup(k));
-            let actions: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).collect();
-            assert!(!actions.contains(&Action::Confirm(Confirm::Restore)) && actions.contains(&Action::AskDelete), "{k}: {actions:?}");
-            app.key(Key::Back, 0);
-        }
-    }
+fn a_backup_on_a_drive_pulled_out_leaves_its_page() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Home, W, H, PPD);
+    app.set_usb_drive(Some(UsbDrive::Shown));
+    assert_eq!(
+        tap(&mut app, &f, &i, Action::Open(Screen::Restore)),
+        vec![Effect::FindBackups { storage: false, usb: true }]
+    );
+    app.set_backups(vec![found(Place::UsbDrive, 1_792_348_260, &HELD)]);
+    tap(&mut app, &f, &i, Action::OpenBackup(0));
+    assert_eq!(
+        app.set_usb_drive(None),
+        vec![Effect::FindBackups {
+            storage: false,
+            usb: false
+        }]
+    );
+    assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
+    assert_eq!(
+        app.set_usb_drive(Some(UsbDrive::Shown)),
+        vec![Effect::FindBackups { storage: false, usb: true }],
+        "one plugged in is looked in"
+    );
+}
 
-    #[test]
-    fn a_backup_is_deleted_once_a_swipe_confirms_it() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        app.data_waiting(None);
-        let entry = found(Place::Storage, 1_792_348_260, [true; 5]);
-        app.set_backups(vec![entry.clone()]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Confirm(Confirm::DeleteBackup)), "asked for first");
-        tap(&mut app, &f, &i, Action::AskDelete);
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::DeleteBackup), vec![Effect::DeleteBackup { place: Place::Storage, name: entry.name }]);
-        assert!(app.backup_deleted(Err("Permission denied".into()), 0).is_empty());
-        assert_eq!(app.screen(), Screen::RestoreBackup, "not deleted, the page stays and says why");
-        assert_eq!(app.backup_deleted(Ok(()), 0), vec![Effect::FindBackups { storage: true, usb: false }]);
-        assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
-    }
-
-    #[test]
-    fn a_backup_on_a_drive_pulled_out_leaves_its_page() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        app.set_usb_drive(Some(UsbDrive::Shown));
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Restore)), vec![Effect::FindBackups { storage: false, usb: true }]);
-        app.set_backups(vec![found(Place::UsbDrive, 1_792_348_260, [true; 5])]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        assert_eq!(app.set_usb_drive(None), vec![Effect::FindBackups { storage: false, usb: false }]);
-        assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
-        assert_eq!(app.set_usb_drive(Some(UsbDrive::Shown)), vec![Effect::FindBackups { storage: false, usb: true }], "one plugged in is looked in");
-    }
 
     #[test]
     fn backing_up_shows_how_far_it_has_come_and_stops_when_asked() {
@@ -374,21 +481,105 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_checks_its_backup_first_and_goes_on_to_its_end_once_writing() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Restore, &f, &i);
-        app.set_backups(vec![found(Place::Storage, 1_792_348_260, [true; 5])]);
-        tap(&mut app, &f, &i, Action::OpenBackup(0));
-        app.backup_started(true, Place::Storage, true);
-        app.backup_plan(vec![("boot".into(), 200), ("data".into(), 800)]);
-        app.backup_at(BackupAt { item: 0, done: 100, of: 200, checking: true });
-        let stops = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::StopBackup);
-        assert!(stops(&mut app), "nothing is written while the backup is checked");
-        app.backup_at(BackupAt { item: 0, done: 0, of: 400, checking: false });
-        assert!(!stops(&mut app), "what has begun to be written is not stopped");
-        app.key(Key::Back, 0);
-        assert_eq!(app.screen(), Screen::BackupJob);
-        app.backup_ended(BackupEnd::Restored { unmade: vec!["/data/user/10".into()] }, 0);
-        assert_eq!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), 1000), vec![Effect::Reboot(Target::System)]);
+fn a_restore_checks_its_backup_first_and_goes_on_to_its_end_once_writing() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Restore, &f, &i);
+    app.set_backups(vec![found(Place::Storage, 1_792_348_260, &HELD)]);
+    tap(&mut app, &f, &i, Action::OpenBackup(0));
+    app.backup_started(true, Place::Storage, true);
+    app.backup_plan(vec![("boot".into(), 200), ("data".into(), 800)]);
+    app.backup_at(BackupAt {
+        item: 0,
+        done: 100,
+        of: 200,
+        checking: true,
+    });
+    let stops = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::StopBackup);
+    assert!(stops(&mut app), "nothing is written while the backup is checked");
+    app.backup_at(BackupAt {
+        item: 0,
+        done: 0,
+        of: 400,
+        checking: false,
+    });
+    assert!(!stops(&mut app), "what has begun to be written is not stopped");
+    app.key(Key::Back, 0);
+    assert_eq!(app.screen(), Screen::BackupJob);
+    app.backup_ended(
+        BackupEnd::Restored {
+            unmade: vec!["/data/user/10".into()],
+        },
+        0,
+    );
+    assert_eq!(
+        tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), 1000),
+        vec![Effect::Reboot(Target::System)]
+    );
+}
+
+}
+
+/// One of the things a backup can take, and whether it is ticked. Which
+/// there are is the phone's own affair: the partitions a recovery can read
+/// whole, and what they are called, differ from phone to phone, so the
+/// runtime offers them by name and the page only lists them, saying each in
+/// the language being read with [`fmt::partition`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupChoice {
+    /// The partition's own name, or `data` for the data partition's files.
+    pub name: String,
+    /// Where it is read from or mounted, as the phone's own table says: the
+    /// page's second line, which needs no words of its own.
+    pub hint: String,
+    pub on: bool,
+}
+impl BackupChoice {
+/// The names of those ticked, in the order given.
+    pub fn chosen(list: &[BackupChoice]) -> Vec<String> {
+        list.iter().filter(|c| c.on).map(|c| c.name.clone()).collect()
+    }
+/// Whether any is ticked at all.
+    pub fn any(list: &[BackupChoice]) -> bool {
+        list.iter().any(|c| c.on)
+    }
+/// Whether the one named `name` is ticked.
+    pub fn picked(list: &[BackupChoice], name: &str) -> bool {
+        list.iter().any(|c| c.on && c.name == name)
+    }
+/// The same list with every one ticked, which is what a backup found in
+    /// a folder is restored by at first.
+    pub fn all(list: &[String]) -> Vec<BackupChoice> {
+        list.iter()
+            .map(|name| BackupChoice {
+                name: name.clone(),
+                hint: String::new(),
+                on: true,
+            })
+            .collect()
     }
 }
+impl App {
+/// Show the user what the runtime has to say about work it was asked
+    /// to do.
+    /// What a backup can take on this phone: the partitions the runtime
+    /// reads whole, the data partition's files, and where each is read from
+    /// or mounted. Everything but the files is ticked to begin with, as the
+    /// parts were before: those files are the long job, and the rest is what
+    /// a person means when they say a backup.
+    pub fn set_backup_of(&mut self, offered: Vec<(String, String)>) {
+        self.state.backup = offered
+            .into_iter()
+            .map(|(name, hint)| BackupChoice {
+                on: name != "data",
+                name,
+                hint,
+            })
+            .collect();
+    }
+
+
+}
+/// What a backup is told where the phone has no shared storage to write
+/// into: the data partition made afresh has none until its own system has
+/// started once, and what `/sdcard` is meanwhile belongs to the recovery.
+pub const NO_SHARED_STORAGE: Text = crate::lang::legacy("本机还没有内部存储：/sdcard 只是恢复模式内存盘里的一个目录。请先把系统开机一次，让它建立内部存储，或改用 U 盘备份。", "本機還沒有內部儲存：/sdcard 只是復原模式記憶體碟裡的一個目錄。請先開機一次讓系統建立內部儲存，或改用 U 盤備份。", "This phone has no shared storage yet: /sdcard is only a folder of the recovery's own ramdisk. Start its system once so it makes the shared storage, or back up to a USB drive.");

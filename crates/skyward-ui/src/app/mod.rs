@@ -45,6 +45,7 @@ mod install;
 mod keys;
 mod manager;
 mod mount;
+mod modules;
 mod nav;
 mod power;
 mod prefs;
@@ -69,6 +70,7 @@ pub use frame::*;
 pub use install::*;
 pub use manager::*;
 pub use mount::*;
+pub use modules::*;
 pub use prefs::*;
 pub use reboot::*;
 pub use relabel::*;
@@ -114,6 +116,10 @@ pub enum Screen {
     /// Tools for the experienced: files, a terminal, the logs.
     Advanced,
     Files,
+    Modules,
+    ModuleInfo,
+    ModuleInstall,
+    ModuleSearch,
     /// One file, and what can be done with it.
     FileInfo,
     /// The permission bits of the entry the file page shows, a switch each.
@@ -121,6 +127,10 @@ pub enum Screen {
     /// A text file, changed on the screen's keyboard and then saved.
     Editor,
     Terminal,
+    /// Read and change AVB 2.0 flags, after explicit confirmation.
+    Avb,
+    /// Browser upload and download over the connected WLAN.
+    Serve,
     /// Giving the data partition's files the SELinux labels the installed
     /// system's rules give them: what it does and a swipe to start, then
     /// how far it has come and how it ended.
@@ -194,8 +204,13 @@ pub enum Screen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
+    DeleteModule,
+    InstallModule,
     Reboot,
     Wipe,
+    /// Make one partition afresh, its row on the wipe page having been
+    /// tapped and its swipe come to its end.
+    Format,
     Flash,
     Backup,
     Restore,
@@ -203,6 +218,8 @@ pub enum Confirm {
     Slot,
     /// Erase all user data, as the system offered when it could not start.
     FactoryReset,
+    /// Apply the AVB checks shown on the page.
+    Avb,
     /// Delete the entry the file page shows.
     DeleteEntry,
     /// Delete the backup the restore page shows.
@@ -229,9 +246,19 @@ pub enum Confirm {
     InstallSystem,
 }
 
+
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    ModuleOpen(usize),
+    ModuleToggle,
+    ModuleRemove,
+    ModuleRefresh,
+    ModulePick,
+    ModuleCancel,
+    InstallAsModule,
+    ModuleManager(skyward_install::root_modules::Manager),
+    ModulePage(i8),
     Open(Screen),
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
@@ -240,11 +267,16 @@ pub enum Action {
     /// Try opening the data partition again, after it did not open.
     OpenData,
     Back,
-    Theme { dark: bool },
+    Theme {
+        dark: bool,
+    },
     Toggle(Switch),
     RebootTarget(usize),
     /// Choose or leave out what the wipe page erases.
     WipeItem(Wipe),
+    /// Tick or untick one of the wipe page's partitions, to be made afresh
+    /// when its swipe is drawn.
+    Format(Part),
     /// A slider's track: touching or dragging it sets the slider's level.
     Slider(Slider),
     /// Mount or unmount the mount page's partition at this index.
@@ -273,14 +305,13 @@ pub enum Action {
     TimeZone(usize),
     /// Speak this language.
     Language(Lang),
-    /// Tick or untick a part of the backup, by its place in
-    /// [`BACKUP_PARTS`].
+    /// Tick or untick the offered partition at this place in the page's list.
     BackupPart(usize),
     /// Send the backup to this place.
     BackupTo(Place),
     /// Open a backup found, by its place in the list, to restore it.
     OpenBackup(usize),
-    /// Tick or untick a part of the backup being restored.
+    /// Tick or untick one of what the backup being restored holds.
     RestorePart(usize),
     /// Stop backing up, or checking a backup before it is restored.
     StopBackup,
@@ -308,6 +339,10 @@ pub enum Action {
     /// Open the file manager's entry at this place in the folder: a folder
     /// to look in, a text file to edit, or what can be done with any other.
     OpenEntry(usize),
+    ServePick,
+    ServeHere,
+    ServeCancel,
+    ChooseServeEntry(usize),
     /// Open the terminal in the folder the file manager shows.
     TerminalHere,
     /// Open the entry at this place in a place's folder: a folder to look
@@ -390,6 +425,7 @@ pub enum Action {
     Unavailable(&'static str),
 }
 
+
 /// One finger, in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Touch {
@@ -416,9 +452,28 @@ pub enum Shot {
     Held,
 }
 
+/// What the slot's vbmeta says of the checks the bootloader makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AvbStatus {
+    pub partition: String,
+    pub verity: bool,
+    pub verification: bool,
+    /// The bootloader is unlocked, which writing the flags needs.
+    pub unlocked: bool,
+}
+
+
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    ReadModules,
+    ModuleSwitch(String, bool),
+    ModuleRemove(String, bool),
+    ModuleInstall { path: String, manager: skyward_install::root_modules::Manager },
+    /// Read the current AVB flags.
+    ReadAvb,
+    /// Set both AVB checks in one transaction.
+    SetAvb { verity: bool, verification: bool },
     Reboot(Target),
     /// A short tap of the vibration motor.
     Haptic,
@@ -430,7 +485,9 @@ pub enum Effect {
     /// screenshots in the owner's shared storage where `storage` says it is
     /// open, and otherwise held until it is, telling how it went with
     /// [`App::screenshot_saved`].
-    Screenshot { storage: bool },
+    Screenshot {
+        storage: bool,
+    },
     /// Offer internal storage to a computer over USB, or stop.
     FileTransfer(bool),
     /// Start receiving a package over USB.
@@ -466,7 +523,9 @@ pub enum Effect {
     /// [`App::set_systems`] or [`App::systems_work_failed`].
     RemoveSystem,
     /// Install the system the installer holds with a root of `size` bytes.
-    InstallSystem { size: u64 },
+    InstallSystem {
+        size: u64,
+    },
     /// Mount the slot's partition with this base name, such as `system`.
     Mount(String),
     /// Unmount the slot's partition with this base name.
@@ -483,7 +542,15 @@ pub enum Effect {
     /// Open the own files of `user` with what they entered at their screen
     /// lock, telling what still waits with [`App::data_waiting`] or why it
     /// did not open with [`App::unlock_failed`].
-    Unlock { user: u32, code: String },
+    Unlock {
+        user: u32,
+        /// What was entered, as the phone keeps it: a password or a PIN as
+        /// its characters, and **a pattern as the dots themselves**, each
+        /// numbered from nought in the order the finger joins them — not the
+        /// numbers drawn on them, which is a different thing entirely and one
+        /// the secure world does not recognise.
+        code: Vec<u8>,
+    },
     /// Hand the USB port back from fastboot to adb, bring up what the
     /// recovery runs from the slot's partitions, then show its pages with
     /// [`App::enter_recovery`].
@@ -491,6 +558,10 @@ pub enum Effect {
     /// Erase all user data, as a factory reset does, telling how it goes
     /// with [`App::erase_at`] and [`App::erase_ended`].
     FactoryReset,
+    /// Make the partitions the wipe page has ticked afresh, in the order it
+    /// lists them, telling how it goes with [`App::erase_at`],
+    /// [`App::erase_progress`] and [`App::erase_ended`].
+    Format(Vec<Part>),
     /// Erase what the wipe page has chosen, [`Wipe::All`] as a factory
     /// reset does, telling how it goes with [`App::erase_at`],
     /// [`App::erase_progress`] and [`App::erase_ended`].
@@ -512,13 +583,24 @@ pub enum Effect {
     TermInput(Vec<u8>),
     /// Copy or move an entry into a folder; with no choice made yet, a name
     /// taken there is told with [`App::file_clash`] instead of going on.
-    Paste { op: FileOp, path: String, into: String, clash: Option<ClashChoice> },
+    Paste {
+        op: FileOp,
+        path: String,
+        into: String,
+        clash: Option<ClashChoice>,
+    },
     /// Give an entry a new name; how it went comes back with
     /// [`App::renamed`].
-    Rename { path: String, name: String },
+    Rename {
+        path: String,
+        name: String,
+    },
     /// Give an entry these permission bits; how it went comes back with
     /// [`App::mode_set`].
-    SetMode { path: String, mode: u32 },
+    SetMode {
+        path: String,
+        mode: u32,
+    },
     /// Read the file at this path to edit it, as much as
     /// [`editor::MAX_BYTES`] and one byte more, telling what it holds with
     /// [`App::text_opened`].
@@ -526,7 +608,10 @@ pub enum Effect {
     /// Write `text` as the contents of the file at `path`, which keeps what
     /// it has beside them; how it went comes back with
     /// [`App::text_saved`].
-    SaveText { path: String, text: String },
+    SaveText {
+        path: String,
+        text: String,
+    },
     /// Delete an entry, folders whole.
     Delete(String),
     /// Stop the work on files under way.
@@ -546,25 +631,47 @@ pub enum Effect {
     /// [`App::part_at`], [`App::part_ended`] and [`App::part_work_ended`];
     /// making the data partition afresh as another filesystem is a factory
     /// reset, which tells as erasing tells.
-    Filesystem { name: String, action: FsAction },
+    Filesystem {
+        name: String,
+        action: FsAction,
+    },
     /// Save the logs chosen, the recovery's own and the kernel's, into a
     /// folder of their own in internal storage or the temporary folder,
     /// saying where with [`App::report`].
-    ExportLogs { recovery: bool, kernel: bool, storage: bool },
-    /// Back up the parts ticked, by their place in [`BACKUP_PARTS`], into
-    /// a folder of their own in `place`, telling how it goes with
+    ExportLogs {
+        recovery: bool,
+        kernel: bool,
+        storage: bool,
+    },
+    /// Back up the partitions named, into a folder of their own in `place`,
+    /// telling how it goes with
     /// [`App::backup_started`], [`App::backup_plan`], [`App::backup_at`]
     /// and [`App::backup_ended`].
-    Backup { parts: [bool; 5], place: Place, compress: bool, verify: bool },
+    Backup {
+        parts: Vec<String>,
+        place: Place,
+        compress: bool,
+        verify: bool,
+    },
     /// Restore the parts ticked of the backup in the folder `name` of
     /// `place`, telling how it goes as a backup does.
-    Restore { place: Place, name: String, parts: [bool; 5] },
+    Restore {
+        place: Place,
+        name: String,
+        parts: Vec<String>,
+    },
     /// Look for backups in the places that can be read, telling what is
     /// found with [`App::set_backups`].
-    FindBackups { storage: bool, usb: bool },
+    FindBackups {
+        storage: bool,
+        usb: bool,
+    },
     /// Delete the backup in the folder `name` of `place`, telling how it
     /// went with [`App::backup_deleted`].
-    DeleteBackup { place: Place, name: String },
+    DeleteBackup {
+        place: Place,
+        name: String,
+    },
     /// Stop the backup under way, or the check before a restore.
     StopBackup,
     /// Read where the update stands, telling it with [`App::set_update`].
@@ -573,7 +680,12 @@ pub enum Effect {
     /// [`App::set_wlan`].
     Wlan(bool),
     ScanWlan,
-    JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret },
+    JoinWlan {
+        ssid: Vec<u8>,
+        name: String,
+        security: Security,
+        password: Secret,
+    },
     LeaveWlan,
     /// Ask the update server for the newest system, telling what it
     /// answered with [`App::update_checked`].
@@ -594,6 +706,7 @@ pub enum Effect {
     /// telling how it goes with [`App::set_update`].
     Merge,
 }
+
 
 enum Drag {
     Idle,
@@ -1537,7 +1650,9 @@ impl App {
 
     /// Bring the bar and its title in or out as the page scrolls.
     fn follow_scroll(&mut self, now: u64) {
-        let Some((title, bar)) = self.bar_wanted() else { return };
+        let Some((title, bar)) = self.bar_wanted() else {
+            return;
+        };
         self.title.set(title, now);
         self.bar.set(bar, now);
         if self.title.moving(now) || self.bar.moving(now) {

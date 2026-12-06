@@ -226,7 +226,10 @@ impl App {
         if matches!(ev, Event::Wipe | Event::Reboot(_)) {
             return;
         }
-        if matches!(ev, Event::Image { .. } | Event::Ready { .. } | Event::Script | Event::System { .. } | Event::Done(_) | Event::Finished(_)) {
+        if matches!(
+            ev,
+            Event::Image { .. } | Event::Ready { .. } | Event::Script | Event::System { .. } | Event::Done(_) | Event::Finished(_)
+        ) {
             self.wake(now);
         }
         let install = &mut self.state.install;
@@ -234,19 +237,41 @@ impl App {
             Event::Waiting => *install = Install::Waiting,
             Event::Checking { size } => *install = Install::Checking { size, stage: None },
             Event::Ready { version, wipe } => *install = Install::Confirming { version, wipe },
-            Event::Installing { version } => *install = Install::Updating { version, stage: None, overwriting: false },
+            Event::Installing { version } => {
+                *install = Install::Updating {
+                    version,
+                    stage: None,
+                    overwriting: false,
+                }
+            }
             Event::Overwriting => {
                 if let Install::Updating { overwriting, .. } = install {
                     *overwriting = true;
                 }
             }
             Event::Image { kind, size, partitions } => {
-                *install = Install::Choosing(Choice { kind, size, partitions, partition: 0, pick: Pick::Current })
+                *install = Install::Choosing(Choice {
+                    kind,
+                    size,
+                    partitions,
+                    partition: 0,
+                    pick: Pick::Current,
+                })
             }
             Event::Script => *install = Install::ConfirmingScript,
-            Event::System { name, version, sizes } => *install = Install::SystemChoosing(SystemChoice { name, version, sizes, size: 0 }),
+            Event::System { name, version, sizes } => {
+                *install = Install::SystemChoosing(SystemChoice {
+                    name,
+                    version,
+                    sizes,
+                    size: 0,
+                })
+            }
             Event::Running => {
-                *install = Install::Scripting { stage: None, running: true };
+                *install = Install::Scripting {
+                    stage: None,
+                    running: true,
+                };
                 self.state.script_output.clear();
             }
             Event::Print(line) => {
@@ -265,7 +290,9 @@ impl App {
                 _ => {}
             },
             Event::Reflashed(reflash) => self.state.reflash = Some(reflash),
-            Event::Wipe | Event::Reboot(_) => unreachable!("the runtime carries out what rescue asks of it"),
+            Event::Wipe | Event::Reboot(_) => {
+                unreachable!("the runtime carries out what rescue asks of it")
+            }
             Event::Done(outcome) | Event::Finished(outcome) => {
                 let damage = match (&outcome, &*install) {
                     (Outcome::Failed(_), Install::Updating { overwriting: true, .. }) => Some(Damage::System),
@@ -576,18 +603,39 @@ mod tests {
     }
 
     #[test]
-    fn the_install_page_offers_to_keep_skyward_where_the_phone_has_recovery_partitions() {
-        let (f, i) = (fonts(), info());
-        let mut app = opened(Screen::Install, &f, &i);
-        let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Toggle(Switch::KeepRecovery));
-        assert!(!offered(&mut app), "a phone whose recovery lives in boot");
-        app.state.recovery_partitions = true;
-        app.refresh();
-        assert!(offered(&mut app));
-        assert!(app.state.keep_recovery, "on until turned off");
-        tap(&mut app, &f, &i, Action::Toggle(Switch::KeepRecovery));
-        assert!(!app.state.keep_recovery);
-    }
+fn the_install_page_offers_to_keep_skyward_where_the_phone_has_recovery_partitions() {
+    let (f, i) = (fonts(), info());
+    let mut app = opened(Screen::Install, &f, &i);
+    let offered = |app: &mut App, i: &DeviceInfo| {
+        app.frame(&f, i)
+            .hits
+            .iter()
+            .any(|h| h.action == Action::Toggle(Switch::KeepRecovery))
+    };
+    assert!(!offered(&mut app, &i), "a phone whose recovery lives in boot");
+    app.state.recovery_partitions = true;
+    app.refresh();
+    assert!(
+        !offered(&mut app, &i),
+        "a phone with one set of partitions has no other recovery to come back to"
+    );
+    // A phone that keeps a set of partitions per slot is asked of its
+    // own app: a frame is only drawn again when there is something to
+    // draw, and the same page asked of another phone would answer with
+    // the frame it drew last.
+    let two = DeviceInfo {
+        slot: Some(Slot::A),
+        ..i.clone()
+    };
+    let mut both = opened(Screen::Install, &f, &two);
+    both.state.recovery_partitions = true;
+    both.refresh();
+    assert!(offered(&mut both, &two), "and one per slot is kept");
+    assert!(both.state.keep_recovery, "on until turned off");
+    tap(&mut both, &f, &two, Action::Toggle(Switch::KeepRecovery));
+    assert!(!both.state.keep_recovery);
+}
+
 
     #[test]
     fn the_install_page_offers_to_check_a_zips_signature_off_until_turned_on() {

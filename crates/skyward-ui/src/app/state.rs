@@ -37,11 +37,35 @@ pub struct State {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// Browser uploads and downloads under the chosen internal-storage folder.
+    pub file_serve: bool,
+    pub file_serve_url: Option<String>,
+    pub file_serve_folder: String,
+    pub file_serve_selecting: bool,
+    pub file_serve_count: u64,
+    pub file_serve_error: Option<String>,
+    pub avb: Option<Result<AvbStatus, String>>,
+    pub avb_verity: bool,
+    pub avb_verification: bool,
+    pub avb_notice: Option<String>,
+    pub avb_writable: bool,
+    pub avb_verification_writable: bool,
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
     /// The phone has a cache partition, which the wipe page then offers.
     pub cache_partition: bool,
+    /// The phone has a /metadata partition, which the wipe page then offers
+    /// to make afresh.
+    pub metadata_partition: bool,
+    /// The partitions the wipe page offers to make afresh, in the order the
+    /// phone's configuration asks and only where the phone has them.
+    pub formats: Vec<Part>,
+    /// The partitions whose rows the page has chosen to make afresh, in
+    /// the order it lists them; empty while the swipe stands for what the
+    /// page has chosen to wipe. **More than one may be chosen**, and the
+    /// swipe then makes each of them afresh in turn.
+    pub format: Vec<Part>,
     /// How many folders of its own the phone keeps logs in on the data
     /// partition, which erasing the logs takes in.
     pub phone_logs: usize,
@@ -61,6 +85,10 @@ pub struct State {
     /// The phone keeps its recovery in a partition of each slot, which the
     /// install page then offers to keep Skyward in.
     pub recovery_partitions: bool,
+    /// The phone has two sets of partitions, one of them updated behind the
+    /// other. Where it has one, there is no staged update to read, merge or
+    /// search for, so nothing about a second slot is offered anywhere.
+    pub slots: bool,
     /// Skyward goes back into the recovery partitions an install writes
     /// over.
     pub keep_recovery: bool,
@@ -71,17 +99,18 @@ pub struct State {
     /// it could not.
     pub mounts: Result<Vec<MountRow>, String>,
     pub mount_failure: Option<MountFailure>,
-    /// Which of [`BACKUP_PARTS`] a backup takes.
-    pub backup: [bool; 5],
+    /// What a backup can take on this phone, in the order the page lists
+    /// them, and which of them is ticked. The runtime offers the names.
+    pub backup: Vec<BackupChoice>,
     /// Where a backup goes.
     pub backup_to: Place,
     pub compress: bool,
     pub verify: bool,
     /// The backups found, newest first, those that cannot be read last.
     pub backups: Vec<BackupEntry>,
-    /// The backup the restore page shows, as it was found, and which of its
-    /// parts to restore.
-    pub restore: Option<(BackupEntry, [bool; 5])>,
+    /// The backup the restore page shows, as it was found, and which of what
+    /// it holds to restore.
+    pub restore: Option<(BackupEntry, Vec<BackupChoice>)>,
     /// Backing up or restoring under way, or how it last ended.
     pub backup_job: Option<BackupJob>,
     /// Which logs to export: the recovery's, the kernel's.
@@ -123,6 +152,15 @@ pub struct State {
     pub held: Option<Action>,
     /// The folder the file manager shows.
     pub files: Folder,
+    pub modules: Option<Result<Vec<ModuleRow>, String>>,
+    pub module_id: Option<String>,
+    pub module_confirm: bool,
+    pub module_selecting: bool,
+    pub module_job: Option<ModuleJob>,
+    pub module_managers: Vec<skyward_install::root_modules::Manager>,
+    pub module_manager: Option<skyward_install::root_modules::Manager>,
+    pub module_search: String,
+    pub module_page: usize,
     /// The folder of internal storage a file to install is chosen in, its
     /// path from the top of the storage.
     pub storage: Folder,
@@ -133,6 +171,8 @@ pub struct State {
     pub drive: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
+    /// Whether userspace fastboot is available on this device.
+    pub fastbootd: bool,
     pub fastboot: Fastboot,
     pub erase: Erase,
     pub asked: Asked,
@@ -195,6 +235,7 @@ pub struct State {
     pub traffic: Traffic,
 }
 
+
 impl Default for State {
     fn default() -> Self {
         State {
@@ -211,9 +252,24 @@ impl Default for State {
             vibrate: true,
             vibration: SLIDER_START,
             file_transfer: true,
+            file_serve: false,
+            file_serve_url: None,
+            file_serve_folder: "/sdcard".into(),
+            file_serve_selecting: false,
+            file_serve_count: 0,
+            file_serve_error: None,
+            avb: None,
+            avb_verity: true,
+            avb_verification: true,
+            avb_notice: None,
+            avb_writable: true,
+            avb_verification_writable: true,
             reboot: 0,
             wipe: [false; WIPES.len()],
             cache_partition: false,
+            metadata_partition: false,
+            formats: Vec::new(),
+            format: Vec::new(),
             phone_logs: 0,
             pattern: Vec::new(),
             confirm: 0.0,
@@ -223,11 +279,12 @@ impl Default for State {
             script_output: Vec::new(),
             check_signature: false,
             recovery_partitions: false,
+            slots: false,
             keep_recovery: true,
             reflash: None,
             mounts: Ok(Vec::new()),
             mount_failure: None,
-            backup: [true, true, false, false, true],
+            backup: Vec::new(),
             backup_to: Place::Storage,
             compress: false,
             verify: true,
@@ -249,11 +306,24 @@ impl Default for State {
             layer: Layer::Letters,
             held: None,
             files: Folder::new("/"),
+            modules: None,
+            module_id: None,
+            module_confirm: false,
+            module_selecting: false,
+            module_job: None,
+            module_managers: Vec::new(),
+            module_manager: None,
+            module_search: String::new(),
+            module_page: 0,
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
             file: None,
-            fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
+            fastbootd: true,
+            fastboot: Fastboot {
+                running: false,
+                link: UsbLink::Unplugged,
+            },
             erase: Erase::default(),
             asked: Asked::default(),
             clip: None,
@@ -359,8 +429,9 @@ impl State {
     /// phone also keeps its recovery in a partition of each slot.
     pub fn offers(&self, screen: Screen) -> bool {
         match screen {
-            Screen::Wlan => self.wlan.is_some(),
+            Screen::Wlan | Screen::Serve => self.wlan.is_some(),
             Screen::SkywardUpdate => self.wlan.is_some() && self.recovery_partitions,
+            Screen::Update => self.slots,
             Screen::Systems => self.dual_boot,
             _ => true,
         }

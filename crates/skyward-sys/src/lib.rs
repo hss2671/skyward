@@ -6,6 +6,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub mod bcb;
+#[cfg(target_os = "android")]
+pub mod binder;
 pub mod clock;
 pub mod control;
 pub mod cpu;
@@ -199,6 +201,16 @@ static RUNS_AGAIN: OnceLock<bool> = OnceLock::new();
 pub fn keep_log(path: &Path) -> Result<()> {
     let again = path.exists();
     let file = OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("open {}", path.display()))?;
+    // Stock user-build adbd runs as shell (AID_SHELL=2000). Allow that
+    // group to read diagnostics without granting it write access.
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::os::unix::fs::chown(path, None, Some(2000))
+            .context("give the recovery log to the ADB shell group")?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o640))
+            .context("allow ADB to read the recovery log")?;
+    }
     KEPT.set(Mutex::new(file)).map_err(|_| anyhow!("the log is kept in a file already"))?;
     RUNS_AGAIN.set(again).map_err(|_| anyhow!("the log is kept in a file already"))
 }
@@ -208,6 +220,22 @@ pub fn keep_log(path: &Path) -> Result<()> {
 /// drivers is as it left it, a touch controller at rest among it.
 pub fn runs_again() -> bool {
     RUNS_AGAIN.get().copied().unwrap_or(false)
+}
+
+/// Capture recovery and inherited child output even when stock init
+/// supplies /dev/null. Each write appends beside the structured log lines.
+#[cfg(target_os = "android")]
+pub fn keep_stdio(path: &Path) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)
+        .with_context(|| format!("open {} for service output", path.display()))?;
+    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        if unsafe { libc::dup2(file.as_raw_fd(), fd) } < 0 {
+            return Err(std::io::Error::last_os_error()).context("keep service output in the recovery log");
+        }
+    }
+    Ok(())
 }
 
 /// What every record written to the kernel log opens with: the level it

@@ -1,36 +1,50 @@
 name: Build
 
 # Every push is linted and tested, and the recovery is built for every
-# device in devices/, each image zipped. Run by hand, it builds the phones
-# whose codenames are typed in, separated by commas, and can publish the
-# zips as a release.
+# device in devices/, each image zipped. A tag starting with v publishes
+# those zips as a release, each shown as the phone it is for. Run by hand,
+# it can build for one device alone.
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       device:
-        description: The phones to build for, codenames separated by commas; every phone when empty
+        description: The phones to build for, codenames separated by commas; every phone with a stock build when empty
         required: false
-        default: sunstone,sunstone-2
-        type: string
-      publish:
-        description: Publish the built zips as a release
-        required: false
-        default: false
-        type: boolean
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A release goes by its tag to whoever downloads it, and a build by the
+  # version built into it, which is what it holds against the newest
+  # release's tag when it looks for an update: a tag naming another
+  # version than the one built would have every phone find an update in
+  # the very build it runs. Such a tag publishes nothing.
+  tag:
+    name: Check that the tag names the version built
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Hold the tag against the workspace's version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
+            exit 1
+          fi
+
   check:
     name: Lint and test
     runs-on: ubuntu-24.04
@@ -60,15 +74,21 @@ jobs:
         run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
       - name: Build the packer
         run: cargo build --locked --release -p skyward-pack
+      - name: Build the static NTFS reader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make autoconf automake libtool pkg-config libgcrypt20-dev patch
+          bash tools/build-ntfs3g.sh
       - name: Gather them
         run: |
-          mkdir tools
-          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
-          cp target/system-init/aarch64-linux-android/release/system-init tools/
+          mkdir -p target/upload-tools/ntfs3g
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack target/upload-tools/
+          cp target/system-init/aarch64-linux-android/release/system-init target/upload-tools/
+          cp target/ntfs3g/ntfs-3g target/ntfs3g/COPYING target/ntfs3g/source.tar.gz target/upload-tools/ntfs3g/
       - uses: actions/upload-artifact@v7
         with:
           name: tools
-          path: tools/
+          path: target/upload-tools/
           if-no-files-found: error
           retention-days: 1
 
@@ -98,12 +118,14 @@ jobs:
             fi
             echo "devices=$(printf '%s\n' "${list[@]}" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           else
-            # A phone whose configuration names no stock build cannot be
-            # built for yet; it waits for one.
-            built=$(for config in devices/*.toml; do
-              grep -q '^\[stock\]' "$config" && basename -s .toml "$config"
-            done | jq -R . | jq -sc .)
-            echo "devices=$built" >> "$GITHUB_OUTPUT"
+            # Local-only ports may have no verified downloadable stock yet.
+            # Build those locally with --stock instead of failing every push.
+            python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib, tomllib
+          devices = [p.stem for p in sorted(pathlib.Path("devices").glob("*.toml"))
+                     if tomllib.loads(p.read_text()).get("stock")]
+          print("devices=" + json.dumps(devices))
+          PY
           fi
 
   recovery:
@@ -131,9 +153,8 @@ jobs:
         with:
           path: stock/stock.img
           key: stock-image-${{ steps.stock.outputs.recovery }}
-      # Only what the stock partition takes is read of the package, which is
-      # several gigabytes in all; a phone that serves that partition on its
-      # own has only that image fetched.
+      # A phone that serves its stock image on its own has only that image
+      # fetched, unpacked when it is kept packed.
       - name: Take the stock image the phone serves on its own
         if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image != ''
         env:
@@ -155,6 +176,8 @@ jobs:
           else:
               os.replace(path, "stock/stock.img")
           PY
+      # Only what the stock partition takes is read of the package, which is
+      # several gigabytes in all.
       - name: Take the stock image out of the stock package
         if: steps.cache.outputs.cache-hit != 'true' && steps.stock.outputs.image == ''
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/stock.img
@@ -184,7 +207,7 @@ jobs:
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
           mkdir out
-          tools/skyward-pack recovery --stock stock/stock.img "${kernel[@]}" --binary tools/skyward --system-init tools/system-init \
+          tools/skyward-pack recovery --stock stock/stock.img "${kernel[@]}" --binary tools/skyward --system-init tools/system-init --ntfs3g tools/ntfs3g \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -205,8 +228,8 @@ jobs:
 
   release:
     name: Publish the release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [check, devices, recovery]
+    if: github.ref_type == 'tag'
+    needs: [tag, check, recovery]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -231,15 +254,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          DEVICES: ${{ needs.devices.outputs.devices }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
-          built=$(TZ=Asia/Shanghai date +%Y%m%d%H%M)
           zips=()
-          for device in $(jq -r '.[]' <<< "$DEVICES"); do
-            config="devices/$device.toml"
-            model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config" | tr ' ' '-')
-            zip=$(ls images/skyward-"$version"-"$model"-*.zip)
+          for config in devices/*.toml; do
+            # A local-only port has no image in the automatic release.
+            python3 -c 'import sys, tomllib; sys.exit(0 if tomllib.load(open(sys.argv[1], "rb")).get("stock") else 1)' "$config" || continue
+            device=$(basename "$config" .toml)
+            model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
+            model_name=$(echo "$model" | tr ' ' '-')
+            zip=$(ls images/skyward-"$GITHUB_REF_NAME"-"$model_name"-*.zip)
             zips+=("$zip#$model ($device)")
           done
-          gh release create "$version" --title "$version" --notes "构建时间: $built" "${zips[@]}" images/SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS

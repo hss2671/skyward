@@ -413,12 +413,45 @@ pub fn device(dir: &Path, name: &str, slot: Slot) -> PathBuf {
     dir.join(format!("{name}{}", slot.suffix()))
 }
 
+/// An unslotted physical partition, as a non-A/B phone keeps it.
+pub fn bare(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
+}
+
+/// Keep the upstream A/B target selection, and offer only recognized
+/// physical system partitions on a non-A/B phone. Userdata and device-unique
+/// partitions are never inferred from an arbitrary file name.
+pub fn targets_for(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[String], slot: Option<Slot>) -> Result<Vec<Target>> {
+    if slot.is_some() {
+        return targets(kind, named, dir, logical);
+    }
+    let candidates = match kind {
+        ImageKind::Filesystem(_) => &[
+            "system", "vendor", "cust", "product", "odm", "system_ext",
+            "vendor_dlkm", "system_dlkm", "cache",
+        ][..],
+        ImageKind::Super | ImageKind::Other => &[][..],
+        _ => kind.partitions(),
+    };
+    let mut found = Vec::new();
+    for &name in candidates {
+        let path = bare(dir, name);
+        if path.try_exists().with_context(|| format!("look for {}", path.display()))? {
+            found.push(Target { name: name.to_string(), place: Place::Single });
+        }
+    }
+    if let Some(first) = named.and_then(|name| found.iter().position(|t| t.name == name)) {
+        found[..=first].rotate_right(1);
+    }
+    Ok(found)
+}
+
 /// Where a partition an image can go to is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// One of a pair, a partition in each slot.
     Slotted,
-    /// A partition the phone has once: super.
+    /// A partition the phone has once: super, or a legacy physical partition.
     Single,
     /// A logical partition in super, of the slot the phone runs from.
     Logical,
@@ -685,6 +718,82 @@ mod tests {
     }
 
     #[test]
+    fn legacy_physical_targets_remain_unslotted_and_exclude_user_data() {
+        let dir = phone(&["boot", "recovery", "system", "vendor", "cust", "cache", "userdata", "persist", "super"]);
+        let boot = ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery };
+        assert_eq!(names(&targets_for(boot, None, dir.path(), &[], None).unwrap()), [("recovery", Place::Single), ("boot", Place::Single)]);
+        let fs = ImageKind::Filesystem(Filesystem::Ext4);
+        assert_eq!(names(&targets_for(fs, Some("vendor"), dir.path(), &[], None).unwrap()),
+            [("vendor", Place::Single), ("system", Place::Single), ("cust", Place::Single), ("cache", Place::Single)]);
+        assert!(targets_for(ImageKind::Other, Some("userdata"), dir.path(), &[], None).unwrap().is_empty());
+        assert!(targets_for(ImageKind::Super, None, dir.path(), &[], None).unwrap().is_empty());
+        assert!(targets_for(boot, None, dir.path(), &[], Some(Slot::A)).unwrap().is_empty(),
+            "A/B devices never fall back to unslotted boot or recovery");
+    }
+
+    /// A partition of `size` bytes holding a filesystem with its magic
+    /// where the filesystem's own header says it stands. The places are
+    /// written out here rather than taken from the constants above, so the
+    /// test is the fact on the disk and not a restatement of the code:
+    /// erofs's `h_magic` is the first word of the superblock at 1024
+    /// (erofs_fs.h), ext4's `s_magic` is 0x38 into the superblock at 1024,
+    /// so 1080 (ext4.h), and f2fs's `s_magic` is the first word of the
+    /// superblock at `F2FS_SUPER_OFFSET`, 1024 (f2fs_fs.h) -- the same
+    /// place as erofs's, told apart by the word.
+    fn filesystem_image(kind: Filesystem, size: usize) -> Vec<u8> {
+        let (at, magic): (usize, &[u8]) = match kind {
+            Filesystem::Erofs => (1024, &[0xe2, 0xe1, 0xf5, 0xe0]),
+            Filesystem::Ext4 => (1080, &[0x53, 0xef]),
+            Filesystem::F2fs => (1024, &[0x10, 0x20, 0xf5, 0xf2]),
+        };
+        let mut out = vec![0u8; size];
+        out[at..at + magic.len()].copy_from_slice(magic);
+        out
+    }
+
+    #[test]
+    fn an_ext4_superblock_is_read_where_its_magic_stands_not_where_it_starts() {
+        // What an ext4 superblock really starts with is s_inodes_count, and
+        // an image that reads as anything at 1024 is still ext4 where its
+        // own magic stands.
+        let mut image = vec![0u8; 8192];
+        image[1024..1028].copy_from_slice(&65_536u32.to_le_bytes());
+        image[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());
+        assert_eq!(
+            kind_of(&image).unwrap(),
+            ImageKind::Filesystem(Filesystem::Ext4)
+        );
+    }
+
+    #[test]
+    fn a_whole_partition_is_known_by_its_own_superblock() {
+        for kind in [Filesystem::Erofs, Filesystem::Ext4, Filesystem::F2fs] {
+            let image = filesystem_image(kind, 8192);
+            assert_eq!(
+                kind_of(&image).unwrap(),
+                ImageKind::Filesystem(kind),
+                "{kind:?}"
+            );
+        }
+        // Unidentified bytes use the explicit generic-image path.
+        assert_eq!(kind_of(&[0u8; 8192]).unwrap(), ImageKind::Other);
+    }
+
+    #[test]
+    fn a_filesystem_image_is_offered_the_partitions_the_phone_has() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["system", "cust", "cache", "boot", "modem"] {
+            std::fs::File::create(dir.path().join(name)).unwrap();
+        }
+        let erofs = ImageKind::Filesystem(Filesystem::Erofs);
+        assert_eq!(
+            names(&targets_for(erofs, None, dir.path(), &[], None).unwrap()),
+            [("system", Place::Single), ("cust", Place::Single), ("cache", Place::Single)],
+            "this phone's vendor files are in cust, and it has no product or odm"
+        );
+    }
+
+    #[test]
     fn boot_images_go_where_what_they_carry_fits() {
         let recovery = archive(&["init", "system", "system/bin", "system/bin/recovery", "sbin"]);
         let generic = archive(&["init", "first_stage_ramdisk", "system/bin/snapuserd"]);
@@ -889,6 +998,24 @@ mod tests {
 
     fn names(targets: &[Target]) -> Vec<(&str, Place)> {
         targets.iter().map(|t| (t.name.as_str(), t.place)).collect()
+    }
+
+    #[test]
+    fn a_phone_with_one_set_of_partitions_is_offered_the_names_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["boot", "recovery", "cust", "modem"] {
+            std::fs::File::create(dir.path().join(name)).unwrap();
+        }
+        let both = ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery,
+        };
+        assert_eq!(names(&targets_for(both, None, dir.path(), &[], None).unwrap()),
+            [("recovery", Place::Single), ("boot", Place::Single)],
+            "the one recovery partition, and boot's"
+        );
+        assert!(
+            targets_for(ImageKind::Dtbo, None, dir.path(), &[], None).unwrap().is_empty(),
+            "no dtbo of its own here"
+        );
     }
 
     #[test]

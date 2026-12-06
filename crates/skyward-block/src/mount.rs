@@ -31,6 +31,8 @@ const FLAGS: [(&str, u64); 18] = [
     ("defaults", 0),
 ];
 
+use anyhow::Context;
+
 /// Split the mount options of a phone's table into the kernel's flags and
 /// the options the filesystem reads, joined the way the kernel takes them.
 pub fn split_options(options: &[String]) -> (u64, String) {
@@ -103,6 +105,25 @@ pub struct Visible {
     /// (major, minor) of the mounted device.
     pub device: (u32, u32),
     pub filesystem: String,
+}
+
+/// Make `target` able to hold a mount.
+///
+/// A table written for the running system can name a mount point that is a
+/// link into another partition: this phone's `/cache` is a link to
+/// `/data/cache`, and where the system never made that folder, mounting
+/// follows the link and finds nothing -- so the link gives way to the
+/// folder the table means, for as long as the recovery runs. A link that
+/// does lead somewhere is left alone, since its target is where the phone
+/// keeps what it mounts there.
+pub fn prepare(target: &std::path::Path) -> anyhow::Result<()> {
+    let nowhere = std::fs::symlink_metadata(target)
+        .ok()
+        .is_some_and(|meta| meta.file_type().is_symlink() && !target.exists());
+    if nowhere {
+        std::fs::remove_file(target).with_context(|| format!("take the link off {}", target.display()))?;
+    }
+    std::fs::create_dir_all(target).with_context(|| format!("make {}", target.display()))
 }
 
 /// The room in a filesystem, in bytes: all of it, what no file takes, and
@@ -191,7 +212,9 @@ mod sys {
         let data = CString::new(own.as_str()).with_context(|| format!("{own} holds a NUL"))?;
         if unsafe { libc::mount(src.as_ptr(), dst.as_ptr(), ty.as_ptr(), flags as libc::c_ulong, data.as_ptr().cast()) } != 0 {
             return Err(os_error())
-                .with_context(|| format!("mount {} on {} as {filesystem} with {}", device.display(), target.display(), options.join(",")));
+                .with_context(|| {
+                format!("mount {} on {} as {filesystem} with {}", device.display(), target.display(), options.join(","))
+            });
         }
         Ok(())
     }
@@ -628,6 +651,30 @@ pub use sys::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mount_point_that_links_nowhere_gives_way_to_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let at = dir.path().join("cache");
+        std::os::unix::fs::symlink(data.join("cache"), &at).unwrap();
+        prepare(&at).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&at).unwrap().is_dir(),
+            "the link gives way to the folder the table means"
+        );
+        // A link that leads somewhere is left to lead there.
+        let there = dir.path().join("there");
+        std::fs::create_dir(&there).unwrap();
+        let via = dir.path().join("via");
+        std::os::unix::fs::symlink(&there, &via).unwrap();
+        prepare(&via).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&via).unwrap().file_type().is_symlink(),
+            "its target is where the phone keeps what goes there"
+        );
+    }
 
     #[test]
     fn the_kernels_flags_are_taken_out_of_a_phones_mount_options() {

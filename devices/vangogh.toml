@@ -15,21 +15,16 @@ diagonal = 6.57
 [modules]
 sources = ["vendor"]
 
-# The update server the stock updater of the Chinese system asks.
-[update]
-server = "https://update.miui.com/updates/miotaV3.php"
-
-# The baseband's settings, with the phone's own identity, and the sensors'
-# calibration.
-[backup]
-efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
-
-# The stock build the recovery is made on: the Chinese system's
-# V13.0.9.0.SJVCNXM. Its update package is block based and holds no
-# recovery partition, so the phone's stock recovery image is kept in this
-# tree, compressed as it is 128 MiB whole, and fetched from there.
+# The Chinese system's last build comes in a block update package that holds
+# no recovery partition; the phone's stock recovery image is kept in this
+# tree, packed as it is 128 MiB whole.
 [stock]
 version = "V13.0.9.0.SJVCNXM"
 image = "https://raw.githubusercontent.com/hss2671/skyward/main/stock/vangogh/recovery.img.xz"
 recovery = "1632863a6c5893f9d36099051a18c1052adead69483dc58318f5d3bb53be6cef"
-partition = "recovery"
+
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]

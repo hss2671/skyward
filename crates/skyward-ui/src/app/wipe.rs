@@ -35,6 +35,10 @@ pub enum Part {
     Cache,
     /// /metadata, which holds the key the data partition is opened with.
     Metadata,
+    /// The partition the system runs from.
+    System,
+    /// The partition the vendor files are on.
+    Vendor,
     /// The parts of the data partition the wipe page names.
     AppData,
     Media,
@@ -44,6 +48,7 @@ pub enum Part {
     Logs,
     Updates,
 }
+
 
 /// Erasing as its page shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -73,6 +78,10 @@ pub enum EraseStop {
     NotRebuilt,
     /// The phone has no cache partition.
     NoCache,
+    /// The phone has no /metadata partition.
+    NoMetadata,
+    /// The phone has no partition of this name.
+    NoPartition(String),
     /// The data partition is erased already, and holds nothing until the
     /// system makes it afresh.
     Erased,
@@ -84,6 +93,7 @@ pub enum EraseStop {
     /// Erasing this part went wrong: what the system said.
     Failed(Part, String),
 }
+
 
 impl App {
     /// Erasing has begun, going through `parts`: its page is the only one
@@ -266,5 +276,51 @@ mod tests {
         assert_eq!(tap_at(&mut app, &f, &i, Action::Dismiss, 1000), vec![Effect::Dismiss]);
         assert!(tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 1000).is_empty(), "nothing opens until the system makes it afresh");
         assert_eq!(app.screen(), Screen::Decrypt);
+    }
+
+#[test]
+    fn the_wipe_page_makes_any_number_of_partitions_afresh_at_once() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Wipe, &f, &i);
+        app.state.formats = vec![Part::Data, Part::Cache, Part::Metadata, Part::System, Part::Vendor];
+        app.refresh();
+        let ticked = |app: &App| app.state.format.clone();
+        assert!(
+            swipe(&mut app, &f, &i, Confirm::Wipe).is_empty(),
+            "nothing is ticked at first"
+        );
+        tap(&mut app, &f, &i, Action::Format(Part::Vendor));
+        assert_eq!(ticked(&app), [Part::Vendor], "a row ticked on its own");
+        tap(&mut app, &f, &i, Action::Format(Part::System));
+        tap(&mut app, &f, &i, Action::Format(Part::Cache));
+        assert_eq!(
+            ticked(&app),
+            [Part::Cache, Part::System, Part::Vendor],
+            "any number of rows may be ticked, and one swipe takes them all"
+        );
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Format),
+            vec![Effect::Format(vec![Part::Cache, Part::System, Part::Vendor])],
+            "each of them is made afresh, in the order the page lists them"
+        );
+        tap(&mut app, &f, &i, Action::Format(Part::System));
+        assert_eq!(
+            ticked(&app),
+            [Part::Cache, Part::Vendor],
+            "tapped again, a row is left out"
+        );
+        tap(&mut app, &f, &i, Action::WipeItem(Wipe::Media));
+        assert!(
+            ticked(&app).is_empty(),
+            "choosing what to wipe leaves the partitions out"
+        );
+        tap(&mut app, &f, &i, Action::Format(Part::Data));
+        assert!(
+            app.state.wipe.iter().all(|on| !on),
+            "and ticking a partition leaves what was to be wiped out"
+        );
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Format),
+            vec![Effect::Format(vec![Part::Data])]);
     }
 }

@@ -5,6 +5,21 @@
 use super::*;
 
 impl App {
+    pub fn set_file_serve_status(&mut self, count: u64, error: Option<String>) {
+        if self.state.file_serve_count != count || self.state.file_serve_error != error {
+            self.state.file_serve_count = count;
+            self.state.file_serve_error = error;
+            self.refresh();
+        }
+    }
+
+    pub fn set_file_serve_url(&mut self, url: Option<String>) {
+        if self.state.file_serve_url != url {
+            self.state.file_serve_url = url;
+            self.refresh();
+        }
+    }
+
     /// What the status bar shows, its clock reading `clock`: the battery,
     /// the network joined, the data partition's lock, the slot the system
     /// runs from, and the battery's temperature.
@@ -88,7 +103,9 @@ impl App {
     /// it scrolls into view; that done, make the About page field's dither,
     /// for that page to open without making it. Whether any is left to do.
     pub fn draw_ahead(&mut self, f: &Fonts, info: &DeviceInfo) -> bool {
-        let Some(frame) = &self.frame else { return false };
+        let Some(frame) = &self.frame else {
+            return false;
+        };
         let (held, h) = (frame.canvas.held(), frame.canvas.h);
         if self.cols < self.w {
             self.draw_cols(f, info, self.w);
@@ -615,8 +632,6 @@ impl App {
         self.snap = true;
     }
 
-    /// Show the user what the runtime has to say about work it was asked
-    /// to do.
     pub fn report(&mut self, text: &str, now: u64) {
         self.say(text, now);
     }

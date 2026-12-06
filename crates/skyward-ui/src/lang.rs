@@ -15,6 +15,15 @@ pub const fn same(name: &'static str) -> Text {
     [name; Lang::COUNT]
 }
 
+/// Texts of device-specific legacy controls, with English as the fallback
+/// until their entries have translations in all supported languages.
+pub const fn legacy(hans: &'static str, hant: &'static str, en: &'static str) -> Text {
+    let mut texts = same(en);
+    texts[Lang::Hans as usize] = hans;
+    texts[Lang::Hant as usize] = hant;
+    texts
+}
+
 thread_local! {
     /// How each language's numbers choose among the forms a text takes.
     static PLURALS: Vec<PluralRules> = Lang::ALL

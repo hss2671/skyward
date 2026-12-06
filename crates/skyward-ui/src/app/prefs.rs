@@ -18,6 +18,10 @@ pub enum Switch {
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
+    /// Share storage over WLAN, read-only.
+    FileServe,
+    AvbVerity,
+    AvbVerification,
     /// Compress a backup.
     Compress,
     /// Read a backup back once it is written.

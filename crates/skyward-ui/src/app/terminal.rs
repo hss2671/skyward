@@ -54,7 +54,13 @@ impl App {
     /// has ended, Enter starts another.
     pub(super) fn term_typed(&mut self, cap: Cap) -> Vec<Effect> {
         match cap {
-            Cap::Shift => self.state.layer = if self.state.layer == Layer::Shifted { Layer::Letters } else { Layer::Shifted },
+            Cap::Shift => {
+                self.state.layer = if self.state.layer == Layer::Shifted {
+                    Layer::Letters
+                } else {
+                    Layer::Shifted
+                }
+            }
             Cap::Show(layer) => self.state.layer = layer,
             _ => {}
         }
@@ -63,9 +69,15 @@ impl App {
             self.state.layer = Layer::Letters;
         }
         self.refresh();
-        let Some(term) = self.term.as_mut() else { return Vec::new() };
+        let Some(term) = self.term.as_mut() else {
+            return Vec::new();
+        };
         if !term.running {
-            return if cap == Cap::Enter { vec![Effect::StartShell(self.shell_folder.clone())] } else { Vec::new() };
+            return if cap == Cap::Enter {
+                vec![Effect::StartShell(self.shell_folder.clone())]
+            } else {
+                Vec::new()
+            };
         }
         let bytes = term.typed(cap, shifted);
         if bytes.is_empty() {

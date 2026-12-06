@@ -13,7 +13,9 @@ impl App {
     /// A page come to rest with its search bar part folded eases on from
     /// there to fold the bar away or unfold it whole, whichever is nearer.
     pub(super) fn settle_fold(&mut self, now: u64) {
-        let Some(fr) = self.frame.as_ref() else { return };
+        let Some(fr) = self.frame.as_ref() else {
+            return;
+        };
         let at = self.top().1;
         let rest = fr.settle(at).min(self.max_scroll());
         if rest != at {
@@ -80,31 +82,48 @@ mod tests {
     use skyward_info::Charge;
 
     #[test]
-    fn a_home_page_grown_by_an_update_notice_scrolls_down_to_its_last_row() {
-        let f = fonts();
-        let plain = info();
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
-        let fr = app.frame(&f, &plain);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h <= SNUG as f32, "without the notice the rows fit the screen");
-        let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
-        let mut app = App::new(Screen::Home, W, SNUG, PPD);
-        let fr = app.frame(&f, &i);
-        let reboot = fr.hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("a reboot row").rect;
-        assert!(reboot.y + reboot.h > SNUG as f32, "the notice pushes the last row below the screen");
-        assert!(reboot.y + reboot.h <= fr.canvas.h as f32, "the page is drawn down to it");
-        app.touch(Touch::Down(700.0, 2800.0), &f, 0);
-        app.touch(Touch::Move(700.0, 2000.0), &f, 0);
-        app.touch(Touch::Move(700.0, 1200.0), &f, 0);
-        app.touch(Touch::Up, &f, 0);
-        for ms in (0..3000).step_by(8) {
-            app.tick(ms);
-        }
-        let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
-        assert!(y < SNUG as f32, "scrolled up into view");
-        tap_at(&mut app, &f, &i, Action::Open(Screen::Reboot), 3000);
-        assert_eq!(app.screen(), Screen::Reboot);
+fn a_home_page_grown_by_an_update_notice_scrolls_down_to_its_last_row() {
+    let f = fonts();
+    let plain = info();
+    // Leave room for the file manager and ROOT module rows on the home page.
+    let snug = SNUG + 2 * Theme::light(W, SNUG, PPD).m.row_h.ceil() as u32;
+    let mut app = App::new(Screen::Home, W, snug, PPD);
+    let fr = app.frame(&f, &plain);
+    let reboot = fr
+        .hits
+        .iter()
+        .find(|h| h.action == Action::Open(Screen::Reboot))
+        .expect("a reboot row")
+        .rect;
+    assert!(reboot.y + reboot.h <= snug as f32, "without the notice the rows fit the screen");
+    let i = DeviceInfo {
+        slot: Some(Slot::A),
+        snapshot: SnapshotState::Snapshotted,
+        ..info()
+    };
+    let mut app = App::new(Screen::Home, W, snug, PPD);
+    let fr = app.frame(&f, &i);
+    let reboot = fr
+        .hits
+        .iter()
+        .find(|h| h.action == Action::Open(Screen::Reboot))
+        .expect("a reboot row")
+        .rect;
+    assert!(reboot.y + reboot.h > snug as f32, "the notice pushes the last row below the screen");
+    assert!(reboot.y + reboot.h <= fr.canvas.h as f32, "the page is drawn down to it");
+    app.touch(Touch::Down(700.0, 2800.0), &f, 0);
+    app.touch(Touch::Move(700.0, 2000.0), &f, 0);
+    app.touch(Touch::Move(700.0, 1200.0), &f, 0);
+    app.touch(Touch::Up, &f, 0);
+    for ms in (0..3000).step_by(8) {
+        app.tick(ms);
     }
+    let (_, y) = spot(&mut app, &f, &i, Action::Open(Screen::Reboot));
+    assert!(y < snug as f32, "scrolled up into view");
+    tap_at(&mut app, &f, &i, Action::Open(Screen::Reboot), 3000);
+    assert_eq!(app.screen(), Screen::Reboot);
+}
+
 
     /// A screen too short for the home page's rows, which scrolls well past
     /// the fold of its search bar.

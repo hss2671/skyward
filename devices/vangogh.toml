@@ -15,6 +15,12 @@ diagonal = 6.57
 # screen rests in low-power mode instead, and only the backlight goes out.
 keep_powered = true
 
+[avb]
+# The bootloader checks vbmeta itself: a flag written by the AVB page is
+# refused and leaves the phone at the bootloader, the system included.
+writable = false
+verification = false
+
 [recovery]
 # The bootloader takes no unsigned AVB footer: the image is written without
 # one, as the third-party recoveries this phone has run are.

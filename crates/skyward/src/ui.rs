@@ -3818,12 +3818,19 @@ impl Pages<'_> {
                 usb,
             } => {
                 let into = if usb {
-                    // The drive the phone's own pages already showed is used
-                    // as it is; one just plugged in is mounted here.
+                    // Only a drive the phone has already shown is written
+                    // to: mounting one here on the page's own thread held
+                    // the display while the port was reconfigured.
                     if !mount::is_mount_point(Path::new(USB_DRIVE))? {
-                        let drive = usb::drives()?.into_iter().find(Drive::ready)
-                            .context("no USB drive is plugged in")?;
-                        usb::mount(&drive, Path::new(USB_DRIVE))?;
+                        self.app.report(
+                            self.app.state.lang.pick(skyward_ui::lang::legacy(
+                                "U 盘还没有被识别，请重新插拔后再试。",
+                                "U 盤還沒有被識別，請重新插拔後再試。",
+                                "The USB drive is not shown yet; plug it in again.",
+                            )),
+                            now,
+                        );
+                        return Ok(());
                     }
                     Path::new(USB_DRIVE).join("Skyward/logs")
                 } else if storage {

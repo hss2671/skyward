@@ -227,7 +227,7 @@ jobs:
           python3 -m pip install --quiet cryptography
           curl -fsSL 'https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT' | base64 -d > stock/avbtool.py
           [ -f stock/avb.pem ] || openssl genrsa -out stock/avb.pem 4096
-          size="$(stat -c%s "$img")"
+          size="$(stat -c%s stock/stock.img)"
           python3 stock/avbtool.py add_hash_footer --image "$img" --partition_name recovery --partition_size "$size" --key stock/avb.pem --algorithm SHA256_RSA4096
 
       # The image is the whole partition, flashed as it is, and most of it

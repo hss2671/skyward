@@ -279,16 +279,11 @@ fn main() -> Result<()> {
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode_as(format)?;
             let bytes = img.to_bytes()?;
-            let partition_size = size;
             let bytes = match size.filter(|_| !cfg.recovery.no_avb) {
                 Some(size) => avb::footed(&bytes, &partition, size, &Sha256::digest(&bytes))?,
                 None => {
                     println!("image: output is unsigned, without an AVB footer");
-                    let mut padded = bytes;
-                    if let Some(size) = partition_size {
-                        padded.resize(size, 0);
-                    }
-                    padded
+                    bytes
                 }
             };
             if let Some(capacity) = capacity {

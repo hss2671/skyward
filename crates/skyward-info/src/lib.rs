@@ -170,7 +170,11 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         android: system.get("ro.build.version.release"),
         locale: system.get("ro.product.locale"),
         time_zone: system.get(TIME_ZONE).filter(|zone| !zone.is_empty()),
-        security_patch: system.get("ro.build.version.security_patch").map(|s| s.parse()).transpose()?,
+        security_patch: system
+            .get("ro.build.version.security_patch")
+            .or_else(|| system.get("ro.vendor.build.security_patch"))
+            .map(|s| s.parse())
+            .transpose()?,
         kernel: kernel_release()?,
         storage: storage()?,
         battery,
@@ -330,6 +334,11 @@ pub fn legacy_installed_props() -> Result<HashMap<String, String>> {
         "/mnt/vendor/build.prop",
         "/product/etc/build.prop",
         "/mnt/product/etc/build.prop",
+        "/system_ext/etc/build.prop",
+        "/mnt/system_ext/etc/build.prop",
+        "/odm/etc/build.prop",
+        "/mnt/odm/etc/build.prop",
+        "/odm_dlkm/etc/build.prop",
     ] {
         let path = Path::new(file);
         if path.is_file() {

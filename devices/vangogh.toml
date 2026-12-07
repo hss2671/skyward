@@ -22,7 +22,7 @@ writable = false
 verification = false
 
 [recovery]
-legacy_version = { release = "17.0.0", security_patch = "2099-12" }
+legacy_version = { release = "17.0.0", security_patch = "2099-12-01" }
 # The bootloader takes no unsigned AVB footer: the image is written without
 # one, as the third-party recoveries this phone has run are.
 no_avb = true

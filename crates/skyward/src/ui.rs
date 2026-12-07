@@ -3830,7 +3830,7 @@ impl Pages<'_> {
                             )),
                             now,
                         );
-                        return Ok(());
+                        return Ok(Vec::new());
                     }
                     Path::new(USB_DRIVE).join("Skyward/logs")
                 } else if storage {

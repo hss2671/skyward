@@ -198,6 +198,7 @@ impl Default for Recovery {
     fn default() -> Self {
         Self {
             ramdisk_compression: None,
+            no_avb: false,
             fastbootd: true,
             awk: false,
             legacy_rpmb_compat: false,

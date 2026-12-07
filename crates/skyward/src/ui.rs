@@ -3815,10 +3815,21 @@ impl Pages<'_> {
                 recovery,
                 kernel,
                 storage,
+                usb,
             } => {
-                let into = match storage {
-                    true => Path::new(skyward_crypto::data::SDCARD).join(STORAGE_LOGS),
-                    false => PathBuf::from(TMP_LOGS),
+                let into = if usb {
+                    // The drive the phone's own pages already showed is used
+                    // as it is; one just plugged in is mounted here.
+                    if !mount::is_mount_point(Path::new(USB_DRIVE))? {
+                        let drive = usb::drives()?.into_iter().find(Drive::ready)
+                            .context("no USB drive is plugged in")?;
+                        usb::mount(&drive, Path::new(USB_DRIVE))?;
+                    }
+                    Path::new(USB_DRIVE).join("Skyward/logs")
+                } else if storage {
+                    Path::new(skyward_crypto::data::SDCARD).join(STORAGE_LOGS)
+                } else {
+                    PathBuf::from(TMP_LOGS)
                 };
                 match export_logs(recovery, kernel, &into, self.app.state.zone()) {
                     Ok(folder) => self.app.report(&skyward_ui::fmt::exported(self.app.state.lang, &folder.display().to_string()), now),

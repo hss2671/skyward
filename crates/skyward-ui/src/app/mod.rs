@@ -642,6 +642,7 @@ pub enum Effect {
         recovery: bool,
         kernel: bool,
         storage: bool,
+        usb: bool,
     },
     /// Back up the partitions named, into a folder of their own in `place`,
     /// telling how it goes with

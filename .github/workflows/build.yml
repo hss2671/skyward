@@ -220,12 +220,12 @@ jobs:
           NAME: ${{ steps.pack.outputs.name }}
         run: |
           img="out/$NAME.img"
-          if [ "$(tail -c 64 "$img" | head -c 4)" = "AVBf" ]; then
+          if [ "$(tail -c 64 "$img" | od -An -tx1 -N4 | tr -d " \n")" = "41564266" ]; then
             echo "already footed"
             exit 0
           fi
           python3 -m pip install --quiet cryptography
-          curl -fsSL -o stock/avbtool.py https://raw.githubusercontent.com/aosp-mirror/platform_external_avb/master/avbtool.py
+          curl -fsSL 'https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT' | base64 -d > stock/avbtool.py
           [ -f stock/avb.pem ] || openssl genrsa -out stock/avb.pem 4096
           size="$(stat -c%s "$img")"
           python3 stock/avbtool.py add_hash_footer --image "$img" --partition_name recovery --partition_size "$size" --key stock/avb.pem --algorithm SHA256_RSA4096

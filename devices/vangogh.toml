@@ -15,6 +15,11 @@ diagonal = 6.57
 # screen rests in low-power mode instead, and only the backlight goes out.
 keep_powered = true
 
+[recovery]
+# The bootloader takes no unsigned AVB footer: the image is written without
+# one, as the third-party recoveries this phone has run are.
+no_avb = true
+
 [modules]
 sources = ["vendor"]
 

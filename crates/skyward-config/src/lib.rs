@@ -133,6 +133,12 @@ pub struct Recovery {
     /// None preserves the base image's format for existing devices.
     #[serde(default)]
     pub ramdisk_compression: Option<RamdiskCompression>,
+    /// Write the image without an AVB footer, as third-party recoveries for
+    /// phones whose bootloader is left with verification on are made: the
+    /// footer this packer writes is unsigned and such a bootloader refuses
+    /// it, while an image it cannot check at all still starts.
+    #[serde(default)]
+    pub no_avb: bool,
     /// Keep userspace fastboot and its dedicated ramdisk resources. This is
     /// independent of A/B slots and defaults to enabled for existing devices.
     #[serde(default = "default_true")]

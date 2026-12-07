@@ -4,7 +4,7 @@
 use super::*;
 
 /// Where the USB drive plugged in is shown.
-pub const USB_DRIVE: &str = "/mnt/usb";
+pub const USB_DRIVE: &str = "/otg";
 
 /// What a USB drive plugged in that cannot be read is said to be, and what
 /// is asked for while none is plugged in.

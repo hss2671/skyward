@@ -68,10 +68,16 @@ extras = "latemount,wait,check,formattable,fileencryption=aes-256-xts:aes-256-ct
 # Keymaster 4 and gatekeeper the system unlocks data with need their device
 # nodes, the hardware service directory, QSEECom and the key service.
 [[owners]]
-paths = ["/dev/qseecom"]
+paths = ["/dev/qseecom", "/dev/smcinvoke"]
 user = "system"
 group = "drmrpc"
 mode = 0o660
+
+[[owners]]
+paths = ["/dev/ion"]
+user = "system"
+group = "system"
+mode = 0o664
 
 [[service]]
 path = "/mnt/system/system/bin/hwservicemanager"

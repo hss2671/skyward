@@ -123,6 +123,7 @@ pub fn unlock_data(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Ve
 
 /// Plain legacy data needs no AIDL service. Preserve both failure reasons
 /// when the configured encryption requires hardware this recovery lacks.
+#[allow(clippy::redundant_closure)]
 pub fn open_data() -> Result<Opening, String> {
     let config = skyward_config::DeviceConfig::load("/skyward/device.toml");
     let operation = if config.as_ref().is_ok_and(|cfg| cfg.recovery.legacy_fde) {

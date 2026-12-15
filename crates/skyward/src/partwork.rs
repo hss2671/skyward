@@ -304,6 +304,7 @@ fn name(part: &Part) -> String {
 
 /// Do `work` with the device the partition's filesystem is reached through,
 /// nothing mounted from it.
+#[allow(clippy::redundant_closure)]
 fn reach<T>(part: &Part, work: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     match part {
         Part::Data => {

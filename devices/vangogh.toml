@@ -52,3 +52,13 @@ efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
 timed = "/sys/bus/i2c/devices/3-005a"
 drive = 160
 strength = { lightest = 0.5, strongest = 1.0 }
+
+# The stock recovery table still marks /data encryptable=footer, while the
+# installed system encrypts files with FBE v2 and hardware-wrapped keys
+# (vendor/etc/fstab.emmc). Name it so the modern key path is taken.
+[[fstab]]
+device = "/dev/block/bootdevice/by-name/userdata"
+mount_point = "/data"
+filesystem = "f2fs"
+options = "noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt"
+extras = "latemount,wait,check,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+emmc_optimized+wrappedkey_v0,quota,reservedsize=128M,checkpoint=fs"

@@ -79,6 +79,13 @@ user = "system"
 group = "system"
 mode = 0o664
 
+# The UFS RPMB BSG node qseecomd opens for the secure storage.
+[[owners]]
+paths = ["/dev/0:0:0:49476"]
+user = "system"
+group = "system"
+mode = 0o600
+
 [[service]]
 path = "/mnt/system/system/bin/hwservicemanager"
 libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]

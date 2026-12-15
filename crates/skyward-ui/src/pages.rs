@@ -376,14 +376,18 @@ pub fn settings(cx: &Ctx) -> Frame {
     ]);
     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
     y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    let usb_ready = s.place_open(Place::UsbDrive);
     let mut transfer_rows = vec![
         Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer)),
         Row::new(l.pick(texts::settings::USB_WRITABLE))
             .subtitle(l.pick(texts::settings::USB_WRITABLE_NOTE))
             .icon(BLUE, Icon::Usb)
-            .trail(Trail::Switch(s.usb_writable)),
+            .trail(if usb_ready { Trail::Switch(s.usb_writable) } else { Trail::SwitchDisabled(s.usb_writable) }),
     ];
-    let mut transfer_actions = vec![Action::Toggle(Switch::FileTransfer), Action::Toggle(Switch::UsbWritable)];
+    let mut transfer_actions = vec![Action::Toggle(Switch::FileTransfer)];
+    if usb_ready {
+        transfer_actions.push(Action::Toggle(Switch::UsbWritable));
+    }
     if s.wlan.is_some() {
         let serve = Row::new(l.pick(texts::local::WIRELESS_TRANSFER)).icon(BLUE, Icon::Wlan);
         transfer_rows.push(match &s.file_serve_url {

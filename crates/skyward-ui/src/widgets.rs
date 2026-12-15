@@ -1432,6 +1432,8 @@ pub enum Trail<'a> {
     /// Right-aligned grey text with no chevron (read-only information).
     Text(&'a str),
     Switch(bool),
+    /// A switch that cannot be changed, drawn grey.
+    SwitchDisabled(bool),
     Badge(&'a str),
     Check(bool),
     /// A WLAN network's padlock, where joining it takes a password, and the
@@ -1555,7 +1557,7 @@ fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
         Trail::Arrow => m.chevron_inset + m.chevron_w + m.value_gap,
         Trail::Value(_) => m.chevron_inset + m.chevron_w + m.value_gap * 2.0,
         Trail::Text(_) => m.inner + m.value_gap,
-        Trail::Switch(_) => m.inner + m.switch_w + m.value_gap,
+        Trail::Switch(_) | Trail::SwitchDisabled(_) => m.inner + m.switch_w + m.value_gap,
         Trail::Badge(_) => m.inner + m.badge_w + m.value_gap,
         Trail::Check(_) => m.inner + m.dp(24.0) + m.value_gap,
         Trail::Network { locked } => {
@@ -1675,6 +1677,13 @@ fn draw_row(c: &mut Canvas, t: &Theme, f: &Fonts, r: &Row, lay: &Layout, top: f3
         }
         Trail::Text(_) => lay.draw_value(c, t, f, right - m.inner, cy, tone.value),
         Trail::Switch(on) => switch(c, t, right - m.inner, cy, on),
+        Trail::SwitchDisabled(on) => {
+            let (w, h, k) = (m.switch_w, m.switch_h, m.knob);
+            let x = right - m.inner - w;
+            c.fill_round_rect(x, cy - h / 2.0, w, h, h / 2.0, t.pal.switch_off);
+            let kx = if on { right - m.inner - h / 2.0 } else { x + h / 2.0 };
+            c.fill_circle(kx, cy, k / 2.0, t.pal.track);
+        }
         Trail::Badge(s) => {
             let (bw, bh) = (m.badge_w, m.badge_h);
             let bx = right - m.inner - bw;

@@ -2,7 +2,7 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
 use skyward_crypto::keymaster4::Keymaster4;
@@ -160,7 +160,7 @@ pub fn open_data() -> Result<Opening, String> {
                 };
                 return opening.map_err(|error| format!("plain data: {plain:#}; legacy FBE: {error:#}"));
             }
-            with_data_keys(data::open_without_credential)
+            with_data_keys(|keys| data::open_without_credential(keys))
                 .map_err(|hardware| format!("plain data: {plain:#}; encrypted data: {hardware}"))
         }
     }

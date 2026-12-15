@@ -72,7 +72,7 @@ pub fn keyed() -> Result<bool> {
 }
 
 /// The key service a partition the phone encrypts is opened with.
-fn key_service<'a, K: KeyService>(keys: Option<&'a K>) -> Result<&'a K> {
+fn key_service<K: KeyService>(keys: Option<&K>) -> Result<&K> {
     keys.context("the phone's table has its data partition encrypted, and the key service was not reached for it")
 }
 

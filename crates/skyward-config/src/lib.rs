@@ -226,7 +226,10 @@ pub enum RamdiskCompression {
 
 impl Recovery {
     pub fn uses_legacy_fbe(&self) -> bool {
-        self.legacy_fbe || self.legacy_version.is_some()
+        // A legacy header version alone does not make the data legacy FBE:
+        // a Keymaster 4 phone can carry a raised header version and still
+        // need the modern wrapped-key path.
+        self.legacy_fbe
     }
 }
 

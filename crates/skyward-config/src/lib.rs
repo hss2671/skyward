@@ -182,6 +182,10 @@ pub struct Recovery {
     /// Off by default; never applied to A/B metadata-encrypted data.
     #[serde(default)]
     pub legacy_fbe_auto: bool,
+    /// Use the modern KeyMint/wrapped-key FBE path even though a legacy
+    /// header version is set.
+    #[serde(default)]
+    pub modern_fbe: bool,
     /// Opt in to Qualcomm eMMC cryptfs 1.3 / KDF5 FDE using this kernel's
     /// whole-userdata ICE path. Requires verified matching security services.
     #[serde(default)]
@@ -209,6 +213,7 @@ impl Default for Recovery {
             legacy_version: None,
             legacy_fbe: false,
             legacy_fbe_auto: false,
+            modern_fbe: false,
             legacy_fde: false,
             apex_loop_context: None,
         }
@@ -226,10 +231,10 @@ pub enum RamdiskCompression {
 
 impl Recovery {
     pub fn uses_legacy_fbe(&self) -> bool {
-        // A legacy header version alone does not make the data legacy FBE:
-        // a Keymaster 4 phone can carry a raised header version and still
-        // need the modern wrapped-key path.
-        self.legacy_fbe
+        // A raised header version usually goes with legacy FBE, but a
+        // Keymaster 4 phone may carry one and still need the modern
+        // wrapped-key path, which it says with modern_fbe.
+        self.legacy_fbe || (self.legacy_version.is_some() && !self.modern_fbe)
     }
 }
 

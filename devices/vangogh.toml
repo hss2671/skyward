@@ -23,6 +23,8 @@ verification = false
 
 [recovery]
 legacy_version = { release = "17.0.0", security_patch = "2026-12-05" }
+# Keymaster 4.x with hardware-wrapped keys: use the modern FBE path.
+modern_fbe = true
 # The bootloader takes no unsigned AVB footer: the image is written without
 # one, as the third-party recoveries this phone has run are.
 no_avb = true

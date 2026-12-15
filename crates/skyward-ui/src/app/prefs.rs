@@ -18,6 +18,8 @@ pub enum Switch {
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
+    /// Show the inserted USB drive read-write.
+    UsbWritable,
     /// Share storage over WLAN, read-only.
     FileServe,
     AvbVerity,

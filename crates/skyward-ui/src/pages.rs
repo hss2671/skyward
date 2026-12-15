@@ -378,8 +378,12 @@ pub fn settings(cx: &Ctx) -> Frame {
     y = widgets::section(&mut c, t, f, general.bottom, "USB");
     let mut transfer_rows = vec![
         Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer)),
+        Row::new(l.pick(texts::settings::USB_WRITABLE))
+            .subtitle(l.pick(texts::settings::USB_WRITABLE_NOTE))
+            .icon(BLUE, Icon::Usb)
+            .trail(Trail::Switch(s.usb_writable)),
     ];
-    let mut transfer_actions = vec![Action::Toggle(Switch::FileTransfer)];
+    let mut transfer_actions = vec![Action::Toggle(Switch::FileTransfer), Action::Toggle(Switch::UsbWritable)];
     if s.wlan.is_some() {
         let serve = Row::new(l.pick(texts::local::WIRELESS_TRANSFER)).icon(BLUE, Icon::Wlan);
         transfer_rows.push(match &s.file_serve_url {

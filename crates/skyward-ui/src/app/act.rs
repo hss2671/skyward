@@ -130,6 +130,16 @@ impl App {
                 self.refresh();
             }
             Action::Toggle(switch) => {
+                if switch == Switch::UsbWritable {
+                    if self.state.usb_drive != Some(UsbDrive::Shown) {
+                        self.say(l.pick(texts::usb_drive::WANTED), now);
+                        return Vec::new();
+                    }
+                    self.state.usb_writable = !self.state.usb_writable;
+                    let now_on = self.state.usb_writable;
+                    self.refresh();
+                    return vec![Effect::RemountUsb { writable: now_on }];
+                }
                 if switch == Switch::FileServe {
                     if self.state.wlan.is_none() { return Vec::new(); }
                     self.state.file_serve_error = None;
@@ -161,7 +171,7 @@ impl App {
                     Switch::Signature => &mut self.state.check_signature,
                     Switch::KeepRecovery => &mut self.state.keep_recovery,
                     Switch::ShowPassword => &mut self.state.show_password,
-                    Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
+                    Switch::UsbWritable | Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
                 let now_on = *on;

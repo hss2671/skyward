@@ -626,6 +626,8 @@ vibration_intensity = "Intensità vibrazione"
 general = "Generali"
 file_transfer = "Trasferimento file"
 file_transfer_note = "Se attivo, un computer può gestire i file nella memoria interna, una volta decriptata."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Debug"
 about = "Informazioni"
 

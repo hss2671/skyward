@@ -39,6 +39,8 @@ pub struct State {
     pub file_transfer: bool,
     /// Browser uploads and downloads under the chosen internal-storage folder.
     pub file_serve: bool,
+    /// The inserted USB drive is shown read-write.
+    pub usb_writable: bool,
     pub file_serve_url: Option<String>,
     pub file_serve_folder: String,
     pub file_serve_selecting: bool,
@@ -253,6 +255,7 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             file_serve: false,
+            usb_writable: false,
             file_serve_url: None,
             file_serve_folder: "/sdcard".into(),
             file_serve_selecting: false,

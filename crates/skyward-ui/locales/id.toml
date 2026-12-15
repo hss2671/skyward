@@ -616,6 +616,8 @@ vibration_intensity = "Intensitas getaran"
 general = "Umum"
 file_transfer = "Transfer file"
 file_transfer_note = "Jika aktif, komputer dapat mengelola file di penyimpanan internal setelah penyimpanan itu didekripsi."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Proses debug"
 about = "Tentang"
 

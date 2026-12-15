@@ -644,6 +644,10 @@ pub enum Effect {
         storage: bool,
         usb: bool,
     },
+    /// Make the shown USB drive writable or read-only.
+    RemountUsb {
+        writable: bool,
+    },
     /// Back up the partitions named, into a folder of their own in `place`,
     /// telling how it goes with
     /// [`App::backup_started`], [`App::backup_plan`], [`App::backup_at`]

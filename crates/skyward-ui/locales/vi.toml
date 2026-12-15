@@ -621,6 +621,8 @@ vibration_intensity = "Cường độ rung"
 general = "Chung"
 file_transfer = "Truyền tệp"
 file_transfer_note = "Khi bật, máy tính có thể quản lý các tệp trong bộ nhớ trong sau khi bộ nhớ được giải mã."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Gỡ lỗi"
 about = "Giới thiệu"
 

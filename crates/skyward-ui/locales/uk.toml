@@ -631,6 +631,8 @@ vibration_intensity = "Інтенсивність вібрації"
 general = "Загальні"
 file_transfer = "Передавання файлів"
 file_transfer_note = "Коли ввімкнено, комп’ютер може керувати файлами у внутрішній пам’яті після її розшифрування."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Налагодження"
 about = "Відомості"
 

@@ -52,6 +52,7 @@ pub struct Settings {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    pub usb_writable: bool,
     pub file_serve: bool,
     pub install: Install,
     pub backup: Backup,
@@ -132,6 +133,7 @@ impl Settings {
             vibrate: state.vibrate,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
+            usb_writable: state.usb_writable,
             file_serve: false,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
@@ -195,6 +197,7 @@ impl Settings {
             state.vibration = self.vibration;
         }
         state.file_transfer = self.file_transfer;
+        state.usb_writable = self.usb_writable;
         state.file_serve = false; // Writable sharing needs a fresh opt-in on each boot.
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;

@@ -616,6 +616,8 @@ vibration_intensity = "震動強度"
 general = "一般"
 file_transfer = "檔案傳輸"
 file_transfer_note = "開啟後，可在電腦上管理內部儲存空間中的檔案，需先完成「解密」。"
+usb_writable = "掛載U盤可讀寫"
+usb_writable_note = "開啟後，可修改U盤內容"
 debugging = "偵錯"
 about = "關於"
 

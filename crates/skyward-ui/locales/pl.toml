@@ -631,6 +631,8 @@ vibration_intensity = "Siła wibracji"
 general = "Ogólne"
 file_transfer = "Przesyłanie plików"
 file_transfer_note = "Gdy włączone, komputer może zarządzać plikami w pamięci wewnętrznej, o ile jest ona odszyfrowana."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Debugowanie"
 about = "Informacje"
 

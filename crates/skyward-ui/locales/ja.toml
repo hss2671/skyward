@@ -616,6 +616,8 @@ vibration_intensity = "バイブレーションの強さ"
 general = "全般"
 file_transfer = "ファイル転送"
 file_transfer_note = "オンにすると、内部ストレージの復号後に、パソコンから内部ストレージのファイルを管理できます。"
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "デバッグ"
 about = "情報"
 

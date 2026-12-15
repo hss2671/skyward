@@ -631,6 +631,8 @@ vibration_intensity = "Сила вибрации"
 general = "Общие"
 file_transfer = "Передача файлов"
 file_transfer_note = "Если включено, компьютер может управлять файлами во внутренней памяти после её расшифровки."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Отладка"
 about = "Сведения"
 

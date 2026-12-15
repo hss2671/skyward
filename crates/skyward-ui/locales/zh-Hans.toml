@@ -616,6 +616,8 @@ vibration_intensity = "振动强度"
 general = "通用"
 file_transfer = "文件传输"
 file_transfer_note = "开启后，可在电脑上管理内部存储中的文件，需先完成「解密」。"
+usb_writable = "挂载U盘可读写"
+usb_writable_note = "开启后，可修改U盘内容"
 debugging = "调试"
 about = "关于"
 

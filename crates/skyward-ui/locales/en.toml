@@ -704,6 +704,8 @@ vibration_intensity = "Vibration intensity"
 general = "General"
 file_transfer = "File transfer"
 file_transfer_note = "When on, a computer can manage the files in internal storage, once it is decrypted."
+usb_writable = "Mount USB drive read-write"
+usb_writable_note = "When on, the USB drive can be changed."
 debugging = "Debugging"
 about = "About"
 

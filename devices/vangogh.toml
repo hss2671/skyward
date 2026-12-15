@@ -79,13 +79,6 @@ user = "system"
 group = "system"
 mode = 0o664
 
-# The UFS RPMB BSG node qseecomd opens for the secure storage.
-[[owners]]
-paths = ["/dev/0:0:0:49476"]
-user = "system"
-group = "system"
-mode = 0o600
-
 [[service]]
 path = "/mnt/system/system/bin/hwservicemanager"
 libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
@@ -119,9 +112,3 @@ libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 user = "system"
 groups = ["system"]
-
-# The phone's own programs log through logd; running it through the
-# recovery's log keeps what the key services say where the log export
-# can carry it.
-[logd]
-libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]

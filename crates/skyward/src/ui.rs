@@ -3832,13 +3832,24 @@ impl Pages<'_> {
                         );
                         return Ok(Vec::new());
                     }
+                    // The drive was taken in read-only; writing needs it
+                    // writable for the time the files are written.
+                    mount::remount_writable(Path::new(USB_DRIVE), true)
+                        .context("make the USB drive writable")?;
                     Path::new(USB_DRIVE).join("Skyward/logs")
                 } else if storage {
                     Path::new(skyward_crypto::data::SDCARD).join(STORAGE_LOGS)
                 } else {
                     PathBuf::from(TMP_LOGS)
                 };
-                match export_logs(recovery, kernel, &into, self.app.state.zone()) {
+                let outcome = export_logs(recovery, kernel, &into, self.app.state.zone());
+                if usb {
+                    // Put the drive back read-only once the files are out.
+                    if let Err(e) = mount::remount_writable(Path::new(USB_DRIVE), false) {
+                        skyward_sys::kmsg(&format!("USB drive did not go read-only again: {e:#}"))?;
+                    }
+                }
+                match outcome {
                     Ok(folder) => self.app.report(&skyward_ui::fmt::exported(self.app.state.lang, &folder.display().to_string()), now),
                     Err(e) => self.app.report(&skyward_ui::fmt::export_failed(self.app.state.lang, &format!("{e:#}")), now),
                 }

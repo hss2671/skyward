@@ -103,10 +103,10 @@ impl KeyService for Keys<'_> {
             Keys::Keymaster4(service) => <Keymaster4 as KeyService>::ephemeral_storage_key(service, key),
         }
     }
-    fn gcm_decrypt(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], token: Option<&skyward_crypto::token::Token>) -> Result<Vec<u8>> {
+    fn decrypt_with_token(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], token: Option<&skyward_crypto::token::Token>) -> Result<Vec<u8>> {
         match self {
-            Keys::KeyMint(service) => <KeyMint as KeyService>::gcm_decrypt(service, blob, app_id, nonce, body, token),
-            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::gcm_decrypt(service, blob, app_id, nonce, body, token),
+            Keys::KeyMint(service) => <KeyMint as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
+            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
         }
     }
 }

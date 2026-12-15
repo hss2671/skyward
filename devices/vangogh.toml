@@ -22,6 +22,7 @@ writable = false
 verification = false
 
 [recovery]
+capture_stdio = true
 legacy_version = { release = "17.0.0", security_patch = "2026-12-05" }
 # Keymaster 4.x with hardware-wrapped keys: use the modern FBE path.
 modern_fbe = true
@@ -105,3 +106,9 @@ libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 user = "system"
 groups = ["system"]
+
+# The phone's own programs log through logd; running it through the
+# recovery's log keeps what the key services say where the log export
+# can carry it.
+[logd]
+libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]

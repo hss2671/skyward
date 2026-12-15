@@ -4,6 +4,7 @@ pub mod fscrypt;
 pub mod gatekeeper;
 pub mod keystore;
 pub mod keymaster3;
+pub mod keymaster4;
 pub mod locksettings;
 pub mod sharedsecret;
 pub mod token;
@@ -17,6 +18,8 @@ mod plain;
 pub mod data;
 #[cfg(target_os = "android")]
 pub mod keymint;
+#[cfg(target_os = "android")]
+pub mod keyservice;
 #[cfg(any(target_os = "android", test))]
 pub mod keystore2;
 #[cfg(any(target_os = "android", test))]

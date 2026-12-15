@@ -2,9 +2,11 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
+use skyward_crypto::keymaster4::Keymaster4;
+use skyward_crypto::keyservice::KeyService;
 use skyward_crypto::keymint::KeyMint;
 use skyward_sys::worker::Worker;
 use std::os::fd::RawFd;
@@ -59,13 +61,54 @@ impl Decryptor {
 
 /// Do `work` with the phone's key service, reached afresh for it, and say
 /// why it failed in words for the page.
-pub fn with_key_service<T>(work: impl FnOnce(&KeyMint) -> Result<T>) -> Result<T, String> {
+pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, String> {
     let done = (|| {
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        let service = open_keys(&binder)?;
         work(&service)
     })();
     done.map_err(|e| format!("{e:#}"))
+}
+
+/// The phone's key service: AIDL KeyMint where the vendor publishes it,
+/// and the older HIDL Keymaster 4 the Android 11-generation vendors use.
+pub enum Keys<'a> {
+    KeyMint(KeyMint<'a>),
+    Keymaster4(Keymaster4<'a>),
+}
+
+fn open_keys<'a>(binder: &'a Binder) -> Result<Keys<'a>> {
+    match KeyMint::open(binder) {
+        Ok(service) => Ok(Keys::KeyMint(service)),
+        Err(keymint) => match Keymaster4::open(binder) {
+            Ok(service) => Ok(Keys::Keymaster4(service)),
+            Err(keymaster) => Err(keymint.context(format!("no AIDL KeyMint; HIDL Keymaster 4: {keymaster:#}"))),
+        },
+    }
+}
+
+impl skyward_crypto::keystore::Decryptor for Keys<'_> {
+    fn gcm_decrypt(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
+            Keys::Keymaster4(service) => <Keymaster4 as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
+        }
+    }
+}
+
+impl KeyService for Keys<'_> {
+    fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as KeyService>::ephemeral_storage_key(service, key),
+            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::ephemeral_storage_key(service, key),
+        }
+    }
+    fn gcm_decrypt(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], token: Option<&skyward_crypto::token::Token>) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as KeyService>::gcm_decrypt(service, blob, app_id, nonce, body, token),
+            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::gcm_decrypt(service, blob, app_id, nonce, body, token),
+        }
+    }
 }
 
 /// Dispatch credential unlock through the same configured HAL as opening.
@@ -128,13 +171,13 @@ pub fn open_data() -> Result<Opening, String> {
 /// partition encrypted, and nothing where it has not, so that a partition
 /// kept as the plain filesystem it is opens on a phone whose key service
 /// does not start. Says why it failed in words for the page.
-pub fn with_data_keys<T>(work: impl FnOnce(Option<&KeyMint>) -> Result<T>) -> Result<T, String> {
+pub fn with_data_keys<T>(work: impl FnOnce(Option<&Keys>) -> Result<T>) -> Result<T, String> {
     let done = (|| {
         if !data::keyed()? {
             return work(None);
         }
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        let service = open_keys(&binder)?;
         work(Some(&service))
     })();
     done.map_err(|e| format!("{e:#}"))

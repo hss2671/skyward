@@ -40,8 +40,8 @@ impl FileEncryptionMode {
             Self::V1 => legacy_add_key(raw, expected.map(|r| r.try_into().expect("validated descriptor"))).map(|_| ()),
             Self::V2 => {
                 anyhow::ensure!(raw.len() == 64, "AES-256-XTS key must be 64 bytes");
-                let identifier = add_key(mount, raw, false)?;
-                anyhow::ensure!(expected.is_none_or(|expected| expected == identifier), "fscrypt v2 key differs from its recorded identifier");
+                let identifier = add_key(mount, raw, false, FileEncryptionMode::V2)?;
+                anyhow::ensure!(expected.is_none_or(|expected| expected == identifier.as_slice()), "fscrypt v2 key differs from its recorded identifier");
                 Ok(())
             }
         }
@@ -53,11 +53,31 @@ impl FileEncryptionMode {
     }
 }
 
+/// The policy version a modern FBE data partition uses, read from the
+/// options vold wrote beside its key. The `+wrappedkey_v0` and storage
+/// flags follow the version and do not change it.
+pub fn modern_file_encryption_mode(mode: &str) -> Result<FileEncryptionMode> {
+    let mode = mode.trim();
+    let base = mode.split('+').next().unwrap_or(mode);
+    match base {
+        "ice:aes-256-cts:v1" | "aes-256-xts:aes-256-cts:v1" => Ok(FileEncryptionMode::V1),
+        "aes-256-xts:aes-256-cts:v2" => Ok(FileEncryptionMode::V2),
+        _ => bail!("unsupported file encryption mode {mode:?}"),
+    }
+}
+
+/// The 8-byte reference v1 policies name a key by: the first eight bytes
+/// of the double SHA-512 of the key bytes vold installed.
+fn key_reference(raw: &[u8]) -> [u8; 8] {
+    use sha2::{Digest, Sha512};
+    Sha512::digest(Sha512::digest(raw))[..8].try_into().expect("eight bytes")
+}
+
 /// Let `raw` into the filesystem mounted at `mount`, and give the name the
 /// kernel knows it by. Every file whose directory names that key can be
 /// read from then on.
 #[cfg(target_os = "android")]
-pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool) -> Result<[u8; NAME_BYTES]> {
+pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionMode) -> Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
     /// The request's fixed part, before the key itself.
     const HEADER_BYTES: usize = 80;
@@ -69,7 +89,13 @@ pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool) -> Result<[u8; NAME_BYTE
     const ADD_KEY: u32 = 0xc050_6617;
 
     let mut arg = vec![0u8; HEADER_BYTES + raw.len()];
-    arg[0..4].copy_from_slice(&BY_IDENTIFIER.to_ne_bytes());
+    match version {
+        FileEncryptionMode::V2 => arg[0..4].copy_from_slice(&BY_IDENTIFIER.to_ne_bytes()),
+        FileEncryptionMode::V1 => {
+            arg[0..4].copy_from_slice(&1u32.to_ne_bytes()); // BY_DESCRIPTOR
+            arg[8..16].copy_from_slice(&key_reference(raw));
+        }
+    }
     arg[40..44].copy_from_slice(&(raw.len() as u32).to_ne_bytes());
     if wrapped {
         arg[76..80].copy_from_slice(&HARDWARE_WRAPPED.to_ne_bytes());
@@ -84,9 +110,10 @@ pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool) -> Result<[u8; NAME_BYTE
     })();
     arg[HEADER_BYTES..].fill(0);
     installed?;
-    let mut name = [0u8; NAME_BYTES];
-    name.copy_from_slice(&arg[8..8 + NAME_BYTES]);
-    Ok(name)
+    Ok(match version {
+        FileEncryptionMode::V2 => arg[8..8 + NAME_BYTES].to_vec(),
+        FileEncryptionMode::V1 => key_reference(raw).to_vec(),
+    })
 }
 
 /// Whether the names and contents under `dir` read as they are: it is not
@@ -144,11 +171,11 @@ pub fn hardware_wrapped(mode: &str) -> bool {
 
 /// Read the name the phone recorded for a key it let in, to check against
 /// the name the kernel works out now.
-pub fn recorded_name(path: &Path) -> Result<[u8; NAME_BYTES]> {
+pub fn recorded_name(path: &Path) -> Result<Vec<u8>> {
     let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    match <[u8; NAME_BYTES]>::try_from(&raw[..]) {
-        Ok(name) => Ok(name),
-        Err(_) => bail!("{} holds {} bytes, and a key's name is {NAME_BYTES}", path.display(), raw.len()),
+    match raw.len() {
+        8 | 16 => Ok(raw),
+        _ => bail!("{} holds {} bytes, and a key's name is 8 or 16", path.display(), raw.len()),
     }
 }
 
@@ -255,6 +282,7 @@ mod tests {
         assert!(file_encryption_mode("ice:aes-256-cts:v2").is_err());
         assert!(file_encryption_mode("aes-256-xts:aes-256-cts:v3").is_err());
         assert!(file_encryption_mode("aes-256-xts:aes-256-cts:v2+wrappedkey_v0").is_err());
+        assert_eq!(modern_file_encryption_mode("ice:aes-256-cts:v1+wrappedkey_v0").unwrap(), FileEncryptionMode::V1);
     }
 
     #[test]
@@ -277,9 +305,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("ref");
         std::fs::write(&good, [7u8; NAME_BYTES]).unwrap();
-        assert_eq!(recorded_name(&good).unwrap(), [7u8; NAME_BYTES]);
+        assert_eq!(recorded_name(&good).unwrap(), vec![7u8; NAME_BYTES]);
         let short = dir.join("short");
         std::fs::write(&short, [7u8; 8]).unwrap();
-        assert!(recorded_name(&short).is_err());
+        assert_eq!(recorded_name(&short).unwrap(), vec![7u8; 8]);
+        let odd = dir.join("odd");
+        std::fs::write(&odd, [7u8; 4]).unwrap();
+        assert!(recorded_name(&odd).is_err());
     }
 }

@@ -110,6 +110,33 @@ impl Message {
         Ok(())
     }
 
+    /// A single structure passed by value: its fields sit in a buffer of
+    /// its own, with the frames of the byte vectors it holds inside it.
+    pub fn structure(&mut self, raw: &[u8], children: &[(usize, &[u8])]) -> Result<()> {
+        anyhow::ensure!(!raw.is_empty(), "invalid HIDL structure size");
+        let mut raw = raw.to_vec();
+        let mut nested = Vec::new();
+        let mut previous = None;
+        for &(offset, bytes) in children {
+            anyhow::ensure!(offset.is_multiple_of(8) && offset.checked_add(FRAME_BYTES).is_some_and(|end| end <= raw.len()), "embedded frame outside HIDL structure");
+            anyhow::ensure!(previous.is_none_or(|end| offset >= end), "embedded frames overlap or are out of order");
+            anyhow::ensure!(u32::try_from(bytes.len()).is_ok(), "HIDL byte vector too long");
+            previous = Some(offset + FRAME_BYTES);
+            let at = self.keep(bytes.to_vec());
+            raw[offset..offset + 8].copy_from_slice(&at.to_le_bytes());
+            raw[offset + 8..offset + 12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            raw[offset + 12..offset + FRAME_BYTES].fill(0);
+            nested.push((offset, at, bytes.len()));
+        }
+        let length = raw.len();
+        let at = self.keep(raw);
+        let parent = self.address(at, length, None);
+        for (offset, at, length) in nested {
+            self.address(at, length, Some((parent, offset)));
+        }
+        Ok(())
+    }
+
     /// Hold on to bytes the driver will read, and say where they are.
     fn keep(&mut self, bytes: Vec<u8>) -> u64 {
         let bytes = bytes.into_boxed_slice();

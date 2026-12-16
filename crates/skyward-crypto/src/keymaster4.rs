@@ -86,23 +86,23 @@ fn hardware_auth_token(call: &mut Message, token: Option<&crate::token::Token>) 
         Some(t) => (t.challenge as u64, t.user as u64, t.authenticator as u64, t.kind as u32, t.when as u64, t.mac.clone()),
         None => (0, 0, 0, 0, 0, Vec::new()),
     };
-    call.u64(challenge);
-    call.u64(user);
-    call.u64(authenticator);
-    call.u32(kind);
-    call.u64(when);
-    call.bytes(&mac);
-    Ok(())
+    // The struct as the HAL's C++ has it: three words, the enumerator,
+    // padding to the next word, the timestamp, then the mac vector's
+    // frame. The frame sits at offset 40.
+    let mut raw = [0u8; 56];
+    raw[0..8].copy_from_slice(&challenge.to_le_bytes());
+    raw[8..16].copy_from_slice(&user.to_le_bytes());
+    raw[16..24].copy_from_slice(&authenticator.to_le_bytes());
+    raw[24..28].copy_from_slice(&kind.to_le_bytes());
+    raw[32..40].copy_from_slice(&when.to_le_bytes());
+    call.structure(&raw, &[(40, &mac)])
 }
 
 #[cfg(target_os = "android")]
 fn verification_token(call: &mut Message) -> Result<()> {
-    call.u64(0); // challenge
-    call.u64(0); // timestamp
-    call.structures(&[], PARAM_BYTES, &[])?; // parametersVerified
-    call.u32(1); // SecurityLevel::TRUSTED_ENVIRONMENT
-    call.bytes(&[]); // mac
-    Ok(())
+    // challenge, timestamp, the verified-parameter vector's frame,
+    // the security level with its padding, and the mac vector's frame.
+    call.structure(&[0u8; 56], &[(16, &[]), (40, &[])])
 }
 
 #[cfg(target_os = "android")]

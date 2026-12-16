@@ -520,7 +520,7 @@ pub fn open_without_keys() -> Result<Opening> {
     })();
     if let Err(error) = opened {
         if newly_mounted && mount::is_mount_point(Path::new(MOUNT))? {
-            mount::umount(Path::new(MOUNT)).context("unmount data after failed plain opening")?;
+            mount::umount_detach(Path::new(MOUNT)).context("unmount data after failed plain opening")?;
         }
         return Err(error);
     }

@@ -64,7 +64,8 @@ impl Decryptor {
 pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, String> {
     let done = (|| {
         let binder = Binder::open()?;
-        let service = open_keys(&binder)?;
+        let hardware = Binder::hardware()?;
+        let service = open_keys(&binder, &hardware)?;
         work(&service)
     })();
     done.map_err(|e| format!("{e:#}"))
@@ -77,10 +78,10 @@ pub enum Keys<'a> {
     Keymaster4(Keymaster4<'a>),
 }
 
-fn open_keys<'a>(binder: &'a Binder) -> Result<Keys<'a>> {
+fn open_keys<'a>(binder: &'a Binder, hardware: &'a Binder) -> Result<Keys<'a>> {
     match KeyMint::open(binder) {
         Ok(service) => Ok(Keys::KeyMint(service)),
-        Err(keymint) => match Keymaster4::open(binder) {
+        Err(keymint) => match Keymaster4::open(hardware) {
             Ok(service) => Ok(Keys::Keymaster4(service)),
             Err(keymaster) => Err(keymint.context(format!("no AIDL KeyMint; HIDL Keymaster 4: {keymaster:#}"))),
         },
@@ -178,7 +179,8 @@ pub fn with_data_keys<T>(work: impl FnOnce(Option<&Keys>) -> Result<T>) -> Resul
             return work(None);
         }
         let binder = Binder::open()?;
-        let service = open_keys(&binder)?;
+        let hardware = Binder::hardware()?;
+        let service = open_keys(&binder, &hardware)?;
         work(Some(&service))
     })();
     done.map_err(|e| format!("{e:#}"))

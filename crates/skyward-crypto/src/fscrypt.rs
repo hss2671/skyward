@@ -68,6 +68,7 @@ pub fn modern_file_encryption_mode(mode: &str) -> Result<FileEncryptionMode> {
 
 /// The 8-byte reference v1 policies name a key by: the first eight bytes
 /// of the double SHA-512 of the key bytes vold installed.
+#[cfg(target_os = "android")]
 fn key_reference(raw: &[u8]) -> [u8; 8] {
     use sha2::{Digest, Sha512};
     Sha512::digest(Sha512::digest(raw))[..8].try_into().expect("eight bytes")

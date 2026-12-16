@@ -715,9 +715,10 @@ fn open_shared<K: KeyService>(service: &K) -> Result<Vec<u8>> {
     let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
     let version = crate::fscrypt::modern_file_encryption_mode(&mode)?;
     let raw = hardware_key(service, Path::new(SHARED_KEY), wrapped)?;
-    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version)?;
     let recorded = crate::fscrypt::recorded_name(Path::new(SHARED_NAME))?;
-    if name != recorded {
+    let reference = (version == crate::fscrypt::FileEncryptionMode::V1).then_some(recorded.as_slice());
+    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, reference)?;
+    if version == crate::fscrypt::FileEncryptionMode::V2 && name != recorded {
         anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
     }
     Ok(name)
@@ -746,7 +747,7 @@ fn open_users<K: KeyService>(service: &K) -> Result<Vec<u32>> {
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
         let raw = hardware_key(service, &dir, wrapped)?;
-        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version)?;
+        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, None)?;
     }
     Ok(users)
 }
@@ -957,7 +958,7 @@ fn open_user_files<K: KeyService>(service: &K, user: u32, credential: Option<&[u
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
-    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version)?;
+    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, None)?;
     if user == OWNER {
         show_owner_storage()?;
     }

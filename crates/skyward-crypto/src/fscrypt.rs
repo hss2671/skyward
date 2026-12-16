@@ -40,7 +40,7 @@ impl FileEncryptionMode {
             Self::V1 => legacy_add_key(raw, expected.map(|r| r.try_into().expect("validated descriptor"))).map(|_| ()),
             Self::V2 => {
                 anyhow::ensure!(raw.len() == 64, "AES-256-XTS key must be 64 bytes");
-                let identifier = add_key(mount, raw, false, FileEncryptionMode::V2)?;
+                let identifier = add_key(mount, raw, false, FileEncryptionMode::V2, None)?;
                 anyhow::ensure!(expected.is_none_or(|expected| expected == identifier.as_slice()), "fscrypt v2 key differs from its recorded identifier");
                 Ok(())
             }
@@ -78,7 +78,7 @@ fn key_reference(raw: &[u8]) -> [u8; 8] {
 /// kernel knows it by. Every file whose directory names that key can be
 /// read from then on.
 #[cfg(target_os = "android")]
-pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionMode) -> Result<Vec<u8>> {
+pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionMode, reference: Option<&[u8]>) -> Result<Vec<u8>> {
     use std::os::fd::AsRawFd;
     /// The request's fixed part, before the key itself.
     const HEADER_BYTES: usize = 80;
@@ -90,11 +90,24 @@ pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionM
     const ADD_KEY: u32 = 0xc050_6617;
 
     let mut arg = vec![0u8; HEADER_BYTES + raw.len()];
+    let v1_descriptor = match version {
+        FileEncryptionMode::V1 => Some(match reference {
+            Some(reference) => {
+                anyhow::ensure!(reference.len() == 8, "v1 key descriptor must be 8 bytes");
+                reference.to_vec()
+            }
+            None => key_reference(raw).to_vec(),
+        }),
+        FileEncryptionMode::V2 => None,
+    };
     match version {
         FileEncryptionMode::V2 => arg[0..4].copy_from_slice(&BY_IDENTIFIER.to_ne_bytes()),
         FileEncryptionMode::V1 => {
+            // v1 descriptors are arbitrary bytes chosen by userspace and
+            // recorded beside the key. Use what the phone recorded when it
+            // is known, so existing policies continue to name the key.
             arg[0..4].copy_from_slice(&1u32.to_ne_bytes()); // BY_DESCRIPTOR
-            arg[8..16].copy_from_slice(&key_reference(raw));
+            arg[8..16].copy_from_slice(v1_descriptor.as_deref().expect("v1 descriptor"));
         }
     }
     arg[40..44].copy_from_slice(&(raw.len() as u32).to_ne_bytes());
@@ -113,7 +126,7 @@ pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionM
     installed?;
     Ok(match version {
         FileEncryptionMode::V2 => arg[8..8 + NAME_BYTES].to_vec(),
-        FileEncryptionMode::V1 => key_reference(raw).to_vec(),
+        FileEncryptionMode::V1 => v1_descriptor.expect("v1 descriptor"),
     })
 }
 

@@ -379,10 +379,6 @@ pub fn settings(cx: &Ctx) -> Frame {
     let usb_ready = s.place_open(Place::UsbDrive);
     let mut transfer_rows = vec![
         Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer)),
-        Row::new(l.pick(texts::settings::USB_WRITABLE))
-            .subtitle(l.pick(texts::settings::USB_WRITABLE_NOTE))
-            .icon(BLUE, Icon::Usb)
-            .trail(if usb_ready { Trail::Switch(s.usb_writable) } else { Trail::SwitchDisabled(s.usb_writable) }),
     ];
     let serve = s.wlan.is_some();
     if serve {
@@ -401,13 +397,24 @@ pub fn settings(cx: &Ctx) -> Frame {
         &transfer_rows,
     );
     out.push(Hit { rect: usb.rows[0], action: Action::Toggle(Switch::FileTransfer) });
-    if usb_ready {
-        out.push(Hit { rect: usb.rows[1], action: Action::Toggle(Switch::UsbWritable) });
-    }
     if serve {
         out.push(Hit { rect: usb.rows[usb.rows.len() - 1], action: Action::Open(Screen::Serve) });
     }
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+    y = widgets::section(&mut c, t, f, y, "OTG");
+    let otg = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.pick(texts::settings::USB_WRITABLE))
+            .icon(PURPLE, Icon::UsbDrive)
+            .trail(if usb_ready { Trail::Switch(s.usb_writable) } else { Trail::SwitchDisabled(s.usb_writable) })],
+    );
+    if usb_ready {
+        out.push(Hit { rect: otg.rows[0], action: Action::Toggle(Switch::UsbWritable) });
+    }
+    y = widgets::footnote(&mut c, t, f, otg.bottom, l.pick(texts::settings::USB_WRITABLE_NOTE));
     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
     let debug = widgets::list(
         &mut c,

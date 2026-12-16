@@ -88,34 +88,39 @@ groups = ["root"]
 
 [[service]]
 path = "/mnt/system/system/bin/hwservicemanager"
-libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/apex/com.android.runtime/lib64/bionic", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
 ready_property = "hwservicemanager.ready"
 user = "system"
 groups = ["system", "readproc"]
 
 [[service]]
 path = "/vendor/bin/qseecomd"
-libraries = ["/vendor/lib64", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
 ready_property = "vendor.sys.listeners.registered"
 user = "root"
 groups = ["root"]
 
 [[service]]
 path = "/vendor/bin/hw/vendor.qti.hardware.qseecom@1.0-service"
-libraries = ["/vendor/lib64", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
 user = "system"
 groups = ["system", "drmrpc"]
 
 [[service]]
 path = "/vendor/bin/hw/android.hardware.keymaster@4.0-service-qti"
-libraries = ["/vendor/lib64", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
 ready_hardware_service = "android.hardware.keymaster@4.0::IKeymasterDevice/default"
 user = "system"
 groups = ["system", "drmrpc"]
 
 [[service]]
 path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
-libraries = ["/vendor/lib64", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/apex/com.android.i18n/lib64", "/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/system_ext/lib64"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 user = "system"
 groups = ["system"]

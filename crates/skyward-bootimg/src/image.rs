@@ -167,6 +167,17 @@ impl BootImage {
         supported(&header)?;
         let mut out = Vec::new();
         header.write(&mut out).context("write header")?;
+        // A v1 or v2 header records where the recovery DTBO sits in the
+        // image. After a ramdisk change that position moves, and no header
+        // field upstream recomputes it from the two sections before it.
+        if let Header::V0(h) = &header {
+            let dtbo_at = pg
+                + self.kernel.len().div_ceil(pg) * pg
+                + self.ramdisk.len().div_ceil(pg) * pg;
+            if h.header_version() >= 1 && dtbo_at <= u32::MAX as usize {
+                out[1636..1644].copy_from_slice(&(dtbo_at as u64).to_le_bytes());
+            }
+        }
         pad(&mut out, pg);
         out.extend_from_slice(&self.kernel);
         pad(&mut out, pg);

@@ -17,6 +17,11 @@ on:
         description: The phones to build for, codenames separated by commas; every phone with a stock build when empty
         required: false
         default: ""
+      release:
+        description: Publish the built images as a GitHub release
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -250,7 +255,12 @@ jobs:
 
   release:
     name: Publish the release
-    if: github.ref_type == 'tag'
+    if: >-
+      always() &&
+      needs.check.result == 'success' &&
+      needs.recovery.result == 'success' &&
+      (needs.tag.result == 'success' || needs.tag.result == 'skipped') &&
+      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release == true))
     needs: [tag, check, recovery]
     runs-on: ubuntu-24.04
     permissions:
@@ -258,6 +268,16 @@ jobs:
     steps:
       # The devices' configurations say which phone each zip is for.
       - uses: actions/checkout@v7
+      - name: Name the release
+        id: release
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+            tag="v$version"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       # Each artifact is a zip, which the download keeps whole under its
       # name, as it is handed out.
       - uses: actions/download-artifact@v8
@@ -276,6 +296,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
           zips=()
           for config in devices/*.toml; do
@@ -283,8 +304,22 @@ jobs:
             python3 -c 'import sys, tomllib; sys.exit(0 if tomllib.load(open(sys.argv[1], "rb")).get("stock") else 1)' "$config" || continue
             device=$(basename "$config" .toml)
             model=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["device"]["model"])' "$config")
-            model_name=$(echo "$model" | tr ' ' '-')
-            zip=$(ls images/skyward-"$device"-*.zip)
+            zip=$(ls images/skyward-"$device"-*.zip 2>/dev/null || true)
+            if [ -z "$zip" ]; then
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                echo "::error::no zip was built for $device"
+                exit 1
+              fi
+              continue
+            fi
             zips+=("$zip#$model ($device)")
           done
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::no images were built to publish"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" images/*.zip images/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes "${zips[@]}" images/SHA256SUMS
+          fi

@@ -747,7 +747,12 @@ fn open_users<K: KeyService>(service: &K) -> Result<Vec<u32>> {
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
         let raw = hardware_key(service, &dir, wrapped)?;
-        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, None)?;
+        let directory = Path::new("/data/system_de").join(user.to_string());
+        let reference = match version {
+            crate::fscrypt::FileEncryptionMode::V1 => crate::fscrypt::directory_reference(&directory)?,
+            crate::fscrypt::FileEncryptionMode::V2 => None,
+        };
+        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, reference.as_deref())?;
     }
     Ok(users)
 }
@@ -958,7 +963,12 @@ fn open_user_files<K: KeyService>(service: &K, user: u32, credential: Option<&[u
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
-    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, None)?;
+    let directory = Path::new("/data/media").join(user.to_string());
+    let reference = match version {
+        crate::fscrypt::FileEncryptionMode::V1 => crate::fscrypt::directory_reference(&directory)?,
+        crate::fscrypt::FileEncryptionMode::V2 => None,
+    };
+    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped, version, reference.as_deref())?;
     if user == OWNER {
         show_owner_storage()?;
     }

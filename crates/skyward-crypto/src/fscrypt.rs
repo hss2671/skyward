@@ -130,6 +130,31 @@ pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool, version: FileEncryptionM
     })
 }
 
+/// The reference an encrypted directory records for its key, as the
+/// kernel's policy holds it: eight bytes for a v1 policy or sixteen for a
+/// v2 one. None where the directory is not encrypted.
+#[cfg(target_os = "android")]
+pub fn directory_reference(dir: &Path) -> Result<Option<Vec<u8>>> {
+    use std::os::fd::AsRawFd;
+    const GET_POLICY: u32 = 0xc009_6616;
+    const POLICY_BYTES: usize = 24;
+    let folder = std::fs::File::open(dir).with_context(|| format!("open {}", dir.display()))?;
+    let mut policy = [0u8; 8 + POLICY_BYTES];
+    policy[..8].copy_from_slice(&(POLICY_BYTES as u64).to_ne_bytes());
+    if unsafe { libc::ioctl(folder.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
+            return Ok(None);
+        }
+        return Err(error).with_context(|| format!("read how {} is encrypted", dir.display()));
+    }
+    Ok(match policy[8] {
+        0 => Some(policy[12..20].to_vec()),
+        2 => Some(policy[16..32].to_vec()),
+        other => bail!("{} is encrypted under a policy of version {other}, which is not known here", dir.display()),
+    })
+}
+
 /// Whether the names and contents under `dir` read as they are: it is not
 /// encrypted, or the key it is encrypted with is in the kernel. A user's
 /// own files read only once that user's key is let in.

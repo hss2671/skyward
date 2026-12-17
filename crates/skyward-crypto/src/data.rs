@@ -641,6 +641,12 @@ pub fn open_without_credential<K: KeyService>(keys: Option<&K>) -> Result<Openin
     let mut closed = Vec::new();
     let mut owner = Note::default();
     for user in open_users(service)? {
+        // A user that never kept a credential protector (an unused
+        // secondary profile, such as MIUI's user 999) has no own files to
+        // ask a credential for; only the owner is required to have one.
+        if user != OWNER && !blobs(user).exists() {
+            continue;
+        }
         let protector = protector(user)?;
         match protector.lock {
             None => {

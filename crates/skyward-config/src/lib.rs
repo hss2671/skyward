@@ -484,6 +484,10 @@ pub struct Haptics {
     /// milliseconds, for such a driver.
     #[serde(default = "Haptics::shortest_drive")]
     pub drive: u32,
+    /// A value written to the driver's `gain` file before each timed drive,
+    /// where the driver's own default amplitude is too weak.
+    #[serde(default)]
+    pub gain: Option<String>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on

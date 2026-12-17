@@ -48,6 +48,9 @@ efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
 # length in milliseconds and its activate file starts that drive.
 [haptics]
 timed = "/sys/bus/i2c/devices/3-005a"
+# The driver's default gain is not MIUI's vibration-strength maximum; MIUI
+# writes 0x80 at full strength.
+gain = "0x80"
 drive = 160
 strength = { lightest = 0.5, strongest = 1.0 }
 

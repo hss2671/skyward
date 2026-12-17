@@ -58,7 +58,7 @@ enum Motor {
     /// own choosing, so the only thing a click's strength can reach here is
     /// how long the drive lasts; the `brightness` file such a folder usually
     /// carries does nothing at all, its driver's own setter being empty.
-    Timed { folder: PathBuf, drive: u32 },
+    Timed { folder: PathBuf, drive: u32, gain: Option<String> },
     /// Legacy Android timed_output: write milliseconds directly to enable.
     TimedOutput { folder: PathBuf, drive: u32 },
 }
@@ -137,6 +137,7 @@ impl Haptics {
                 Motor::Timed {
                     folder,
                     drive: cfg.drive,
+                    gain: cfg.gain.clone(),
                 }
             }
             (None, None, None, Some(folder)) => {
@@ -219,7 +220,11 @@ impl Motor {
                 let length = loaded.length + if ticks { TICKS_REST } else { Duration::ZERO };
                 Ok((Taking::Slot(loaded.slot), length))
             }
-            Motor::Timed { folder, drive } => {
+            Motor::Timed { folder, drive, gain } => {
+                if let Some(gain) = gain {
+                    write_at(folder, "gain", gain)
+                        .with_context(|| format!("ask the driver for gain {gain}"))?;
+                }
                 // A lighter click is a shorter drive. The voltage the motor
                 // is driven at is the driver's own, and writing it for every
                 // click is a reconfiguration of the driver rather than a
@@ -261,9 +266,10 @@ impl Motor {
                 click: click.clone(),
                 ticks: ticks.clone(),
             },
-            Motor::Timed { folder, drive } => Motor::Timed {
+            Motor::Timed { folder, drive, gain } => Motor::Timed {
                 folder: folder.clone(),
                 drive: *drive,
+                gain: gain.clone(),
             },
             Motor::TimedOutput { folder, drive } => Motor::TimedOutput {
                 folder: folder.clone(),

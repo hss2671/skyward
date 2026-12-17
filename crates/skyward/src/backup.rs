@@ -1013,7 +1013,7 @@ mod tests {
     /// the kernel names it.
     fn key(root: &Path, n: u8) -> [u8; NAME_BYTES] {
         let raw: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(7) ^ n.wrapping_mul(31) ^ std::process::id() as u8).collect();
-        fscrypt::add_key(root, &raw, false).unwrap()
+        fscrypt::add_key(root, &raw, false, fscrypt::FileEncryptionMode::V2, None).unwrap().try_into().expect("16-byte v2 identifier")
     }
 
     /// Make `folder` and encrypt what it comes to hold under the key the

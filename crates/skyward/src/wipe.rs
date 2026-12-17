@@ -1070,7 +1070,7 @@ mod tests {
         let locked = root.join("locked");
         fs::create_dir(&locked).unwrap();
         let raw: Vec<u8> = (0..64u8).map(|b| b ^ std::process::id() as u8).collect();
-        let key = fscrypt::add_key(&root, &raw, false).unwrap();
+        let key: [u8; NAME_BYTES] = fscrypt::add_key(&root, &raw, false, fscrypt::FileEncryptionMode::V2, None).unwrap().try_into().expect("16-byte v2 identifier");
         encrypt(&locked, &key);
         fs::create_dir_all(locked.join("DCIM/Camera")).unwrap();
         fs::write(locked.join("DCIM/Camera/IMG_0001.jpg"), vec![7u8; 100_000]).unwrap();
@@ -1190,7 +1190,7 @@ mod tests {
         fs::remove_dir_all(&other).unwrap();
         fs::create_dir(&other).unwrap();
         let raw: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(3) ^ std::process::id() as u8).collect();
-        let key = fscrypt::add_key(&root, &raw, false).unwrap();
+        let key: [u8; NAME_BYTES] = fscrypt::add_key(&root, &raw, false, fscrypt::FileEncryptionMode::V2, None).unwrap().try_into().expect("16-byte v2 identifier");
         encrypt(&other, &key);
         fs::create_dir(other.join("com.example.notes")).unwrap();
         assert!(users.locked().unwrap().is_empty(), "with the key in, every user reads");

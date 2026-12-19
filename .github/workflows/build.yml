@@ -1,4 +1,4 @@
-name: Build
+name: Build skyward for vangogh
 
 # Every push is linted and tested, and the recovery is built for every
 # device in devices/, each image zipped. A tag starting with v publishes
@@ -13,15 +13,20 @@ on:
   #   tags: ["v*"]
   workflow_dispatch:
     inputs:
-      device:
-        description: The phones to build for, codenames separated by commas; every phone with a stock build when empty
-        required: false
-        default: ""
       release:
         description: Publish the built images as a GitHub release
         required: false
         type: boolean
         default: false
+      custom_version:
+        description: Use a custom version instead of the default naming
+        required: false
+        type: boolean
+        default: false
+      version:
+        description: Custom version, e.g. 1.2.3 (only used when custom_version is checked)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -108,33 +113,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: list
-        env:
-          DEVICE: ${{ inputs.device }}
         run: |
-          if [ -n "$DEVICE" ]; then
-            list=()
-            for device in $(echo "$DEVICE" | tr ',' ' '); do
-              if [ -f "devices/$device.toml" ]; then
-                list+=("$device")
-              else
-                echo "::warning::devices/$device.toml is not there; skipping $device"
-              fi
-            done
-            if [ ${#list[@]} -eq 0 ]; then
-              echo "::error::none of the phones named are in devices/"
-              exit 1
-            fi
-            echo "devices=$(printf '%s\n' "${list[@]}" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
-          else
-            # Local-only ports may have no verified downloadable stock yet.
-            # Build those locally with --stock instead of failing every push.
-            python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          # Local-only ports may have no verified downloadable stock yet.
+          # Build those locally with --stock instead of failing every push.
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, pathlib, tomllib
           devices = [p.stem for p in sorted(pathlib.Path("devices").glob("*.toml"))
                      if tomllib.loads(p.read_text()).get("stock")]
           print("devices=" + json.dumps(devices))
           PY
-          fi
 
   recovery:
     name: Recovery for ${{ matrix.device }}
@@ -208,8 +195,23 @@ jobs:
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          elif [ "$CUSTOM_VERSION" = "true" ]; then
+            version="${VERSION_INPUT#v}"
+            case "$version" in
+              ""|*[!A-Za-z0-9._-]*)
+                echo "::error::custom_version needs a non-empty version using letters, digits, '.', '_' or '-'"
+                exit 1
+                ;;
+            esac
+            version="v$version"
+          else
+            version="${GITHUB_SHA::7}"
+          fi
           name="skyward-$DEVICE-$version"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
@@ -270,9 +272,21 @@ jobs:
       - uses: actions/checkout@v7
       - name: Name the release
         id: release
+        env:
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"
+          elif [ "$CUSTOM_VERSION" = "true" ]; then
+            version="${VERSION_INPUT#v}"
+            case "$version" in
+              ""|*[!A-Za-z0-9._-]*)
+                echo "::error::custom_version needs a non-empty version using letters, digits, '.', '_' or '-'"
+                exit 1
+                ;;
+            esac
+            tag="v$version"
           else
             version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
             tag="v$version"

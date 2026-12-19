@@ -1,7 +1,7 @@
 [device]
 codename = "sunstone"
 brand = "Redmi"
-model = "Redmi Note 12R Pro"
+model = "Redmi Note 12 5G"
 ab = true
 soc = { hans = "骁龙®4 Gen 1移动平台", hant = "Snapdragon® 4 Gen 1 行動平台", en = "Snapdragon® 4 Gen 1 Mobile Platform" }
 os_version_prop = "ro.mi.os.version.incremental"

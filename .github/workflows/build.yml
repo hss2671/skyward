@@ -1,4 +1,4 @@
-name: Build
+name: Build skyward for stone
 
 # Every push is linted and tested, and the recovery is built for every
 # device in devices/, each image zipped. A tag starting with v publishes
@@ -22,6 +22,15 @@ on:
         required: false
         type: boolean
         default: false
+      custom_version:
+        description: Use a custom version instead of the default naming
+        required: false
+        type: boolean
+        default: false
+      version:
+        description: Custom version, e.g. 1.2.3 (only used when custom_version is checked)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -208,8 +217,23 @@ jobs:
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          elif [ "$CUSTOM_VERSION" = "true" ]; then
+            version="${VERSION_INPUT#v}"
+            case "$version" in
+              ""|*[!A-Za-z0-9._-]*)
+                echo "::error::custom_version needs a non-empty version using letters, digits, '.', '_' or '-'"
+                exit 1
+                ;;
+            esac
+            version="v$version"
+          else
+            version="${GITHUB_SHA::7}"
+          fi
           name="skyward-$DEVICE-$version"
           kernel=()
           if [ -f stock/kernel.img ]; then kernel=(--kernel stock/kernel.img); fi
@@ -270,9 +294,21 @@ jobs:
       - uses: actions/checkout@v7
       - name: Name the release
         id: release
+        env:
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag="$GITHUB_REF_NAME"
+          elif [ "$CUSTOM_VERSION" = "true" ]; then
+            version="${VERSION_INPUT#v}"
+            case "$version" in
+              ""|*[!A-Za-z0-9._-]*)
+                echo "::error::custom_version needs a non-empty version using letters, digits, '.', '_' or '-'"
+                exit 1
+                ;;
+            esac
+            tag="v$version"
           else
             version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
             tag="v$version"

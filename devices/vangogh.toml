@@ -38,7 +38,7 @@ sources = ["vendor"]
 # tree, packed as it is 128 MiB whole.
 [stock]
 version = "V13.0.9.0.SJVCNXM"
-image = "https://raw.githubusercontent.com/hss2671/skyward/main/stock/vangogh/recovery.img.xz"
+image = "https://raw.githubusercontent.com/hss2671/skyward/vangogh/stock/vangogh/recovery.img.xz"
 recovery = "1632863a6c5893f9d36099051a18c1052adead69483dc58318f5d3bb53be6cef"
 
 [backup]

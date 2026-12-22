@@ -41,6 +41,8 @@ mod pty;
 mod readings;
 #[cfg(target_os = "android")]
 mod relabel;
+#[cfg(any(target_os = "android", test))]
+mod reset;
 #[cfg(target_os = "android")]
 mod secure;
 #[cfg(any(target_os = "android", test))]
@@ -61,6 +63,8 @@ mod waveform;
 mod wipe;
 #[cfg(all(target_os = "android", feature = "wifi"))]
 mod wlan;
+#[cfg(all(target_os = "android", feature = "wifi"))]
+mod wlan_qcom;
 
 #[derive(Parser)]
 #[command(name = "skyward", version, about = "Skyward recovery")]
@@ -145,6 +149,10 @@ enum Cmd {
         offset: u64,
         length: u64,
     },
+    /// Internal one-shot helper: writable loops are restricted to tmpfs.
+    #[cfg(all(target_os = "android", feature = "wifi"))]
+    #[command(hide = true)]
+    WlanRamLoop { file: PathBuf },
     /// Print what the installed system's partitions say to do to use the
     /// phone's keys, in order, and do none of it. A build of the hardware
     /// the phone's init names as the phone starts is named first where it
@@ -442,7 +450,7 @@ fn main() -> Result<()> {
         }
         #[cfg(target_os = "android")]
         Cmd::Logs { out } => {
-            let folder = ui::export_logs(true, true, &out, &skyward_ui::fmt::TimeZone::UTC)?;
+            let folder = ui::export_logs(&[skyward_ui::app::Log::Recovery, skyward_ui::app::Log::Kernel], "", &out, &skyward_ui::fmt::TimeZone::UTC)?;
             println!("Logs saved to {}", folder.display());
             Ok(())
         }
@@ -457,6 +465,11 @@ fn main() -> Result<()> {
         #[cfg(target_os = "android")]
         Cmd::ApexLoop { file, offset, length } => {
             println!("{}", skyward_block::loopdev::attach(&file, offset, length)?.display());
+            Ok(())
+        }
+        #[cfg(all(target_os = "android", feature = "wifi"))]
+        Cmd::WlanRamLoop { file } => {
+            println!("{}", skyward_block::loopdev::attach_ram(&file)?.display());
             Ok(())
         }
         #[cfg(target_os = "android")]
@@ -482,7 +495,10 @@ fn main() -> Result<()> {
             let mut closed = opening.closed;
             let asked = closed.iter().find(|c| !c.made_up).map(|c| c.user);
             if let (Some(credential), Some(user)) = (&credential, asked) {
-                closed = decrypt::unlock_data(&closed, user, credential.as_bytes()).map_err(anyhow::Error::msg)?;
+                closed = decrypt::unlock(&closed, user, credential.as_bytes()).map_err(|error| match error {
+                    decrypt::NotOpened::Failed(why) => anyhow::Error::msg(why),
+                    decrypt::NotOpened::Refused { how, .. } => anyhow::anyhow!("secure hardware refused to unlock user {user}: {how:?}"),
+                })?;
             }
             for c in &closed {
                 match &c.why {
@@ -507,7 +523,9 @@ fn main() -> Result<()> {
                 Ok(steps) => programs.extend(keys::programs(&steps)),
                 Err(e) => eprintln!("the programs of the phone's keys are not known: {e:#}"),
             }
-            ui::run(&cfg, &programs, &font, &mono, bcb::Request::default(), start, dump.as_deref())
+            let kept = settings::read()?;
+            skyward_sys::usb::set_adb(kept.adb());
+            ui::run(&cfg, &programs, &font, &mono, kept, bcb::Request::default(), start, dump.as_deref())
         }
     }
 }
@@ -592,7 +610,7 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
     };
     let legacy_fde = cfg.recovery.legacy_fde && !cfg.device.ab
         && props.get("ro.build.version.sdk").is_some_and(|sdk| sdk == "28");
-    if let Err(e) = adopt_installed_version(&props, cfg.recovery.legacy_version.as_ref()) {
+    if let Err(e) = adopt_installed_version(&props) {
         if slot.is_some() { return Err(e); }
         skyward_sys::kmsg(&format!("installed version not adopted: {e:#}"))?;
     }
@@ -643,6 +661,12 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
         let handed = hand_over(&cfg.owners)?;
         skyward_sys::kmsg(&format!("{handed} of the phone's own files handed to the accounts its init gives them"))?;
     }
+    // The programs that use the phone's keys are linked against libraries
+    // the recovery's own folder does not hold, so these are in place before
+    // any of them starts.
+    if let Some(libraries) = &cfg.libraries {
+        place_libraries(libraries)?;
+    }
     // What the phone describes is known wherever its partitions could be
     // read at all; what they say of its keys may still not be.
     let (described, found) = match found {
@@ -653,7 +677,23 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
     // anything registers with it, so both are told of the configuration's
     // programs and of those that use the phone's keys together.
     let key_programs = found.as_deref().map(keys::programs).unwrap_or_default();
-    let programs = || services.iter().map(|p| &p.service).chain(&key_programs);
+    #[cfg(feature = "wifi")]
+    let wlan_services: Vec<_> = cfg.wlan.iter().flat_map(|w| &w.services)
+        .filter(|s| s.runs_on(&props)).collect();
+    let programs = || {
+        let configured = services.iter().map(|p| &p.service).chain(&key_programs);
+        #[cfg(feature = "wifi")]
+        let configured = configured.chain(wlan_services.iter().copied());
+        configured
+    };
+    #[cfg(feature = "wifi")]
+    let wlan_names: Vec<String> = cfg.wlan.iter().flat_map(|w| match wlan::descriptions(w) {
+        Ok(names) => names,
+        Err(error) => {
+            let _ = skyward_sys::kmsg(&format!("WLAN declarations unavailable: {error:#}"));
+            Vec::new()
+        }
+    }).collect();
     // Some configurations explicitly name a manifest for services (such as
     // the WLAN supplicant) that are only started later. Read its declared
     // interfaces now, before either service directory registers anything.
@@ -664,6 +704,8 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
     }
     let mut hardware: Vec<String> = programs().filter_map(|s| s.ready_hardware_service.clone()).collect();
     hardware.extend(configured.iter().map(|s| s.name()).filter(|name| name.contains('@')));
+    #[cfg(feature = "wifi")]
+    hardware.extend(wlan_names.iter().filter(|name| name.contains('@')).cloned());
     hardware.sort();
     hardware.dedup();
     secure::prepare_bundles(programs())?;
@@ -682,7 +724,7 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
         registering.push(skyward_omapi::SERVICE.to_string());
     }
     #[cfg(feature = "wifi")]
-    registering.extend(cfg.wlan.iter().map(|w| w.service.clone()));
+    registering.extend(wlan_names.into_iter().filter(|name| !name.contains('@')));
     // A program may register more than the recovery waits for, as the
     // WLAN's supplicant registers its maker's own service beside
     // Android's, and ends where the directory turns one of them away. So
@@ -766,6 +808,19 @@ fn start_logd(logd: &skyward_config::Logd) -> Result<()> {
     skyward_sys::kmsg(&format!("logd runs with {} libraries of the installed system", logd.libraries.len()))
 }
 
+/// Put the libraries the phone keeps where a recovery's loader does not
+/// look beside the recovery's own, and say how many are there: the programs
+/// that use the phone's keys are linked against them, and on a phone whose
+/// partitions were built against no bundle of libraries that the recovery
+/// carries, nothing else puts them within reach.
+#[cfg(target_os = "android")]
+fn place_libraries(libraries: &skyward_config::Libraries) -> Result<()> {
+    for library in &libraries.paths {
+        services::place(Path::new(library), Path::new(RECOVERY_LIBRARIES))?;
+    }
+    skyward_sys::kmsg(&format!("{} of the phone's own libraries put beside the recovery's", libraries.paths.len()))
+}
+
 /// Have the parts of the secure world that keep keys agree on the key they
 /// sign their notes with, where the phone has any that do. Android's key
 /// service has them agree as the phone starts; until they have, the
@@ -827,26 +882,22 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 /// run of the recovery service may have set it already, and init sets such
 /// a property only once.
 #[cfg(target_os = "android")]
-fn adopt_installed_version(props: &std::collections::HashMap<String, String>, legacy: Option<&skyward_config::LegacyRecoveryVersion>) -> Result<()> {
+fn adopt_installed_version(props: &std::collections::HashMap<String, String>) -> Result<()> {
     for name in BUILD_VERSION {
-        let value = match (legacy, name) {
-            (Some(version), "ro.build.version.release") => &version.release,
-            (Some(version), "ro.build.version.security_patch") => &version.security_patch,
-            _ => props.get(name).with_context(|| format!("the installed system says no {name}"))?,
-        };
+        let value = props.get(name).with_context(|| format!("the installed system says no {name}"))?;
         if skyward_sys::prop(name).as_ref() != Some(value) {
             skyward_sys::set_prop(name, value)?;
         }
-        skyward_sys::kmsg(&format!("{name} for secure services is {value}"))?;
+        skyward_sys::kmsg(&format!("{name} is the installed system's {value}"))?;
     }
     Ok(())
 }
 
 /// The recovery service. Its own folder is made and its log kept there from
-/// the start, and adb comes up first so a failure later on can be
-/// inspected, file transfer joining it
-/// once the screen starts; then the boot request in misc is read. A
-/// request whose work
+/// the start. The settings kept are read next, for whether adb is on, and
+/// where it is adb comes up before anything else, so a failure later on
+/// can be inspected; file transfer joins the port once the screen starts.
+/// Then the boot request in misc is read. A request whose work
 /// goes on stays in misc until the work is done; any other is cleared at
 /// once, so that any reboot from here boots the system. Failures go to the
 /// kernel log and still end the process, which init then starts again.
@@ -871,13 +922,23 @@ fn recovery() -> Result<()> {
         if cfg.recovery.capture_stdio {
             skyward_sys::keep_stdio(Path::new(skyward_sys::LOG))?;
         }
+        // adb is on unless its switch was turned off: with no settings kept,
+        // or none that can be read, a computer can still look into the
+        // phone. Turned off, adbd is never started, as init starts it only
+        // for a port that offers adb.
+        #[cfg(target_os = "android")]
+        let kept = settings::read()?;
+        #[cfg(target_os = "android")]
+        skyward_sys::usb::set_adb(kept.adb());
+        let rest = skyward_sys::usb::resting();
         // A recovery that ended with a function of its own in the port took
         // the port with it; going through "none" takes that function off.
-        if skyward_sys::prop("sys.usb.state").is_some_and(|s| s != "adb") {
+        if skyward_sys::prop("sys.usb.state").is_some_and(|s| s != rest) {
             skyward_sys::usb::set("none", std::time::Duration::from_secs(5))?;
         }
-        skyward_sys::set_prop("sys.usb.config", "adb")?;
-        skyward_block::prepare_by_name()?;
+        if rest != "none" {
+            skyward_sys::set_prop("sys.usb.config", rest)?;
+        }
         let misc = bcb::misc();
         let message = bcb::read(&misc)?;
         let mut request = message.request();
@@ -921,7 +982,8 @@ fn recovery() -> Result<()> {
         }
         // The kernel starts the clock from the RTC, days after 1970 on these
         // phones; the screen and the files written still work without the
-        // real time, so a failure goes to the kernel log.
+        // real time, so a failure goes to the kernel log. The WLAN sets it
+        // again from the first network that reaches the internet.
         #[cfg(target_os = "android")]
         match skyward_sys::clock::set_from_rtc() {
             Ok(ms) => skyward_sys::kmsg(&format!("clock set to {} ms from the RTC and persist", ms))?,
@@ -951,7 +1013,7 @@ fn recovery() -> Result<()> {
                 programs.extend(prepare(&cfg, skyward_vab::current_slot()?)?);
             }
             let root = Path::new("/");
-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), request, Screen::Home, None)
+            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, Screen::Home, None)
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -1017,15 +1079,15 @@ fn info(config: &str) -> Result<()> {
     let i = skyward_info::collect(&cfg)?;
     println!("model         = {} ({})", i.model, i.codename);
     println!("soc           = {:?}", i.soc);
-    println!("cpu           = {} cores, max {:?} kHz", i.cpu.cores, i.cpu.max_khz);
-    println!("ram           = {} KiB", i.ram_kib);
+    println!("cpu           = {:?}", i.cpu);
+    println!("ram           = {:?} KiB", i.ram_kib);
     println!("panel         = {:?}", i.panel);
     println!("screen        = {:?} in", i.screen);
     println!("os_version    = {:?}", i.os_version);
     println!("android       = {:?}", i.android);
     println!("patch         = {:?}", i.security_patch);
-    println!("kernel        = {}", i.kernel);
-    println!("storage       = {} bytes, free {:?}", i.storage.total, i.storage.free);
+    println!("kernel        = {:?}", i.kernel);
+    println!("storage       = {:?}", i.storage);
     println!("battery       = {:?}", i.battery);
     println!("boot          = {:?}", i.boot);
     println!("recovery      = {}", skyward_info::VERSION);

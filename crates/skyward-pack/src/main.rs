@@ -184,12 +184,6 @@ fn main() -> Result<()> {
                 Some(skyward_config::RamdiskCompression::Lz4) => Format::Lz4,
                 Some(skyward_config::RamdiskCompression::Lzma) => Format::Lzma,
             };
-            if let Some(version) = &cfg.recovery.legacy_version {
-                let abootimg_oxide::Header::V0(header) = &mut img.header else {
-                    anyhow::bail!("legacy_version requires a v0-v2 recovery image");
-                };
-                header.osversionpatch = abootimg_oxide::OsVersionPatch(version.encoded()?);
-            }
             if cfg.recovery.ramdisk_libraries_first || cfg.recovery.ramdisk_libraries_only {
                 let path = "system/etc/ld.config.txt";
                 let entry = rd.find(path).context("ramdisk_libraries_first requires system/etc/ld.config.txt")?;
@@ -258,25 +252,20 @@ fn main() -> Result<()> {
             // provides explicit host authorization in that case.
             // update_engine refuses a package built before the recovery
             // itself unless both of the last two are set. Skyward checks
-            // device compatibility without build-date or security-patch-date limits.
+            // writes the recovery-specific device properties.
             let stock_props = &rd
                 .find(paths::PROP_DEFAULT)
                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
                 .data;
-            let mut props = recovery_props(stock_props);
-            if let Some(version) = &cfg.recovery.legacy_version {
-                props.extend_from_slice(format!("ro.build.version.release={}\nro.build.version.security_patch={}\n", version.release, version.security_patch).as_bytes());
-            }
+            let props = recovery_props(stock_props);
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode_as(format)?;
             let bytes = img.to_bytes()?;
-            let bytes = match size {
-                Some(size) => avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?,
-                None => {
-                    println!("legacy image: output is unsigned, without an AVB footer or guessed partition padding");
-                    bytes
-                }
-            };
+            let bytes = if let Some(size) = size {
+                let rollback_index = avb::stock_rollback_index(&read(&stock)?)
+                    .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+                avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?
+            } else { bytes };
             if let Some(capacity) = capacity {
                 ensure!(bytes.len() <= capacity, "rebuilt recovery is {} bytes, exceeding the {capacity}-byte partition; use a smaller font or reduce the recovery payload", bytes.len());
             }
@@ -361,8 +350,8 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 /// profiles do, only the timer slack applies here.
 const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 
-/// The init rules that give the USB port file transfer beside adb, which a
-/// stock recovery does not offer.
+/// The init rules that give the USB port file transfer, beside adb or
+/// alone, which a stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
 
 /// A property file without the lines that set any of `names`.

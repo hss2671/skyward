@@ -18,7 +18,7 @@ impl State {
     }
 
     pub fn matching_modules(&self) -> Vec<usize> {
-        let query = self.module_search.trim().to_lowercase();
+        let query = self.module_search.as_str().trim().to_lowercase();
         self.modules.as_ref().and_then(|r| r.as_ref().ok()).map(|rows| rows.iter().enumerate()
             .filter(|(_, m)| query.is_empty() || [&m.id, &m.name, &m.note, &m.about].iter().any(|s| s.to_lowercase().contains(&query)))
             .map(|(k, _)| k).collect()).unwrap_or_default()
@@ -315,12 +315,12 @@ mod tests {
                 app.compose(&mut screen, &f, &i, "12:00", now);
                 let (x, y) = spot(&mut app, &f, &i, Action::ModulePage(direction));
                 assert!((0.0..h as f32).contains(&y), "the pager is visible");
-                app.touch(Touch::Down(x, y), &f, now);
+                app.touch(Touch::Down(0, x, y), &f, now);
                 let held = now + ROW_PRESS_DELAY_MS + 60;
                 app.compose(&mut screen, &f, &i, "12:00", held);
                 assert!(app.row_art.is_some(), "the old pager showed its pressed state");
                 let page = app.state.module_page;
-                app.touch(Touch::Up, &f, held);
+                app.touch(Touch::Up(0), &f, held);
                 assert_eq!(app.state.module_page, page.saturating_add_signed(direction as isize));
                 app.compose(&mut screen, &f, &i, "12:00", held + 1);
                 assert!(app.row_press.is_none(), "the old pager's animation does not follow the new page");

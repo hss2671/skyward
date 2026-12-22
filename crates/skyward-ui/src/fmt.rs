@@ -1,5 +1,6 @@
 use crate::app::{
-    BackupRefusal, Data, EraseStop, FileKind, FileRow, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, TIME_ZONES,
+    BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
+    TIME_ZONES,
 };
 use crate::lang::{Lang, Text};
 use crate::texts;
@@ -8,7 +9,7 @@ pub use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use skyward_info::{Battery, Charge, Cpu, PatchLevel, Storage};
 use skyward_install::ota::Trouble;
-use skyward_install::{Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
+use skyward_install::{Candidate as FlashCandidate, Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
 use skyward_net::download::Failure as DownloadFailure;
 use skyward_net::reach::Reach;
 use skyward_net::release::Unanswered;
@@ -199,42 +200,6 @@ pub fn snapshot(l: Lang, s: &SnapshotState) -> &'static str {
     })
 }
 
-/// What a partition offered for backup is called on the page. The names
-/// come from the phone's own table and boot list, so they are the same the
-/// world over where the phone is Android's own shape; where one of them is
-/// not known the name is said as it is, because the phone's own word beats a
-/// wrong one of ours.
-pub fn partition(l: Lang, name: &str) -> String {
-    let words = match name {
-        "boot" => texts::image::BOOT,
-        "init_boot" => crate::lang::legacy("首次启动镜像", "首次啟動映像檔", "Initial boot image"),
-        "vendor_boot" => crate::lang::legacy("厂商启动镜像", "廠商啟動映像檔", "Vendor boot image"),
-        "dtbo" => texts::image::role::DTBO,
-        "vbmeta" => crate::lang::legacy("校验设置", "驗證設定", "Verification settings"),
-        "recovery" => texts::reboot::target::RECOVERY,
-        "system" => texts::reboot::target::SYSTEM,
-        "system_ext" => crate::lang::legacy("系统扩展", "系統擴充", "System extensions"),
-        "vendor" | "cust" => crate::lang::legacy("厂商分区", "廠商分割區", "Vendor"),
-        "product" => crate::lang::legacy("预装应用", "預裝應用程式", "Product"),
-        "odm" => crate::lang::legacy("厂商定制", "廠商客製", "ODM"),
-        "cache" => crate::lang::legacy("缓存", "快取", "Cache"),
-        "persist" => crate::lang::legacy("出厂留存", "出廠留存", "Persist"),
-        "modem" => crate::lang::legacy("基带固件", "基頻韌體", "Modem firmware"),
-        "data" => crate::lang::legacy("数据（应用与设置）", "資料（應用程式與設定）", "Data (apps and settings)"),
-        "media" => return l.pick(texts::backup::part::MEDIA).to_string(),
-        "metadata" => crate::lang::legacy("密钥留存", "金鑰留存", "Metadata"),
-        // The four that hold the radio's own identity and calibration, said
-        // as the recoveries that back them up name them, with the partition
-        // each word stands for kept after it.
-        name @ ("modemst1" | "modemst2" | "fsg" | "fsc") => {
-            let which = l.pick(crate::lang::legacy("基带信息", "基頻資訊", "Baseband settings"));
-            return format!("{which} ({name})");
-        }
-        other => return other.to_string(),
-    };
-    l.pick(words).to_string()
-}
-
 /// Why super is off limits while an update is in flight; `None` when it is not.
 pub fn snapshot_note(l: Lang, s: &SnapshotState) -> Option<&'static str> {
     let text = match s {
@@ -335,7 +300,14 @@ pub fn backup_refusal(l: Lang, r: &BackupRefusal, restore: bool) -> String {
         BackupRefusal::OtherPhone(device) => refused::other_phone(l, device),
         BackupRefusal::Resized(name) => refused::resized(l, name),
         BackupRefusal::OlderAndroid { was, now } => refused::older_android(l, was, now),
+        BackupRefusal::LowCharge { level, charging } => low_charge(l, *level, *charging),
     }
+}
+
+/// A battery too low to write the phone's partitions on: how low it is, and
+/// how far to charge it.
+pub fn low_charge(l: Lang, level: u8, charging: bool) -> String {
+    texts::install::refused::battery(l, level, skyward_install::least_charge(charging))
 }
 
 /// What the update page says of an update standing so, and the line under
@@ -394,8 +366,6 @@ pub fn part(l: Lang, p: Part) -> &'static str {
         Part::Data => texts::wipe::part::DATA,
         Part::Cache => texts::wipe::part::CACHE,
         Part::Metadata => texts::wipe::part::METADATA,
-        Part::System => crate::lang::legacy("system 分区", "system 分割區", "system partition"),
-        Part::Vendor => crate::lang::legacy("vendor 分区", "vendor 分割區", "vendor partition"),
         Part::AppData => texts::wipe::part::APP_DATA,
         Part::Media => texts::wipe::part::MEDIA,
         Part::AppCaches => texts::wipe::part::APP_CACHES,
@@ -403,6 +373,11 @@ pub fn part(l: Lang, p: Part) -> &'static str {
         Part::Art => texts::wipe::part::ART,
         Part::Logs => texts::wipe::part::LOGS,
         Part::Updates => texts::wipe::part::UPDATES,
+        Part::Modules => texts::wipe::part::MODULES,
+        Part::Systems => texts::wipe::part::SYSTEMS,
+        Part::Apps => texts::wipe::part::APPS,
+        Part::Settings => texts::wipe::part::SETTINGS,
+        Part::Storage => texts::wipe::part::STORAGE,
     })
 }
 
@@ -466,8 +441,6 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
         EraseStop::Update(Hold::Merging) => (said(stopped::UPDATE_MERGING), None),
         EraseStop::Update(Hold::MergeFailed) => (said(stopped::UPDATE_FAILED), None),
         EraseStop::NotRebuilt => (said(stopped::NOT_REBUILT), None),
-        EraseStop::NoMetadata => (said(crate::lang::legacy("本机没有 metadata 分区。", "本機沒有 metadata 分割區。", "This phone has no metadata partition.")), None),
-        EraseStop::NoPartition(name) => (l.among(format!("本机没有 {name} 分区。"), format!("本機沒有 {name} 分割區。"), format!("This phone has no {name} partition.")), None),
         EraseStop::NoCache => (said(stopped::NO_CACHE), None),
         EraseStop::Erased => (said(stopped::ERASED), None),
         EraseStop::Closed(why) => (said(stopped::CLOSED), Some(why.clone())),
@@ -477,8 +450,6 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
                 Part::Data => failed::DATA,
                 Part::Cache => failed::CACHE,
                 Part::Metadata => failed::METADATA,
-                Part::System => crate::lang::legacy("未能格式化 system 分区。", "未能格式化 system 分割區。", "Could not format the system partition."),
-                Part::Vendor => crate::lang::legacy("未能格式化 vendor 分区。", "未能格式化 vendor 分割區。", "Could not format the vendor partition."),
                 Part::AppData => failed::APP_DATA,
                 Part::Media => failed::MEDIA,
                 Part::AppCaches => failed::APP_CACHES,
@@ -486,6 +457,11 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
                 Part::Art => failed::ART,
                 Part::Logs => failed::LOGS,
                 Part::Updates => failed::UPDATES,
+                Part::Modules => failed::MODULES,
+                Part::Systems => failed::SYSTEMS,
+                Part::Apps => failed::APPS,
+                Part::Settings => failed::SETTINGS,
+                Part::Storage => failed::STORAGE,
             });
             (what, Some(why.clone()))
         }
@@ -799,16 +775,22 @@ pub fn file_line(l: Lang, f: &FileRow, now: i64, zone: &TimeZone) -> String {
     }
 }
 
+/// The parts a backup holds: `启动分区、系统分区`.
 pub fn parts(l: Lang, held: &[bool; 5]) -> String {
-    list(l, crate::app::BACKUP_PARTS.iter().zip(held).filter(|&(_, &on)| on).map(|(name, _)| l.pick(*name)))
+    list(l, BACKUP_PARTS.iter().zip(held).filter(|&(_, &on)| on).map(|(name, _)| l.pick(*name)))
 }
 
-/// What a backup holds, said by partition: `启动镜像、系统、缓存`. The
-/// names come from the phone's own table, so each is put the way [`partition`]
-/// puts it, and a name nobody has a word for yet is said as the phone says it.
-pub fn partitions(l: Lang, names: &[String]) -> String {
-    let words: Vec<String> = names.iter().map(|name| partition(l, name)).collect();
-    list(l, words.iter().map(|word| word.as_str()))
+/// A backup found, as its row in the list of backups tells it: what it is
+/// called over when it was made, the parts it holds, the bytes it takes
+/// and `place`, where it is; one called nothing has when it was made in
+/// its name's place.
+pub fn backup_row(l: Lang, held: &Held, place: &str, zone: &TimeZone) -> (String, String) {
+    let made = datetime(l, held.made, zone);
+    let holds = format!("{} · {} · {place}", parts(l, &held.parts), bytes(held.size));
+    match &held.name {
+        Some(name) => (name.clone(), format!("{made} · {holds}")),
+        None => (made, holds),
+    }
 }
 
 /// What an image is, and what it holds.
@@ -835,16 +817,34 @@ pub fn partition_role(l: Lang, partition: &FlashTarget) -> &'static str {
     use texts::image::role;
     l.pick(match (partition.place, partition.name.as_str()) {
         (FlashPlace::Logical, _) => role::LOGICAL,
-        (FlashPlace::Single, "super") => role::WHOLE_SUPER,
-        (_, "boot") => role::BOOT,
-        (_, "init_boot") => role::INIT_BOOT,
-        (_, "recovery") => role::RECOVERY,
-        (_, "vendor_boot") => role::VENDOR_BOOT,
-        (_, "dtbo") => role::DTBO,
-        (_, "vbmeta") => role::VBMETA,
-        (_, "vbmeta_system") => role::VBMETA_SYSTEM,
-        (_, "vbmeta_vendor") => role::VBMETA_VENDOR,
-        (_, _) => role::PARTITION,
+        (FlashPlace::Single, _) => role::WHOLE_SUPER,
+        (FlashPlace::Slotted, "boot") => role::BOOT,
+        (FlashPlace::Slotted, "init_boot") => role::INIT_BOOT,
+        (FlashPlace::Slotted, "recovery") => role::RECOVERY,
+        (FlashPlace::Slotted, "vendor_boot") => role::VENDOR_BOOT,
+        (FlashPlace::Slotted, "dtbo") => role::DTBO,
+        (FlashPlace::Slotted, "vbmeta") => role::VBMETA,
+        (FlashPlace::Slotted, "vbmeta_system") => role::VBMETA_SYSTEM,
+        (FlashPlace::Slotted, "vbmeta_vendor") => role::VBMETA_VENDOR,
+        (FlashPlace::Slotted, _) => role::PARTITION,
+    })
+}
+
+/// The room a partition has for an image: `96.0MB`, and for a logical
+/// partition, which is made as large as its image, `最大 1.6GB`.
+pub fn partition_room(l: Lang, partition: &FlashCandidate) -> String {
+    let size = bytes(partition.capacity);
+    match partition.target.place {
+        FlashPlace::Logical => texts::flash::up_to(l, &size),
+        FlashPlace::Slotted | FlashPlace::Single => size,
+    }
+}
+
+/// Why an image does not fit in a partition.
+pub fn partition_short(l: Lang, partition: &FlashTarget) -> &'static str {
+    l.pick(match partition.place {
+        FlashPlace::Logical => texts::flash::NO_ROOM,
+        FlashPlace::Slotted | FlashPlace::Single => texts::flash::TOO_SMALL,
     })
 }
 
@@ -891,13 +891,14 @@ pub fn refusal(l: Lang, r: &Refusal, codename: &str, source: Source, zone: &Time
         (Refusal::NotAb(kind), true) => refused::not_ab_send(l, kind),
         (Refusal::NotAb(kind), false) => refused::not_ab_choose(l, kind),
         (Refusal::OtherDevice(devices), _) => refused::other_device(l, devices, codename),
+        (Refusal::OtherSkyward(device), _) => refused::other_skyward(l, device, codename),
         (Refusal::OtherSerial, _) => said(refused::OTHER_SERIAL),
         (Refusal::Incremental, true) => said(refused::INCREMENTAL_SEND),
         (Refusal::Incremental, false) => said(refused::INCREMENTAL_CHOOSE),
         (Refusal::Older { package, installed }, _) => refused::older(l, date(l, *package, zone), date(l, *installed, zone)),
         (Refusal::OlderPatch { package, installed }, _) => refused::older_patch(l, package, installed),
         (Refusal::NoPartition, _) => said(refused::NO_PARTITION),
-        (Refusal::Battery { level, charging }, _) => refused::battery(l, level, skyward_install::least_charge(*charging)),
+        (Refusal::Battery { level, charging }, _) => low_charge(l, *level, *charging),
         (Refusal::Pending(state), _) => refused::pending(l, snapshot(l, state)),
         (Refusal::OldHost, _) => said(refused::OLD_HOST),
         (Refusal::Unsigned, _) => said(refused::UNSIGNED),
@@ -1087,9 +1088,7 @@ pub fn unanswered(l: Lang, why: &Unanswered) -> String {
 /// out; one in another form shows as it came.
 pub fn package_size(size: &str) -> String {
     match size.char_indices().last() {
-        Some((at, unit @ ('K' | 'M' | 'G' | 'T'))) if size[..at].parse::<f64>().is_ok() => {
-            format!("{} {unit}B", &size[..at])
-        }
+        Some((at, unit @ ('K' | 'M' | 'G' | 'T'))) if size[..at].parse::<f64>().is_ok() => format!("{} {unit}B", &size[..at]),
         _ => size.to_string(),
     }
 }
@@ -1313,10 +1312,27 @@ mod tests {
     }
 
     #[test]
-    fn screen_off_times() {
-        let labels = |l| {
-            crate::app::SCREEN_OFF.iter().map(|&ms| screen_off(l, ms)).collect::<Vec<String>>()
+    fn a_backup_is_listed_by_its_name_and_one_with_none_by_when_it_was_made() {
+        let held = |name: Option<&str>| Held {
+            made: 1_792_348_260,
+            name: name.map(String::from),
+            note: Some("rooted".into()),
+            size: 6_200_000_000,
+            parts: [true, true, false, false, true],
+            device: "ishtar".into(),
+            system: None,
+            slot: None,
+            left_out: Vec::new(),
         };
+        let holds = "启动分区、系统分区、基带与 EFS · 6.2GB · 内部存储";
+        assert_eq!(backup_row(HANS, &held(None), "内部存储", china()), ("2026年10月19日 02:31".into(), holds.into()));
+        let called = backup_row(HANS, &held(Some("升级前")), "内部存储", china());
+        assert_eq!(called, ("升级前".into(), format!("2026年10月19日 02:31 · {holds}")), "when it was made is still told");
+    }
+
+    #[test]
+    fn screen_off_times() {
+        let labels = |l| crate::app::SCREEN_OFF.iter().map(|&ms| screen_off(l, ms)).collect::<Vec<String>>();
         assert_eq!(labels(HANS), ["15 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟", "永不"]);
         assert_eq!(labels(Lang::Hant), ["15 秒", "30 秒", "1 分鐘", "2 分鐘", "5 分鐘", "10 分鐘", "永不"]);
         assert_eq!(labels(Lang::En), ["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "Never"]);

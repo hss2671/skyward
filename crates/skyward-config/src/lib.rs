@@ -77,6 +77,11 @@ pub struct DeviceConfig {
     /// libraries it needs.
     #[serde(default)]
     pub logd: Option<Logd>,
+    /// Libraries of the phone's own partitions that the recovery's own
+    /// library folder lacks, put there before the programs that use the
+    /// phone's keys start.
+    #[serde(default)]
+    pub libraries: Option<Libraries>,
     /// Files the phone's own init hands to an account as it boots, before
     /// the programs that open them start; a recovery runs none of init's
     /// boot actions.
@@ -86,9 +91,6 @@ pub struct DeviceConfig {
     pub wipe: Wipe,
     #[serde(default)]
     pub backup: Backup,
-    /// AVB controls allowed by this device's bootloader.
-    #[serde(default)]
-    pub avb: Avb,
     /// The phone's WLAN, on phones whose driver the recovery brings up.
     #[serde(default)]
     pub wlan: Option<Wlan>,
@@ -99,27 +101,6 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
-}
-
-/// Whether the phone's bootloader takes the vbmeta flags a recovery writes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Avb {
-    /// False where the bootloader checks vbmeta itself: a flag written here
-    /// leaves the phone at the bootloader instead of starting, so the flags
-    /// may only be restored to enabled.
-    #[serde(default = "default_true")]
-    pub writable: bool,
-    /// False where turning the bootloader's verification off leaves the
-    /// phone at the bootloader: dm-verity may still be turned off, which is
-    /// the flag a recovery writes to install over a verified system.
-    #[serde(default = "default_true")]
-    pub verification: bool,
-}
-
-impl Default for Avb {
-    fn default() -> Self {
-        Self { writable: true, verification: true }
-    }
 }
 
 /// Opt-in changes to the stock recovery runtime.
@@ -158,10 +139,6 @@ pub struct Recovery {
     /// diagnostic log when stock init connects them to /dev/null.
     #[serde(default)]
     pub capture_stdio: bool,
-    /// Set matching legacy header and Keymaster version properties.
-    /// Applies only to non-A/B, v0-v2 recovery images.
-    #[serde(default)]
-    pub legacy_version: Option<LegacyRecoveryVersion>,
     /// Use Keymaster 3 for direct-mounted v1/v2 FBE, independently of any
     /// boot-header override. The on-disk mode chooses the keyring API.
     /// Only non-A/B layouts support it.
@@ -195,7 +172,6 @@ impl Default for Recovery {
             ramdisk_libraries_first: false,
             ramdisk_libraries_only: false,
             capture_stdio: false,
-            legacy_version: None,
             legacy_fbe: false,
             legacy_fbe_auto: false,
             legacy_fde: false,
@@ -215,29 +191,7 @@ pub enum RamdiskCompression {
 
 impl Recovery {
     pub fn uses_legacy_fbe(&self) -> bool {
-        self.legacy_fbe || self.legacy_version.is_some()
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct LegacyRecoveryVersion {
-    pub release: String,
-    pub security_patch: String,
-}
-
-impl LegacyRecoveryVersion {
-    /// The legacy header's 7+7+7 version bits and 7+4 patch bits.
-    pub fn encoded(&self) -> Result<u32> {
-        let version: Vec<u32> = self.release.split('.').map(str::parse).collect::<std::result::Result<_, _>>().context("legacy release must be three numbers")?;
-        ensure!(version.len() == 3 && version.iter().all(|n| *n <= 127), "legacy release needs three components in 0..127");
-        let patch: Vec<u32> = self.security_patch.split('-').map(str::parse).collect::<std::result::Result<_, _>>().context("legacy patch must be YYYY-MM-DD")?;
-        ensure!(self.security_patch.len() == 10 && patch.len() == 3, "legacy patch must be YYYY-MM-DD");
-        let [year, month, day] = patch[..] else { unreachable!() };
-        ensure!((2000..=2127).contains(&year) && (1..=12).contains(&month), "legacy patch year/month outside header limits");
-        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        let days = match month { 2 if leap => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 };
-        ensure!((1..=days).contains(&day), "legacy patch day is invalid");
-        Ok((version[0] << 25) | (version[1] << 18) | (version[2] << 11) | ((year - 2000) << 4) | month)
+        self.legacy_fbe
     }
 }
 
@@ -259,6 +213,16 @@ pub struct Stock {
 /// wpa_supplicant, which joins networks.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Wlan {
+    /// Driver dependencies started on demand, in this order, before any
+    /// firmware-triggering writes. Qualcomm remote-storage dependencies stay
+    /// up across toggles and are stopped before an installation.
+    #[serde(default)]
+    pub services: Vec<Service>,
+    /// Qualcomm SDM845 remote storage needed by the WLAN firmware. Physical
+    /// modem partitions are read-only inputs to private RAM-backed copies.
+    /// Opt in only with the matching driver dependencies in services.
+    #[serde(default)]
+    pub qcom_remote_storage: bool,
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
     /// What is written once they are in, each value to its file, such as
@@ -285,7 +249,7 @@ pub struct Wlan {
     pub libraries: Vec<String>,
     /// The service it registers with the service directory as it starts,
     /// which the directory takes only from a program the running system
-    /// describes.
+    /// describes. "auto" discovers the installed vendor's HIDL/AIDL supplicant.
     pub service: String,
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
@@ -412,6 +376,14 @@ pub struct Wipe {
 /// The data partition, which the folders erasing takes in are in.
 const DATA: &str = "/data";
 
+/// Whether `path` is written from the top of the tree, as every path a
+/// phone keeps is. `Path::is_absolute` asks for a drive as well on Windows,
+/// where a configuration is still read: the preview tool reads one, and a
+/// packer built there reads the one it is given.
+fn from_the_top(path: &Path) -> bool {
+    path.has_root()
+}
+
 /// The vibration motor, played through the kernel's force-feedback events:
 /// its click, a waveform its driver keeps or one made from samples at the
 /// motor's resonant frequency, which the driver plays as they are given,
@@ -477,6 +449,15 @@ pub struct Logd {
     /// Libraries of the installed system it loads that the recovery's own
     /// library folder lacks, put there before it is started.
     pub libraries: Vec<String>,
+}
+
+/// Libraries of the phone's own partitions to put beside the recovery's
+/// own before the programs that use the phone's keys start.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Libraries {
+    /// Each an absolute path to the file the phone keeps, which is put
+    /// under the recovery's own library folder as the name it has.
+    pub paths: Vec<String>,
 }
 
 /// Files the phone's own init hands to one account as it boots, each given
@@ -792,13 +773,9 @@ impl DeviceConfig {
 
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: DeviceConfig = toml::from_str(text).context("parse device config")?;
-        if let Some(version) = &cfg.recovery.legacy_version {
-            ensure!(!cfg.device.ab, "legacy_version is only for non-A/B recovery");
-            version.encoded()?;
-        }
         ensure!(!cfg.recovery.legacy_fbe || !cfg.device.ab, "legacy_fbe is only for non-A/B recovery");
         ensure!(!cfg.recovery.legacy_fde || !cfg.device.ab, "legacy_fde is only for non-A/B recovery");
-        for service in &cfg.services {
+        for service in cfg.services.iter().chain(cfg.wlan.iter().flat_map(|w| &w.services)) {
             ensure!(service.loader.is_none() || service.interpreter.is_none(), "service cannot set both loader and interpreter");
         }
         ensure!(!cfg.recovery.legacy_fbe_auto || (!cfg.device.ab && cfg.recovery.uses_legacy_fbe()),
@@ -824,7 +801,7 @@ impl DeviceConfig {
             let path = Path::new(log);
             let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
             ensure!(
-                path.is_absolute() && plain && path.starts_with(DATA) && path != Path::new(DATA),
+                from_the_top(path) && plain && path.starts_with(DATA) && path != Path::new(DATA),
                 "[wipe] logs: {log} is not a folder inside {DATA}"
             );
         }
@@ -838,7 +815,7 @@ impl DeviceConfig {
         for name in &cfg.partitions.mounted {
             ensure!(!name.is_empty() && !name.contains('/'), "[partitions] mounted: {name} is not a partition's name");
         }
-        for s in cfg.services.iter().filter(|s| s.oneshot) {
+        for s in cfg.services.iter().chain(cfg.wlan.iter().flat_map(|w| &w.services)).filter(|s| s.oneshot) {
             let waits = s.ready_property.is_some() || s.ready_service.is_some() || s.ready_hardware_service.is_some();
             ensure!(
                 !waits && s.registers.is_empty(),
@@ -846,7 +823,7 @@ impl DeviceConfig {
                 s.path
             );
         }
-        for s in &cfg.services {
+        for s in cfg.services.iter().chain(cfg.wlan.iter().flat_map(|w| &w.services)) {
             ensure!(s.user.is_none() || !s.groups.is_empty(), "[[service]] {}: a program given a user is given its group too", s.path);
             for name in s.user.iter().chain(&s.groups) {
                 ensure!(!name.is_empty() && !name.contains(char::is_whitespace), "[[service]] {}: {name:?} is not an account's name", s.path);
@@ -905,7 +882,14 @@ impl DeviceConfig {
             for library in &logd.libraries {
                 let path = Path::new(library);
                 let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
-                ensure!(path.is_absolute() && plain && path.file_name().is_some(), "[logd] libraries: {library} is not an absolute path to a file");
+                ensure!(from_the_top(path) && plain && path.file_name().is_some(), "[logd] libraries: {library} is not an absolute path to a file");
+            }
+        }
+        if let Some(libraries) = &cfg.libraries {
+            for library in &libraries.paths {
+                let path = Path::new(library);
+                let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
+                ensure!(from_the_top(path) && plain && path.file_name().is_some(), "[libraries] paths: {library} is not an absolute path to a file");
             }
         }
         for owners in &cfg.owners {
@@ -917,7 +901,7 @@ impl DeviceConfig {
             for file in &owners.paths {
                 let path = Path::new(file);
                 let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
-                ensure!(path.is_absolute() && plain && path.file_name().is_some(), "[[owners]] paths: {file} is not an absolute path to a file");
+                ensure!(from_the_top(path) && plain && path.file_name().is_some(), "[[owners]] paths: {file} is not an absolute path to a file");
             }
         }
         if let Some(stock) = &cfg.stock {
@@ -935,6 +919,17 @@ impl DeviceConfig {
             );
         }
         if let Some(wlan) = &cfg.wlan {
+            if wlan.qcom_remote_storage {
+                let required = ["/vendor/bin/qrtr-ns", "/vendor/bin/vndservicemanager",
+                    "/vendor/bin/pd-mapper", "/vendor/bin/tftp_server",
+                    "/vendor/bin/rmt_storage", "/vendor/bin/pm-service", "/vendor/bin/cnss-daemon"];
+                let paths: Vec<_> = wlan.services.iter().map(|s| s.path.as_str()).collect();
+                ensure!(paths == required, "[wlan] qcom_remote_storage requires the ordered SDM845 dependency stack");
+                ensure!(wlan.services.iter().all(|s| s.when.is_none() && !s.oneshot),
+                    "[wlan] remote-storage dependencies must be unconditional supervised services");
+                ensure!(cfg.services.iter().all(|s| !required.contains(&s.path.as_str())),
+                    "[wlan] remote-storage dependencies must not also start at recovery boot");
+            }
             for path in wlan.loader.iter().chain(&wlan.preload) {
                 ensure!(Path::new(path).is_absolute(), "[wlan] loader/preload: {path} is not an absolute path");
             }
@@ -969,18 +964,6 @@ fn validate_firmware(file: &Firmware) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn avb_capabilities_are_optional_and_can_be_restricted_per_device() {
-        let base = include_str!("../../../devices/polaris.toml");
-        let old = DeviceConfig::parse(base).unwrap();
-        assert_eq!(old.avb, Avb::default());
-        let limited = DeviceConfig::parse(&format!("{base}\n[avb]\nverification = false\n")).unwrap();
-        assert!(limited.avb.writable);
-        assert!(!limited.avb.verification);
-        let readonly = DeviceConfig::parse(&format!("{base}\n[avb]\nwritable = false\n")).unwrap();
-        assert!(!readonly.avb.writable);
-    }
 
     #[test]
     fn apex_loop_context_is_explicit_and_validated() {
@@ -1136,7 +1119,6 @@ mod tests {
     fn legacy_fbe_can_be_selected_without_overriding_the_boot_version() {
         let jason = DeviceConfig::parse(include_str!("../../../devices/jason.toml")).unwrap();
         assert!(jason.recovery.uses_legacy_fbe());
-        assert!(jason.recovery.legacy_version.is_none());
         assert!(jason.services.iter().any(|s| s.path == "/vendor/bin/hw/android.hardware.keymaster@3.0-service"));
         let polaris = DeviceConfig::parse(include_str!("../../../devices/polaris.toml")).unwrap();
         assert!(polaris.recovery.uses_legacy_fbe());
@@ -1197,16 +1179,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_version_matches_the_reference_header_and_rejects_overflow() {
-        let version = |release: &str, patch: &str| LegacyRecoveryVersion { release: release.into(), security_patch: patch.into() };
-        assert_eq!(version("99.87.36", "2099-12-31").encoded().unwrap(), 0xc75d263c);
-        for (release, patch) in [("128.0.0", "2020-12-01"), ("10", "2020-12-01"), ("1.0.0", "2128-01-01"), ("1.0.0", "2023-02-29"), ("1.0.0", "2024-13-01")] {
-            assert!(version(release, patch).encoded().is_err());
-        }
-        assert!(version("1.0.0", "2024-02-29").encoded().is_ok());
-    }
-
-    #[test]
     fn polaris_uses_unslotted_partitions_and_keeps_vendor_separate_from_cust() {
         let config = DeviceConfig::parse(include_str!("../../../devices/polaris.toml")).unwrap();
         assert!(config.recovery.ramdisk_libraries_first);
@@ -1217,7 +1189,6 @@ mod tests {
         assert!(!config.device.ab);
         assert_eq!(config.fstab.len(), 10);
         assert_eq!(config.firmware.as_ref().unwrap().partition, "modem");
-        assert_eq!(config.recovery.legacy_version.as_ref().unwrap().release, "16.0.0");
         assert_eq!(config.recovery.apex_loop_context.as_deref(), Some("u:r:su:s0"));
         assert_eq!(config.partitions.mounted, ["cust"]);
         assert!(config.fstab.iter().any(|e| e.mount_point == "/cust" && e.filesystem == "erofs"));
@@ -1350,6 +1321,33 @@ mod tests {
         assert!(with("/mnt/system/system/lib64/libcap.so").is_ok());
         for bad in ["lib64/libcap.so", "/", "/mnt/system/../lib64/libcap.so", ""] {
             assert!(with(bad).is_err(), "{bad} is refused");
+        }
+    }
+
+    #[test]
+    fn a_library_for_the_keys_is_an_absolute_path_to_a_file() {
+        let with = |library: &str| DeviceConfig::parse(&format!("[device]\ncodename = \"x\"\n[libraries]\npaths = [\"{library}\"]\n"));
+        assert!(with("/vendor/lib64/hw/libqtigatekeeper.so").is_ok());
+        for bad in ["vendor/lib64/hw/libqtigatekeeper.so", "/", "/vendor/../lib64/x.so", ""] {
+            assert!(with(bad).is_err(), "{bad} is refused");
+        }
+    }
+
+    #[test]
+    fn haotian_is_given_the_libraries_its_programs_are_linked_against() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/haotian.toml")).unwrap();
+        let libraries = cfg.libraries.expect("this system version has no vndk, so the keys' programs need some");
+        assert_eq!(
+            libraries.paths,
+            [
+                "/mnt/system/system/lib64/libvndksupport.so",
+                "/mnt/system/system/lib64/bootstrap/libdl_android.so",
+                "/vendor/lib64/hw/libqtigatekeeper.so",
+                "/vendor/lib64/hw/libEseUtils.so",
+            ]
+        );
+        for other in [include_str!("../../../devices/nezha.toml"), include_str!("../../../devices/ishtar.toml")] {
+            assert_eq!(DeviceConfig::parse(other).unwrap().libraries, None, "this one needs none extra");
         }
     }
 
@@ -1489,10 +1487,10 @@ codename = "sample"
             (include_str!("../../../devices/fuxi.toml"), "OS3.0.309.0.WMCCNXM"),
             (include_str!("../../../devices/nuwa.toml"), "OS3.0.312.0.WMBCNXM"),
             (include_str!("../../../devices/socrates.toml"), "OS3.0.304.0.WMKCNXM"),
-            (include_str!("../../../devices/houji.toml"), "OS3.0.307.0.WNCCNXM"),
+            (include_str!("../../../devices/houji.toml"), "OS4.0.2.0.XNCCNXM"),
             (include_str!("../../../devices/shennong.toml"), "OS3.0.309.0.WNBCNXM"),
             (include_str!("../../../devices/aurora.toml"), "OS3.0.308.0.WNACNXM"),
-            (include_str!("../../../devices/dada.toml"), "OS3.0.307.0.WOCCNXM"),
+            (include_str!("../../../devices/dada.toml"), "OS4.0.4.0.XOCCNXM"),
             (include_str!("../../../devices/haotian.toml"), "OS3.0.309.0.WOBCNXM"),
             (include_str!("../../../devices/xuanyuan.toml"), "OS3.0.314.0.WOACNXM"),
             (include_str!("../../../devices/byron.toml"), "OS3.0.310.0.WAFCNXM"),
@@ -1604,6 +1602,7 @@ codename = "sample"
         assert_eq!(wlan.firmware[1].path, "kiwi_v2/wlan_mac.bin");
         assert_eq!(wlan.interface, "wlan0");
         assert_eq!(wlan.service, "android.hardware.wifi.supplicant.ISupplicant/default");
+        assert!(!wlan.qcom_remote_storage);
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
     }
@@ -1627,6 +1626,52 @@ codename = "sample"
         assert!(DeviceConfig::parse(&format!("{base}probe = \"http://connect.rom.miui.com/generate_204\"\n")).is_ok());
         assert!(DeviceConfig::parse(&format!("{base}probe = \"https://connect.rom.miui.com/generate_204\"\n")).is_err(), "a login cannot answer in its stead");
         assert!(DeviceConfig::parse(base).is_err(), "a WLAN says how it is probed");
+    }
+
+    #[test]
+    fn polaris_starts_its_builtin_wlan_with_its_installed_runtime() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/polaris.toml")).unwrap();
+        let wlan = cfg.wlan.expect("MIX 2S has a WLAN profile");
+        assert!(wlan.modules.is_empty(), "the patched 4.19 kernel has the driver built in");
+        assert_eq!(wlan.writes, [
+            Write { path: "/sys/kernel/boot_adsp/boot".into(), value: "1".into() },
+            Write { path: "/dev/wlan".into(), value: "ON\0".into() },
+        ]);
+        assert_eq!(wlan.writes[1].value.as_bytes(), b"ON\0", "the kernel copies exactly three bytes");
+        assert_eq!(wlan.interface, "wlan0");
+        assert_eq!(wlan.loader.as_deref(), Some("/apex/com.android.runtime/bin/linker64"));
+        assert_eq!(wlan.supplicant, "/vendor/bin/hw/wpa_supplicant");
+        assert_eq!(wlan.service, "auto");
+        assert!(wlan.qcom_remote_storage);
+        assert_eq!(wlan.firmware[0].path, "/vendor/etc/wifi/WCNSS_qcom_cfg.ini");
+        assert_eq!(wlan.firmware[0].name, "wlan/qca_cld/WCNSS_qcom_cfg.ini");
+        assert_eq!(wlan.firmware[1].partition.as_deref(), Some("persist"));
+        assert_eq!(wlan.firmware[1].path, "wlan_mac.bin");
+        assert!(wlan.firmware[1].optional);
+        let daemon = wlan.services.iter().find(|s| s.path == "/vendor/bin/cnss-daemon").unwrap();
+        assert_eq!(daemon.args, ["-n", "-l"]);
+        assert!(daemon.runs_on(&HashMap::from([("ro.build.version.sdk".into(), "36".into())])));
+        assert!(daemon.runs_on(&HashMap::from([("ro.build.version.sdk".into(), "30".into())])));
+        assert!(daemon.ready_property.is_none() && daemon.ready_service.is_none() && daemon.ready_hardware_service.is_none());
+    }
+
+    #[test]
+    fn remote_storage_requires_the_complete_ordered_stack_and_is_opt_in() {
+        let base = include_str!("../../../devices/polaris.toml");
+        assert!(DeviceConfig::parse(base).unwrap().wlan.unwrap().qcom_remote_storage);
+        assert!(!DeviceConfig::parse(&base.replace("qcom_remote_storage = true", "qcom_remote_storage = false"))
+            .unwrap().wlan.unwrap().qcom_remote_storage);
+        for bad in [
+            base.replace("path = \"/vendor/bin/rmt_storage\"", "path = \"/vendor/bin/not-rmt_storage\""),
+            base.replace("path = \"/vendor/bin/pm-service\"", "when = { property = \"ro.build.version.sdk\", value = \"36\" }\npath = \"/vendor/bin/pm-service\""),
+            base.replace("path = \"/vendor/bin/qrtr-ns\"", "oneshot = true\npath = \"/vendor/bin/qrtr-ns\""),
+        ] {
+            assert!(DeviceConfig::parse(&bad).is_err());
+        }
+        for text in [include_str!("../../../devices/diting.toml"),
+            include_str!("../../../devices/wayne.toml"), include_str!("../../../devices/jason.toml")] {
+            assert!(!DeviceConfig::parse(text).unwrap().wlan.is_some_and(|w| w.qcom_remote_storage));
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,17 @@ const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_POLL: Duration = Duration::from_millis(100);
 
 static CONTROLS: Mutex<Vec<(String, Arc<crate::service_control::Control>)>> = Mutex::new(Vec::new());
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+static LAUNCHING: Mutex<()> = Mutex::new(());
+
+pub fn installing() -> bool { INSTALLING.load(Ordering::Acquire) }
+
+/// Precomputed namespace operations, executed before credentials are dropped.
+/// Implementations must use only async-signal-safe calls after fork.
+pub trait Isolation: Send + Sync {
+    fn enter(&self) -> io::Result<()>;
+}
+
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Where the kernel says the highest capability it knows.
@@ -64,9 +76,73 @@ const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 /// `libraries` is a directory of shared libraries every one of them may
 /// need, searched after whatever it names itself.
 pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
+    launch(programs, libraries, &mut Vec::new())
+}
+
+/// Services owned by one WLAN session. Stop their supervisors before
+/// releasing the firmware directories or allowing a retry.
+#[cfg(feature = "wifi")]
+#[derive(Default)]
+pub struct Group {
+    controls: Vec<(String, Arc<crate::service_control::Control>)>,
+}
+
+#[cfg(feature = "wifi")]
+impl Group {
+    pub fn stop(&mut self) -> Result<()> {
+        stop_controls(&self.controls)?;
+        CONTROLS.lock().expect("service controls poisoned")
+            .retain(|(_, c)| !self.controls.iter().any(|(_, ours)| Arc::ptr_eq(c, ours)));
+        self.controls.clear();
+        Ok(())
+    }
+}
+
+#[cfg(feature = "wifi")]
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            let _ = skyward_sys::kmsg(&format!("could not stop WLAN services: {error:#}"));
+        }
+    }
+}
+
+/// Start optional driver dependencies only while WLAN is requested.
+/// A partial start is also stopped when a later program cannot start.
+#[cfg(feature = "wifi")]
+pub fn start_group(programs: &[Started], libraries: Option<&Path>) -> Result<Group> {
+    start_group_with(programs, libraries, |_| None)
+}
+
+#[cfg(feature = "wifi")]
+pub fn start_group_with(programs: &[Started], libraries: Option<&Path>,
+    isolate: impl Fn(&Service) -> Option<Arc<dyn Isolation>>) -> Result<Group> {
+    for program in programs {
+        ensure!(Path::new(&program.service.path).is_file(),
+            "{} is missing; is its partition mounted?", program.service.path);
+    }
+    let mut group = Group::default();
+    launch_with(programs, libraries, &mut group.controls, isolate)?;
+    Ok(group)
+}
+
+fn launch(programs: &[Started], libraries: Option<&Path>,
+    controls: &mut Vec<(String, Arc<crate::service_control::Control>)>) -> Result<()> {
+    launch_with(programs, libraries, controls, |_| None)
+}
+
+fn launch_with(programs: &[Started], libraries: Option<&Path>,
+    controls: &mut Vec<(String, Arc<crate::service_control::Control>)>,
+    isolate: impl Fn(&Service) -> Option<Arc<dyn Isolation>>) -> Result<()> {
+    let _launching = LAUNCHING.lock().expect("service launch poisoned");
+    ensure!(!installing(), "installed services were retired for installation; restart recovery to use WLAN");
     let known = accounts();
     for program in programs {
-        let (s, who, given) = readied(program, libraries, &known)?;
+        let (s, who, mut given) = readied(program, libraries, &known)?;
+        given.isolation = isolate(&s);
+        if given.isolation.is_some() {
+            ensure!(running(&s.path).is_none(), "{} already runs outside this WLAN session; restart recovery", s.path);
+        }
         if s.oneshot {
             let status = to_its_end(&s, &who, &given)?;
             ensure!(status.success(), "{} {} ended: {status}", s.path, s.args.join(" "));
@@ -88,6 +164,7 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
         let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
         let control = Arc::new(crate::service_control::Control::default());
         CONTROLS.lock().expect("service controls poisoned").push((s.path.clone(), control.clone()));
+        controls.push((s.path.clone(), control.clone()));
         thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given, &control)).context("start a supervising thread")?;
         ready(&waiting)?;
     }
@@ -193,8 +270,9 @@ fn to_its_end(s: &Service, who: &Credentials, given: &Given) -> Result<ExitStatu
 /// it, worked out before the program is started: the sockets it makes for
 /// it, each with the user and the group it is given to, and what it sets
 /// in its environment.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Given {
+    isolation: Option<Arc<dyn Isolation>>,
     sockets: Vec<(Socket, libc::uid_t, libc::gid_t)>,
     environment: Vec<(String, String)>,
 }
@@ -209,7 +287,7 @@ impl Given {
             None => Ok(0),
         };
         let sockets = program.sockets.iter().map(|s| Ok((s.clone(), id(&s.user)?, id(&s.group)?))).collect::<Result<Vec<_>>>()?;
-        Ok(Self { sockets, environment: program.environment.clone() })
+        Ok(Self { sockets, environment: program.environment.clone(), isolation: None })
     }
 
     /// Make each socket, as init makes them afresh every time it starts
@@ -427,7 +505,8 @@ fn supervise(s: &Service, who: &Credentials, given: &Given, control: &crate::ser
         // Finding an earlier child and creating a new one both serialize
         // with stop: it cannot miss a process born during the stop.
         let launched = control.launch(|| {
-            if let Some(pid) = running(&s.path) { return Ok((pid, (pid, None))); }
+            if given.isolation.is_none()
+                && let Some(pid) = running(&s.path) { return Ok((pid, (pid, None))); }
             let handed = given.make().map_err(io::Error::other)?;
             let child = command(s, who, given, &handed).spawn()?;
             drop(handed);
@@ -455,8 +534,19 @@ fn supervise(s: &Service, who: &Credentials, given: &Given, control: &crate::ser
 /// Open data stays open; secure services need a fresh recovery boot after
 /// this, because their installed executables may now have been replaced.
 pub fn stop_for_install() -> Result<()> {
+    INSTALLING.store(true, Ordering::Release);
+    #[cfg(feature = "wifi")]
+    {
+        crate::wlan::stop_for_install()?;
+        crate::wlan_qcom::stop_for_install()?;
+    }
+    let _launching = LAUNCHING.lock().expect("service launch poisoned");
     let controls = CONTROLS.lock().expect("service controls poisoned").clone();
-    for (_, control) in &controls { control.stop(); }
+    stop_controls(&controls)
+}
+
+fn stop_controls(controls: &[(String, Arc<crate::service_control::Control>)]) -> Result<()> {
+    for (_, control) in controls { control.stop(); }
     for (path, control) in controls.iter().rev() {
         let signal = |number| control.signal(|pid| {
             if unsafe { libc::kill(pid as libc::pid_t, number) } == 0 { return Ok(()); }
@@ -468,7 +558,7 @@ pub fn stop_for_install() -> Result<()> {
             signal(libc::SIGKILL).with_context(|| format!("end {path}"))?;
             ensure!(control.wait(STOP_TIMEOUT), "{path} has not exited; refusing to overwrite its partitions");
         }
-        let _ = skyward_sys::kmsg(&format!("install: stopped {path}; supervisor retired until recovery reboots"));
+        let _ = skyward_sys::kmsg(&format!("stopped {path}; supervisor retired"));
     }
     Ok(())
 }
@@ -504,6 +594,7 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
         cmd.env(variable, socket.as_raw_fd().to_string());
     }
     let who = who.clone();
+    let isolation = given.isolation.clone();
     let sockets: Vec<RawFd> = handed.iter().map(|(_, socket)| socket.as_raw_fd()).collect();
     // Only system calls run between the fork and the exec, on what was
     // worked out before it. The sockets are open in the recovery so that
@@ -511,6 +602,7 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
     // run they have to stay open through the exec.
     unsafe {
         cmd.pre_exec(move || {
+            if let Some(isolation) = &isolation { isolation.enter()?; }
             for socket in &sockets {
                 if libc::fcntl(*socket, libc::F_SETFD, 0) != 0 {
                     return Err(io::Error::last_os_error());

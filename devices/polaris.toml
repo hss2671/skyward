@@ -6,8 +6,9 @@
 # an unmodified upstream checkout). See polaris-notes.md for validation.
 # HydrogenOS preflight needs awk, absent from this stock Toybox. The matching
 # packer embeds it; recovery.awk below includes it without a separate build.
-# For the 64 MiB recovery partition, use --no-default-features and the
-# subset font described there; the full-font image exceeds this capacity.
+# For the 64 MiB recovery partition, retain the default wifi feature and
+# use the subset font described in polaris-notes.md. A build made with
+# --no-default-features omits Wi-Fi and browser file transfer.
 # Freshly formatted data also requires the plain-filesystem initialization
 # fix in skyward-crypto; TOML alone cannot create the missing media/0.
 # Both plain and legacy FBE data paths also require the journal fix:
@@ -73,7 +74,7 @@ apex_loop_context = "u:r:su:s0"
 # in-memory upgrade; no key or version marker is rewritten on disk.
 # One-header Smartisan compatibility is not yet device-verified.
 legacy_fbe_auto = true
-legacy_version = { release = "16.0.0", security_patch = "2026-07-01" }
+legacy_fbe = true
 
 [firmware]
 partition = "modem"
@@ -173,6 +174,82 @@ pipelined_commits = true
 # touchscreen module is needed; any later module lookup uses vendor.
 sources = ["vendor"]
 load = []
+
+[wlan]
+# The WLAN PD shares modem firmware. rmt_storage uses isolated RAM-backed
+# copies of modemst1/modemst2/fsc/fsg; never start it unsandboxed.
+# Dependencies stay alive across Wi-Fi toggles and stop before ROM writes.
+qcom_remote_storage = true
+# The supplied boot and patched recovery both have QCA_CLD_WLAN=y and
+# ICNSS=y. Loading a vendor wlan.ko built for another kernel is unnecessary.
+modules = []
+# This built-in driver's init only creates /dev/wlan; its write handler
+# reads exactly three bytes before it starts the driver. Include the NUL.
+# Match the vendor's DSP boot action, but defer it until Wi-Fi is enabled.
+writes = [
+    { path = "/sys/kernel/boot_adsp/boot", value = "1" },
+    { path = "/dev/wlan", value = "ON\u0000" },
+]
+firmware = [
+    { name = "wlan/qca_cld/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/wlan_mac.bin", partition = "persist", path = "wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+# Match the installed Android runtime, not the Android 10 ramdisk linker.
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = [
+    "/vendor/lib64",
+    "/apex/com.android.runtime/lib64/bionic",
+    "/apex/com.android.vndk.current/lib64",
+    "/system_root/system/lib64",
+    "/cust/lib64",
+]
+# Resolve HIDL/AIDL from the installed vendor instead of assuming Android 16.
+service = "auto"
+probe = "http://connect.rom.miui.com/generate_204"
+
+[[wlan.services]]
+path = "/vendor/bin/qrtr-ns"
+args = ["-f"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/vndservicemanager"
+args = ["/dev/vndbinder"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pd-mapper"
+args = []
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/tftp_server"
+args = []
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/rmt_storage"
+args = []
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pm-service"
+args = []
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/cnss-daemon"
+args = ["-n", "-l"]
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
 # Chiron's /proc/touchpanel reset/suspend knobs have not been established
 # for this kernel. Do not write those paths merely because both devices
@@ -286,7 +363,8 @@ extras = "wait"
 # MTP requires this tree's FunctionFS init/packer fixes. A temporary USB
 # switching test still rebooted the phone; full-image validation is pending.
 #
-# Wi-Fi remains disabled in the small build. Legacy data unlock was
+# Wi-Fi uses the installed vendor supplicant; its scan/connect/transfer
+# still need device validation. Legacy data unlock was
 # verified with SmartisanOS 8.5.3 / Android 11 without a screen credential;
 # Axion fscrypt v2 and credential unlock need their own validation. Haptics
 # above uses the verified LED-class driver.

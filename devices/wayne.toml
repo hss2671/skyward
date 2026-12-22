@@ -35,7 +35,6 @@ legacy_fbe = true
 # configure -38 when launched with the installed Android 11 properties.
 # Align the packed header and runtime properties. Password unlock was
 # verified with the patched Wayne 4.19 kernel; stock Melon is insufficient.
-legacy_version = { release = "11.0.0", security_patch = "2022-10-05" }
 
 [display]
 width = 1080

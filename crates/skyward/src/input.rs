@@ -4,6 +4,7 @@ use evdev::{AbsoluteAxisCode, EventSummary, InputEvent, KeyCode, PropType, Synch
 use skyward_config::Write;
 use skyward_sys::sleep::Wakeful;
 use skyward_ui::app::{Key, Touch};
+use skyward_ui::slots::Slots;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
@@ -52,10 +53,11 @@ fn gone(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::ENODEV)
 }
 
-/// Slot 0's value of a multitouch axis. The kernel keeps multitouch values
-/// per slot, apart from the axis state the ABS queries return, and hands
-/// them out through EVIOCGMTSLOTS: the axis code, then one value per slot.
-fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Result<i32> {
+/// Each slot's value of a multitouch axis. The kernel keeps multitouch
+/// values per slot, apart from the axis state the ABS queries return, and
+/// hands them out through EVIOCGMTSLOTS: the axis code, then one value per
+/// slot.
+fn slot_values(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Result<Vec<i32>> {
     let mut buf = vec![0i32; 1 + slots];
     buf[0] = i32::from(axis.0);
     // _IOC(_IOC_READ, 'E', 0x0a, size)
@@ -63,54 +65,17 @@ fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
     if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, buf.as_mut_ptr()) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(buf[1])
+    Ok(buf.split_off(1))
 }
 
-/// Whether the panel reports `key` at all, from the driver's own EV_KEY bit
-/// mask: the kernel answers what the device can say, not what it has said.
-fn has_key(dev: &RawDevice, key: KeyCode) -> bool {
-    let mut bits = [0u8; 128];
-    // _IOC(_IOC_READ, 'E', 0x20 + EV_KEY, size)
-    let request = (2u32 << 30) | ((bits.len() as u32) << 16) | (u32::from(b'E') << 8) | (0x20 + 1);
-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, bits.as_mut_ptr()) } < 0 {
-        return false;
-    }
-    let code = usize::from(key.0);
-    bits[code / 8] >> (code % 8) & 1 == 1
-}
-
-/// Whether `key` is held right now, from the kernel's own key state. A panel
-/// that reports its touches through the global axes without ever writing the
-/// multitouch slot array leaves [`slot0_value`] reading the zero the array
-/// started with, which reads as a finger that arrived before the recovery and
-/// never lifts; the key state is the one place that cannot say that.
-fn key_held(dev: &RawDevice, key: KeyCode) -> Option<bool> {
-    let mut bits = [0u8; 128];
-    // _IOC(_IOC_READ, 'E', 0x18, size)
-    let request = (2u32 << 30) | ((bits.len() as u32) << 16) | (u32::from(b'E') << 8) | 0x18;
-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, bits.as_mut_ptr()) } < 0 {
-        return None;
-    }
-    let code = usize::from(key.0);
-    Some(bits[code / 8] >> (code % 8) & 1 == 1)
-}
-
-/// The direct-touch panel. Only the first finger is followed (multitouch
-/// protocol B, slot 0).
+/// The direct-touch panel: every finger it follows, each in a slot of its
+/// own (multitouch protocol B).
 struct Panel {
     dev: RawDevice,
     path: PathBuf,
     x_range: (i32, i32),
     y_range: (i32, i32),
-    slots: usize,
-    slot: i32,
-    /// What the panel says about a finger being down at start: the key state
-    /// where it reports one, the slot array where it does not.
-    key_down: bool,
-    down: bool,
-    was_down: bool,
-    raw: (i32, i32),
-    moved: bool,
+    slots: Slots,
     /// The kernel dropped events that were not read in time; what arrives
     /// up to the next report is incomplete.
     dropped: bool,
@@ -140,51 +105,23 @@ impl Panel {
             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        // Whether the panel can be asked, from the kernel, if a finger is down now.
-        let key_down = has_key(&dev, KeyCode::BTN_TOUCH);
-        let mut panel =
-            Panel { dev, path, x_range, y_range, slots, slot: 0,
-            key_down,
-            down: false, was_down: false, raw: (0, 0), moved: false, dropped: false };
+        let mut panel = Panel { dev, path, x_range, y_range, slots: Slots::new(slots), dropped: false };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
-        panel.resync(true).context("read the touch state")?;
-        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw);
+        panel.resync().context("read the touch state")?;
+        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.slots.at(0));
         Ok(panel)
     }
 
-    /// Read the current slot and slot 0's finger back from the panel.
-    ///
-    /// `at_open` is when this process has seen no events yet: what the kernel
-    /// has kept cannot then be a finger this recovery is holding, and on a
-    /// panel that never writes its multitouch slot array the kept value says
-    /// one is down forever - which reads as a drag that began before anything
-    /// was drawn, so every press after it arrives as a move of that one
-    /// impossible finger rather than as a touch of its own.
-    fn resync(&mut self, at_open: bool) -> io::Result<()> {
-        self.slot = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value;
-        self.down = if at_open {
-            false
-        } else {
-            match (self.key_down, key_held(&self.dev, KeyCode::BTN_TOUCH)) {
-                (true, Some(held)) => held,
-                _ => slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots)? >= 0,
-            }
-        };
-        self.was_down = self.down;
-        eprintln!(
-            "touch state read at {}: down={}, key_down={}, held={:?}",
-            if at_open { "open" } else { "a drop" },
-            self.down,
-            self.key_down,
-            key_held(&self.dev, KeyCode::BTN_TOUCH)
-        );
-        self.raw = (
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots)?,
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots)?,
-        );
-        self.moved = true;
+    /// Read the current slot and every slot's finger back from the panel.
+    fn resync(&mut self) -> io::Result<()> {
+        let count = self.slots.count();
+        let current = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value as usize;
+        let contacts = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, count)?;
+        let xs = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, count)?;
+        let ys = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, count)?;
+        self.slots.restore(current, &contacts, &xs, &ys);
         Ok(())
     }
 
@@ -200,35 +137,20 @@ impl Panel {
                 EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => self.dropped = true,
                 EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
                     if std::mem::take(&mut self.dropped) {
-                        self.resync(false)?;
+                        self.resync()?;
                     }
                     let time = e.as_ref().time;
                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
-                    let x = (self.raw.0 - self.x_range.0) as f32 / span(self.x_range) * w;
-                    let y = (self.raw.1 - self.y_range.0) as f32 / span(self.y_range) * h;
-                    match (self.was_down, self.down) {
-                        (false, true) => out.push(Event::Touch(Touch::Down(x, y), at)),
-                        (true, true) if self.moved => out.push(Event::Touch(Touch::Move(x, y), at)),
-                        (true, false) => out.push(Event::Touch(Touch::Up, at)),
-                        _ => {}
-                    }
-                    self.was_down = self.down;
-                    self.moved = false;
+                    let (x_range, y_range) = (self.x_range, self.y_range);
+                    let place = |x: i32, y: i32| ((x - x_range.0) as f32 / span(x_range) * w, (y - y_range.0) as f32 / span(y_range) * h);
+                    out.extend(self.slots.report(place).into_iter().map(|touch| Event::Touch(touch, at)));
                 }
                 _ if self.dropped => {}
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slot = v,
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) if self.slot == 0 => {
-                    self.down = v >= 0
-                }
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) if self.slot == 0 => {
-                    self.raw.0 = v;
-                    self.moved = true;
-                }
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) if self.slot == 0 => {
-                    self.raw.1 = v;
-                    self.moved = true;
-                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slots.select(v as usize),
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => self.slots.contact(v),
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => self.slots.x(v),
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => self.slots.y(v),
                 _ => {}
             }
         }
@@ -386,6 +308,9 @@ impl Inputs {
                 Ok(()) => {}
                 Err(e) if gone(&e) => {
                     eprintln!("input {}: removed", panel.path.display());
+                    // The fingers it followed lift with it.
+                    let at = monotonic_ms();
+                    out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at)));
                     self.seen.remove(&panel.path);
                     self.panel = None;
                 }

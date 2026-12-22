@@ -21,10 +21,14 @@ pub fn place(file: &Firmware) -> Result<()> {
         Some(partition) => {
             let at = Path::new("/skyward/firmware").join(partition);
             fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-            let slot = crate::booted_slot()?;
-            let logical = skyward_vab::mounted_partitions(slot)?
-                .into_iter()
-                .find(|m| m.partition == format!("{partition}{}", slot.suffix()));
+            // Legacy devices have no slot (or super). Their persist and
+            // vendor firmware come directly from the physical partition.
+            let logical = match skyward_vab::current_slot()? {
+                Some(slot) => skyward_vab::mounted_partitions(slot)?
+                    .into_iter()
+                    .find(|m| m.partition == format!("{partition}{}", slot.suffix())),
+                None => None,
+            };
             let device = logical
                 .as_ref()
                 .map(|m| m.device.clone())

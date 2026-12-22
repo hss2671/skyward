@@ -5,6 +5,7 @@ pub mod gatekeeper;
 pub mod keystore;
 pub mod keymaster3;
 pub mod locksettings;
+pub mod refused;
 pub mod sharedsecret;
 pub mod token;
 pub mod user;

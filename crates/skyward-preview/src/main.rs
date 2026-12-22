@@ -1,21 +1,28 @@
 use anyhow::{anyhow, Result};
 use skyward_config::DeviceConfig;
 use skyward_info::{Battery, Boot, Charge, Cpu, DeviceInfo, PatchLevel, Storage};
-use skyward_install::{Failure, Filesystem, ImageKind, Outcome, Place as FlashPlace, Ramdisk, Reflash, Refusal, Stage, Target as FlashTarget};
+use skyward_install::{
+    Candidate as FlashCandidate, Failure, Filesystem, ImageKind, Outcome, Place as FlashPlace, Ramdisk, Reflash, Refusal, Stage,
+    Target as FlashTarget,
+};
 use skyward_net::download::{Failure as DownloadFailure, Progress};
 use skyward_net::github::{Build, Newest};
 use skyward_net::reach::Reach;
 use skyward_net::release::{Release, Unanswered};
+use skyward_net::saved::{Saved, SavedNetworks, Secret};
 use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Bands, Joined, Link, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Named, Other, Overview, Who};
 use skyward_ui::app::{
-    Action, Adding, App, Asked, BackupAt, BackupChoice, BackupEnd, BackupEntry, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
-    DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd, Key, Keys,
-    MountFailure, MountRow, Part, PartKind, PartStop, Pick, Place, Region, Screen, SkywardEnd, SkywardJob, SkywardStage, Source, State,
-    SystemChoice, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, listed,
+    Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
+    DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd,
+    Keep, Key, Keys, LeftOut, LeftOutWhy, LogSources, Missing, MountFailure, MountRow, Naming, Part, PartKind, PartStop, Pick, Place, Region, Screen,
+    SkywardEnd, SkywardJob, SkywardStage, Source, State,
+    SystemChoice, SystemsWork, Target, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, TARGETS, listed,
 };
+use skyward_ui::app::NotUnlocked;
 use skyward_ui::canvas::Drawn;
+use skyward_ui::editor::{EditAct, EditKey, EditPart};
 use skyward_ui::widgets::{self, Bar, Bolt, Cap, Layer};
 use skyward_ui::{editor, fmt, pages, Canvas, Ctx, Fonts, Lang, Theme};
 use skyward_vab::{BootSlots, FailureCode, Hold, Slot, SnapshotState, Standing};
@@ -57,6 +64,11 @@ for cpu in /sys/devices/system/cpu/cpu[0-7]; do\n\
 done\n\
 setprop persist.vendor.display.enable_optimize_refresh 1\n\
 echo \"调度器已调整，刷新率设置写入 /data/local/tmp/refresh.log\" >> /data/local/tmp/refresh.log\n";
+
+/// A settings file saved on Windows in an old encoding: a line end of
+/// CR LF among plain ones, a tab, a control character, and letters in
+/// Latin-1, which are not UTF-8.
+const EDITOR_STRAY: &[u8] = b"[caf\xe9]\r\nname = Fran\xe7ois\nmenu\t= cr\xe8me br\xfbl\xe9e\nbell = \x07\nprice = 4,50 \xa4\n";
 
 /// What fsck.f2fs says as it repairs a data partition with one check that
 /// failed and was fixed.
@@ -116,6 +128,30 @@ fn two_systems() -> Overview {
     }
 }
 
+/// The data partition as the wipe pages measure one in use: what each part
+/// takes, a second user, and a root tool's modules.
+fn measured(app: &mut App) {
+    for (part, bytes) in [
+        (Part::Data, 187_400_000_000),
+        (Part::Modules, 48_300_000),
+        (Part::Updates, 0),
+        (Part::Logs, 212_000_000),
+        (Part::SystemCaches, 96_400_000),
+        (Part::Art, 1_870_000_000),
+        (Part::Systems, 32_000_000_000),
+        (Part::AppCaches, 6_210_000_000),
+        (Part::AppData, 52_700_000_000),
+        (Part::Storage, 67_300_000_000),
+        (Part::Media, 68_100_000_000),
+        (Part::Settings, 2_840_000_000),
+        (Part::Apps, 71_300_000_000),
+    ] {
+        app.wipe_measured(part, bytes);
+    }
+    app.wipe_others(vec![10]);
+    app.wipe_modules(true);
+}
+
 /// File name, page, dark theme, readings, where the data partition stands,
 /// pattern drawn.
 type Shot<'a> = (&'a str, Screen, bool, &'a DeviceInfo, Data, &'a [usize]);
@@ -126,10 +162,6 @@ type MountShot<'a> = (&'a str, bool, &'a DeviceInfo, Option<MountFailure>, &'a [
 
 /// File name, page, dark theme, and what to set before the page is drawn.
 type PageShot<'a> = (&'a str, Screen, bool, &'a dyn Fn(&mut App));
-
-/// The partitions a phone whose table has every one of them offers to make
-/// afresh, in the order the wipe page lists them.
-const ALL_FORMATS: [Part; 5] = [Part::Data, Part::Cache, Part::Metadata, Part::System, Part::Vendor];
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -166,6 +198,13 @@ fn main() -> Result<()> {
             let probes = args.get(3).ok_or_else(|| anyhow!("--match needs a probe file"))?;
             return matcher::run(&fonts, Path::new(probes));
         }
+        Some("--tablet") => {
+            let panel = match args.get(3).filter(|a| !a.starts_with("--")) {
+                Some(arg) => Panel::named(arg)?,
+                None => Panel::DEFAULT,
+            };
+            return render_tablet(&out, &cfg, &fonts, lang, panel);
+        }
         _ => {}
     }
 
@@ -175,11 +214,9 @@ fn main() -> Result<()> {
     // Whole pages, the way a long screenshot shows them. The About page's
     // field is drawn only on screen, so it appears among the moments below.
     let shots: [Shot; 12] = [
-        ("01-decrypt-dark", Screen::Decrypt, true, &info, pattern, &[0, 3, 4, 5, 8],
-        ),
+        ("01-decrypt-dark", Screen::Decrypt, true, &info, pattern, &[0, 3, 4, 5, 8]),
         ("02-home-light", Screen::Home, false, &info, Data::Open, &[]),
-        ("03-home-dark-update-pending", Screen::Home, true, &pending, Data::Open, &[],
-        ),
+        ("03-home-dark-update-pending", Screen::Home, true, &pending, Data::Open, &[]),
         ("04-settings-light", Screen::Settings, false, &info, Data::Open, &[]),
         ("05-settings-dark", Screen::Settings, true, &info, Data::Open, &[]),
         ("06-reboot-dark", Screen::Reboot, true, &info, Data::Open, &[]),
@@ -187,8 +224,7 @@ fn main() -> Result<()> {
         ("09-specs-light", Screen::Specs, false, &info, Data::Open, &[]),
         ("10-specs-dark", Screen::Specs, true, &info, Data::Open, &[]),
         ("11-install-light", Screen::Install, false, &info, Data::Open, &[]),
-        ("12-install-dark-update-pending", Screen::Install, true, &pending, Data::Open, &[],
-        ),
+        ("12-install-dark-update-pending", Screen::Install, true, &pending, Data::Open, &[]),
         ("13-screen-off-light", Screen::ScreenOff, false, &info, Data::Open, &[]),
     ];
     for (name, screen, dark, info, data, pattern) in shots {
@@ -210,18 +246,84 @@ fn main() -> Result<()> {
     write_png(&path, &whole_page(&mut app, &fonts, &info))?;
     println!("wrote {}", path.display());
 
+    // The reboot page with emergency download chosen: what the phone does
+    // there and how it is brought out, above that target's own control.
+    for (name, dark) in [("06-reboot-edl-light", false), ("06-reboot-edl-dark", true)] {
+        let mut app = opened(Screen::Reboot, w, h, ppd);
+        app.state.dark = dark;
+        app.state.reboot = TARGETS.iter().position(|t| *t == Target::Edl).expect("the reboot page lists emergency download");
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &whole_page(&mut app, &fonts, &info))?;
+        println!("wrote {}", path.display());
+    }
+
     // The sideload page through an install, as the installer tells it.
     let recovery = ImageKind::Boot { kernel: false, ramdisk: Ramdisk::Recovery };
-    let slotted = |name: &str| FlashTarget { name: name.into(), place: FlashPlace::Slotted };
-    // A filesystem image named for vendor, which fits every logical
-    // partition of a Xiaomi 13 Ultra.
-    let logical: Vec<FlashTarget> = ["vendor", "odm", "product", "system", "system_dlkm", "system_ext", "vendor_dlkm", "mi_ext"]
-        .map(|name| FlashTarget { name: name.into(), place: FlashPlace::Logical })
+    let candidate = |name: &str, place, capacity: u64, needs: u64, likely: bool| FlashCandidate {
+        target: FlashTarget { name: name.into(), place, likely },
+        capacity,
+        fits: needs <= capacity,
+    };
+    let offered = |name: &str, place, capacity: u64, needs: u64| candidate(name, place, capacity, needs, true);
+    // The logical partitions of a Xiaomi 13 Ultra with what each holds, a
+    // filesystem image named for `named` first, and what each can be made
+    // to hold for an image that needs `needs` bytes in a super with `free`
+    // bytes free.
+    let logical = |named: Option<&str>, free: u64, needs: u64| -> Vec<FlashCandidate> {
+        let mut all = [
+            ("mi_ext", 110_592),
+            ("odm", 2_088_161_280),
+            ("product", 296_919_040),
+            ("system", 917_504_000),
+            ("system_dlkm", 348_160),
+            ("system_ext", 832_126_976),
+            ("vendor", 1_571_065_856),
+            ("vendor_dlkm", 41_537_536),
+        ]
+        .map(|(name, holds): (&str, u64)| candidate(name, FlashPlace::Logical, holds + free, needs, named == Some(name)))
         .to_vec();
-    let installing: [(&str, bool, Install); 22] = [
+        all.sort_by_key(|c| !c.target.likely);
+        all
+    };
+    // The partitions a Xiaomi 13 Ultra has in both slots, by name, with
+    // what each holds.
+    let in_both_slots = |needs: u64| -> Vec<FlashCandidate> {
+        [
+            ("abl", 8_388_608),
+            ("aop", 524_288),
+            ("aop_config", 524_288),
+            ("bluetooth", 4_194_304),
+            ("boot", 201_326_592),
+            ("cpucp", 1_048_576),
+            ("devcfg", 131_072),
+            ("dsp", 67_108_864),
+            ("dtbo", 8_388_608),
+            ("featenabler", 131_072),
+            ("hyp", 8_388_608),
+            ("imagefv", 2_097_152),
+            ("init_boot", 8_388_608),
+            ("keymaster", 524_288),
+            ("modem", 419_430_400),
+            ("qupfw", 81_920),
+            ("recovery", 104_857_600),
+            ("shrm", 131_072),
+            ("tz", 4_194_304),
+            ("uefi", 5_242_880),
+            ("uefisecapp", 2_097_152),
+            ("vbmeta", 65_536),
+            ("vbmeta_system", 65_536),
+            ("vbmeta_vendor", 65_536),
+            ("vendor_boot", 104_857_600),
+            ("xbl", 6_291_456),
+            ("xbl_config", 524_288),
+            ("xbl_ramdump", 2_097_152),
+        ]
+        .map(|(name, holds): (&str, u64)| candidate(name, FlashPlace::Slotted, holds, needs, false))
+        .to_vec()
+    };
+    let installing: [(&str, bool, Install); 27] = [
         ("30-sideload-waiting", false, Install::Waiting),
-        ("31-sideload-checking", false, Install::Checking { size: 7_103_043_868, stage: None },
-        ),
+        ("31-sideload-checking", false, Install::Checking { size: 7_103_043_868, stage: None }),
         (
             "31-sideload-verifying-dark",
             true,
@@ -230,34 +332,81 @@ fn main() -> Result<()> {
         (
             "32-sideload-choosing",
             false,
-            Install::Choosing(Choice { kind: recovery, size: 43_257_856, partitions: vec![slotted("recovery")], partition: 0, pick: Pick::Current }),
+            Install::Choosing(Choice::new(recovery, 43_257_856, vec![offered("recovery", FlashPlace::Slotted, 104_857_600, 43_257_856)])),
         ),
         (
             "204-flash-choosing-logical",
             false,
-            Install::Choosing(Choice {
-                kind: ImageKind::Filesystem(Filesystem::Erofs),
-                size: 1_610_612_736,
-                partitions: logical,
-                partition: 0,
-                pick: Pick::Current,
-            }),
+            Install::Choosing(Choice::new(
+                ImageKind::Filesystem(Filesystem::Erofs),
+                1_610_612_736,
+                logical(Some("vendor"), 4_294_967_296, 1_610_612_736),
+            )),
+        ),
+        // In a super with little left free, most of its partitions cannot
+        // be made as large as the image.
+        (
+            "204-flash-choosing-logical-short-dark",
+            true,
+            Install::Choosing(Choice::new(
+                ImageKind::Filesystem(Filesystem::Erofs),
+                1_610_612_736,
+                logical(Some("vendor"), 62_914_560, 1_610_612_736),
+            )),
+        ),
+        // A filesystem adb sideload sent, which has no name: it goes to no
+        // partition until one is chosen.
+        (
+            "204-flash-choosing-logical-unpicked-dark",
+            true,
+            Install::Choosing(Choice::new(ImageKind::Filesystem(Filesystem::Ext4), 943_718_400, logical(None, 4_294_967_296, 943_718_400))),
+        ),
+        // What adb sideload sent tells neither what it is nor a name, and
+        // can go to any partition a name could send it to.
+        (
+            "204-flash-choosing-unpicked",
+            false,
+            Install::Choosing(Choice::new(
+                ImageKind::Other,
+                5_242_880,
+                in_both_slots(5_242_880).into_iter().chain(logical(None, 4_294_967_296, 5_242_880)).collect(),
+            )),
         ),
         (
             "204-flash-choosing-super-dark",
             true,
-            Install::Choosing(Choice {
-                kind: ImageKind::Super,
-                size: 9_663_676_416,
-                partitions: vec![FlashTarget { name: "super".into(), place: FlashPlace::Single }],
-                partition: 0,
-                pick: Pick::Current,
-            }),
+            Install::Choosing(Choice::new(
+                ImageKind::Super,
+                9_663_676_416,
+                vec![offered("super", FlashPlace::Single, 9_663_676_416, 9_663_676_416)],
+            )),
         ),
         (
             "204-flash-choosing-named",
             false,
-            Install::Choosing(Choice { kind: ImageKind::Other, size: 314_572_800, partitions: vec![slotted("modem")], partition: 0, pick: Pick::Both }),
+            Install::Choosing(Choice {
+                pick: Pick::Both,
+                ..Choice::new(ImageKind::Other, 314_572_800, vec![offered("modem", FlashPlace::Slotted, 419_430_400, 314_572_800)])
+            }),
+        ),
+        // A recovery with a kernel of its own, larger than the recovery
+        // partition, goes to boot.
+        (
+            "204-flash-choosing-too-small",
+            false,
+            Install::Choosing(Choice::new(
+                ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery },
+                134_217_728,
+                vec![
+                    offered("recovery", FlashPlace::Slotted, 104_857_600, 134_217_728),
+                    offered("boot", FlashPlace::Slotted, 201_326_592, 134_217_728),
+                ],
+            )),
+        ),
+        (
+            "204-flash-choosing-none-fits",
+            false,
+            Install::Choosing(Choice::new(ImageKind::Dtbo, 25_165_824, vec![offered("dtbo", FlashPlace::Slotted, 8_388_608, 25_165_824)])),
         ),
         ("204-flash-resizing-dark", true, Install::Flashing { partition: "vendor".into(), stage: Some(Stage::Resizing) }),
         (
@@ -325,8 +474,7 @@ fn main() -> Result<()> {
             true,
             Install::Systeming { name: "Ubuntu Touch".into(), stage: Some(Stage::Root { done: 1_610_612_736, total: 9_663_676_416 }) },
         ),
-        ("201-sideload-system-installed", false, Install::Finished { outcome: Outcome::SystemInstalled { name: "Ubuntu Touch".into() }, damage: None },
-        ),
+        ("201-sideload-system-installed", false, Install::Finished { outcome: Outcome::SystemInstalled { name: "Ubuntu Touch".into() }, damage: None }),
     ];
     for (name, dark, install) in installing {
         let mut app = opened(Screen::Installing, w, h, ppd);
@@ -347,8 +495,7 @@ fn main() -> Result<()> {
     let mounting: [MountShot; 3] = [
         ("15-mount-light", false, &info, None, &[]),
         ("16-mount-dark-unmount-failed", true, &info, Some(busy), &[]),
-        ("17-mount-light-update-pending", false, &pending, None, &["product", "system_ext"],
-        ),
+        ("17-mount-light-update-pending", false, &pending, None, &["product", "system_ext"]),
     ];
     for (name, dark, info, failure, unmounted) in mounting {
         let mut app = opened(Screen::Mount, w, h, ppd);
@@ -363,57 +510,67 @@ fn main() -> Result<()> {
     }
 
     // The pages the remaining features open, each with what it would show.
-    let made = |place, made, size, names: &[&str], system: &str| {
-        let held = Held { made, size,
-            names: names.iter().map(|name| name.to_string()).collect(), device: cfg.device.codename.clone(), system: Some(system.into()), slot: Some(Slot::B) };
+    let made = |place, made, size, parts, system: &str| {
+        let device = cfg.device.codename.clone();
+        let held = Held { made, name: None, note: None, size, parts, device, system: Some(system.into()), slot: Some(Slot::B), left_out: Vec::new() };
         BackupEntry { place, name: fmt::stamp(made, State::default().zone()), held: Ok(held) }
     };
+    // The same backup as its user called it, with what was noted of it.
+    let called = |mut entry: BackupEntry, name: &str, note: Option<&str>| {
+        let held = entry.held.as_mut().expect("a backup made here reads");
+        held.name = Some(name.into());
+        held.note = note.map(String::from);
+        entry
+    };
+    // What a backup left out: folders the system encrypts anew at each
+    // start, a file that went while it was read, and one that did not read.
+    let left_out = || -> Vec<LeftOut> {
+        let no_key = ["/data/extm", "/data/vendor/mem_reclaim", "/data/misc/swap_keys", "/data/vendor/extm", "/data/system/mcd", "/data/miuilog", "/data/vendor/zram"];
+        let mut out: Vec<LeftOut> = no_key.into_iter().map(|path| LeftOut { path: path.into(), why: LeftOutWhy::NoKey }).collect();
+        out.push(LeftOut { path: "/data/system/dropbox/system_app_anr@1792348011.txt.gz".into(), why: LeftOutWhy::Changed });
+        out.push(LeftOut {
+            path: "/data/media/0/DCIM/Camera/VID_20261019_183012.mp4".into(),
+            why: LeftOutWhy::Failed("read it: Input/output error (os error 5)".into()),
+        });
+        out
+    };
+    let partial = {
+        let mut entry = made(Place::Storage, 1_792_348_260, 58_214_000_000, [true; 5], "OS4.0.4.0.XPACNXM");
+        let held = entry.held.as_mut().expect("a backup made here reads");
+        held.left_out = left_out();
+        held.slot = Some(Slot::A);
+        entry
+    };
     let backups = vec![
-        made(Place::Storage, 1_792_348_260, 6_214_000_000,
-            &["boot", "recovery", "system", "cust", "persist", "modem", "data"], "OS4.0.4.0.XPACNXM"),
-        made(Place::UsbDrive, 1_791_830_000, 141_000_000,
-            &["boot", "recovery"], "OS4.0.3.0.XPACNXM"),
+        made(Place::Storage, 1_792_348_260, 58_214_000_000, [true; 5], "OS4.0.4.0.XPACNXM"),
+        made(Place::UsbDrive, 1_791_830_000, 141_000_000, [true, false, false, false, false], "OS4.0.3.0.XPACNXM"),
         BackupEntry {
             place: Place::Storage,
             name: "20261020-221500".into(),
             held: Err("read /sdcard/Skyward/backups/20261020-221500/backup.toml: No such file or directory (os error 2)".into()),
         },
     ];
-    // The rows a backup page is offered, as the phone's own table would give
-    // them: the partition's name and where it is read from.
-    let backup_rows = || -> Vec<(String, String)> {
-        [
-            ("boot", "/dev/block/by-name/boot"),
-            ("recovery", "/dev/block/by-name/recovery"),
-            ("system", "/system_root"),
-            ("cust", "/vendor"),
-            ("cache", "/cache"),
-            ("persist", "/persist"),
-            ("modem", "/vendor/firmware_mnt"),
-            ("data", "/data"),
-            ("modemst1", "/dev/block/by-name/modemst1"),
-            ("modemst2", "/dev/block/by-name/modemst2"),
-            ("fsg", "/dev/block/by-name/fsg"),
-            ("fsc", "/dev/block/by-name/fsc"),
-        ]
-        .map(|(name, hint)| (name.to_string(), hint.to_string()))
-        .to_vec()
-    };
-    // What the page of one backup ticks: every name it holds, those in `on`
-    // with the box checked.
-    let ticked = |entry: &BackupEntry, on: &[&str]| -> Vec<BackupChoice> {
-        entry
-            .held
-            .as_ref()
-            .expect("a backup whose folder is read")
-            .names
-            .iter()
-            .map(|name| BackupChoice {
-                name: name.clone(),
-                hint: String::new(),
-                on: on.contains(&name.as_str()),
-            })
-            .collect()
+    // Backups called something: in a word or two, at a length that takes
+    // more than one line, and in one word longer than a line; one with a
+    // long note; and one called nothing among them.
+    let long_note = "Stock OS4.0.4.0 with Magisk 28.1 and the LSPosed modules still on. The banking apps are signed in and the authenticator is not moved yet, so restore data and internal storage together.";
+    let named = vec![
+        called(made(Place::Storage, 1_792_348_260, 58_214_000_000, [true; 5], "OS4.0.4.0.XPACNXM"), "Before OS4", Some(long_note)),
+        called(
+            made(Place::Storage, 1_792_200_000, 9_480_000_000, [true, true, false, false, true], "OS4.0.4.0.XPACNXM"),
+            "Stock boot and system before trying the custom kernel and the camera patch from the forum",
+            None,
+        ),
+        called(
+            made(Place::UsbDrive, 1_792_100_000, 141_000_000, [true, false, false, false, false], "OS4.0.3.0.XPACNXM"),
+            "boot_init_boot_vendor_boot_dtbo_vbmeta_recovery_OS4.0.3.0.XPACNXM_untouched",
+            Some("rooted"),
+        ),
+        made(Place::UsbDrive, 1_791_830_000, 141_000_000, [true, false, false, false, false], "OS4.0.3.0.XPACNXM"),
+    ];
+    let naming = |app: &mut App, of: Option<&BackupEntry>, name: &str, note: &str, field| {
+        app.state.restore = of.map(|entry| (entry.clone(), [true; 5]));
+        app.state.naming = Some(Naming { of: of.map(|entry| (entry.place, entry.name.clone())), name: name.into(), note: note.into(), field });
     };
     // What a backup of the slot's partitions and the baseband goes through.
     let plan = || -> Vec<(String, u64)> {
@@ -450,7 +607,7 @@ fn main() -> Result<()> {
         app.state.file = sample_download().into_iter().find(|e| e.name == name);
     };
     let ota = "/sdcard/Download/OTA_ishtar_OS3.0.305.0.WMACNXM_20260412_full_package_signed_for_recovery_install.zip";
-    let copying = || FileTask::Copy { path: ota.into(), into: "/sdcard/Skyward".into() };
+    let copying = || FileTask::Copy { paths: vec![ota.into()], into: "/sdcard/Skyward".into() };
     let from_storage = |app: &mut App, install: Install| {
         app.state.source = Source::File(Place::Storage);
         app.state.install = install;
@@ -486,13 +643,11 @@ fn main() -> Result<()> {
     let adding = |app: &mut App, name: &str, security: Security, field: Field, choosing: bool| {
         app.state.adding = Some(Adding { name: name.into(), security, field, choosing });
     };
-    let pages: [PageShot; 185] = [
+    let pages: [PageShot; 236] = [
         ("11-install-light-locked", Screen::Install, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
         }),
-        ("11-install-light-dual-boot", Screen::Install, false, &|app| {
-            app.state.dual_boot = true
-        }),
+        ("11-install-light-dual-boot", Screen::Install, false, &|app| app.state.dual_boot = true),
         ("11-install-dark-usb", Screen::Install, true, &|app| {
             app.set_usb_drive(Some(UsbDrive::Shown));
         }),
@@ -511,12 +666,12 @@ fn main() -> Result<()> {
             app.state.source = Source::File(Place::UsbDrive);
             app.state.install = Install::Checking { size: 7_103_043_868, stage: None };
         }),
-        ("19-choose-storage-light", Screen::Choose(Place::Storage), false, &|app| app.set_place(Place::Storage, "Download".into(), Ok(sample_download()), LISTED),
-        ),
+        ("19-choose-storage-light", Screen::Choose(Place::Storage), false, &|app| {
+            app.set_place(Place::Storage, "Download".into(), Ok(sample_download()), LISTED)
+        }),
         ("19-choose-storage-dark-empty", Screen::Choose(Place::Storage), true, &|app| {
             app.set_place(Place::Storage, "Download/Skyward".into(), Ok(vec![file("notes.txt", 2_048, LISTED - 600)]), LISTED)
-        },
-        ),
+        }),
         ("20-install-storage-checking", Screen::Installing, false, &|app| {
             from_storage(app, Install::Checking { size: 7_014_220_000, stage: None })
         }),
@@ -552,8 +707,7 @@ fn main() -> Result<()> {
         ("20-install-script-ran-reflashed-dark", Screen::Installing, true, &|app| {
             script(app, Install::Finished { outcome: Outcome::Ran { wipe_cache: false }, damage: None }, false);
             app.state.reflash = Some(Reflash::Written(vec![Slot::A, Slot::B]));
-        },
-        ),
+        }),
         ("20-install-script-reflash-failed", Screen::Installing, false, &|app| {
             script(app, Install::Finished { outcome: Outcome::Failed(Failure::Script(1)), damage: Some(Damage::Script) }, true);
             let why = "write /dev/block/by-name/recovery_a: Input/output error (os error 5)";
@@ -579,48 +733,51 @@ fn main() -> Result<()> {
         ("20-install-storage-installed-reflashed", Screen::Installing, false, &|app| {
             from_storage(app, Install::Finished { outcome: Outcome::Installed { slot: Slot::A, wipe: false }, damage: None });
             app.state.reflash = Some(Reflash::Written(vec![Slot::A]));
-        },
-        ),
-        ("11-install-light-recovery-partitions", Screen::Install, false, &|app| {
-            app.state.recovery_partitions = true
         }),
+        ("11-install-light-recovery-partitions", Screen::Install, false, &|app| app.state.recovery_partitions = true),
         ("41-search-light", Screen::Search, false, &|_| {}),
-        ("42-search-light-found", Screen::Search, false, &|app| {
-            app.state.search = "b".into()
-        }),
-        ("43-search-dark-pinyin", Screen::Search, true, &|app| {
-            app.state.search = "zd".into()
-        }),
-        ("44-backup-light", Screen::Backup, false, &|app| {
-            app.set_backup_of(backup_rows())
-        }),
+        ("42-search-light-found", Screen::Search, false, &|app| app.state.search = "b".into()),
+        ("43-search-dark-pinyin", Screen::Search, true, &|app| app.state.search = "zd".into()),
+        ("44-backup-light", Screen::Backup, false, &|_| {}),
         ("45-backup-dark", Screen::Backup, true, &|app| {
             app.set_usb_drive(Some(UsbDrive::Shown));
             app.state.backup_to = Place::UsbDrive;
-            app.set_backup_of(backup_rows());
         }),
         ("46-restore-light-none", Screen::Restore, false, &|_| {}),
-        ("47-restore-light", Screen::Restore, false, &|app| {
-            app.set_backups(backups.clone())
-        }),
+        ("47-restore-light", Screen::Restore, false, &|app| app.set_backups(backups.clone())),
         ("48-restore-backup-light", Screen::RestoreBackup, false, &|app| {
-            app.state.restore = Some((backups[0].clone(), ticked(&backups[0], &["boot", "modem"])));
+            app.state.restore = Some((backups[0].clone(), [true, false, true, true, true]));
         }),
         ("48-restore-backup-dark-deleting", Screen::RestoreBackup, true, &|app| {
-            app.state.restore = Some((backups[0].clone(), ticked(&backups[0], &["boot", "system", "modem"])));
+            app.state.restore = Some((backups[0].clone(), [true, true, false, false, true]));
             app.state.asking_delete = true;
         }),
         ("48-restore-backup-light-other-version", Screen::RestoreBackup, false, &|app| {
-            app.state.restore = Some((backups[1].clone(), ticked(&backups[1], &["boot"])));
-        },
-        ),
-        ("48-restore-backup-light-unreadable", Screen::RestoreBackup, false, &|app| {
-            app.state.restore = Some((backups[2].clone(), Vec::new()));
-        },
-        ),
-        ("100-backup-job-light-measuring", Screen::BackupJob, false, &|app| {
-            app.state.backup_job = job(false, Vec::new(), None, None)
+            app.state.restore = Some((backups[1].clone(), [true, false, false, false, false]));
         }),
+        ("48-restore-backup-light-unreadable", Screen::RestoreBackup, false, &|app| {
+            app.state.restore = Some((backups[2].clone(), [false; 5]));
+        }),
+        ("48-restore-backup-light-left-out", Screen::RestoreBackup, false, &|app| {
+            app.state.restore = Some((partial.clone(), [true, true, true, true, false]));
+        }),
+        ("250-backup-light-named", Screen::Backup, false, &|app| {
+            app.state.backup_name = Some("Before OS4".into());
+            app.state.backup_note = Some(long_note.into());
+        }),
+        ("251-restore-light-named", Screen::Restore, false, &|app| app.set_backups(named.clone())),
+        ("252-restore-backup-light-named", Screen::RestoreBackup, false, &|app| {
+            app.state.restore = Some((named[0].clone(), [true; 5]));
+        }),
+        ("253-restore-backup-dark-long-name", Screen::RestoreBackup, true, &|app| {
+            app.state.restore = Some((named[2].clone(), [true, false, false, false, false]));
+        }),
+        ("254-backup-name-light-unnamed", Screen::BackupName, false, &|app| naming(app, None, "", "", BackupField::Name)),
+        ("255-backup-name-dark", Screen::BackupName, true, &|app| naming(app, None, "Before OS4", "rooted", BackupField::Name)),
+        ("256-backup-name-light-long-note", Screen::BackupName, false, &|app| {
+            naming(app, Some(&named[0]), "Before OS4", long_note, BackupField::Note)
+        }),
+        ("100-backup-job-light-measuring", Screen::BackupJob, false, &|app| app.state.backup_job = job(false, Vec::new(), None, None)),
         ("101-backup-job-light", Screen::BackupJob, false, &|app| {
             app.state.backup_job = job(false, plan(), Some(BackupAt { item: 9, done: 1_820_000_000, of: 4_312_031_232, checking: false }), None)
         }),
@@ -628,7 +785,16 @@ fn main() -> Result<()> {
             app.state.backup_job = job(false, plan(), Some(BackupAt { item: 11, done: 300_000_000, of: 1_420_455_936, checking: true }), None)
         }),
         ("103-backup-job-light-saved", Screen::BackupJob, false, &|app| {
-            app.state.backup_job = job(false, plan(), None, Some(BackupEnd::Saved("20261021-200110".into())))
+            let saved = BackupEnd::Saved { name: "20261021-200110".into(), left_out: Vec::new() };
+            app.state.backup_job = job(false, plan(), None, Some(saved))
+        }),
+        ("103-backup-job-light-saved-left-out", Screen::BackupJob, false, &|app| {
+            let saved = BackupEnd::Saved { name: "20261021-200110".into(), left_out: left_out() };
+            app.state.backup_job = job(false, plan(), None, Some(saved))
+        }),
+        ("104-restore-job-light-low-charge", Screen::BackupJob, false, &|app| {
+            let low = BackupRefusal::LowCharge { level: 12, charging: false };
+            app.state.backup_job = job(true, Vec::new(), None, Some(BackupEnd::Refused(low)))
         }),
         ("104-backup-job-light-room", Screen::BackupJob, false, &|app| {
             let room = BackupRefusal::Room { needed: 52_400_000_000, free: 31_200_000_000 };
@@ -653,30 +819,16 @@ fn main() -> Result<()> {
             app.state.backup_job = job(true, Vec::new(), None, Some(BackupEnd::Refused(older)))
         }),
         ("49-advanced-light", Screen::Advanced, false, &|_| {}),
-        ("50-files-light", Screen::Files, false, &|app| {
-            app.set_files("/".into(), Ok(sample_root()), LISTED)
-        }),
-        ("51-files-dark", Screen::Files, true, &|app| {
-            app.set_files("/".into(), Ok(sample_root()), LISTED)
-        }),
-        ("52-file-info-light", Screen::FileInfo, false, &|app| {
-            app.state.file = sample_root().into_iter().find(|e| e.name == "init.environ.rc")
-        }),
+        ("50-files-light", Screen::Files, false, &|app| app.set_files("/".into(), Ok(sample_root()), LISTED)),
+        ("51-files-dark", Screen::Files, true, &|app| app.set_files("/".into(), Ok(sample_root()), LISTED)),
+        ("52-file-info-light", Screen::FileInfo, false, &|app| app.state.file = sample_root().into_iter().find(|e| e.name == "init.environ.rc")),
         ("52-file-permissions-dark", Screen::Permissions, true, &|app| {
             app.state.file = sample_root().into_iter().find(|e| e.name == "init.environ.rc")
         }),
-        ("61-files-names-light", Screen::Files, false, &|app| {
-            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED)
-        }),
-        ("110-files-types-light", Screen::Files, false, &|app| {
-            app.set_files("/sdcard/Download".into(), Ok(sample_types()), LISTED)
-        }),
-        ("110-files-types-dark", Screen::Files, true, &|app| {
-            app.set_files("/sdcard/Download".into(), Ok(sample_types()), LISTED)
-        }),
-        ("62-files-empty-light", Screen::Files, false, &|app| {
-            app.set_files("/cust".into(), Ok(Vec::new()), LISTED)
-        }),
+        ("61-files-names-light", Screen::Files, false, &|app| app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED)),
+        ("110-files-types-light", Screen::Files, false, &|app| app.set_files("/sdcard/Download".into(), Ok(sample_types()), LISTED)),
+        ("110-files-types-dark", Screen::Files, true, &|app| app.set_files("/sdcard/Download".into(), Ok(sample_types()), LISTED)),
+        ("62-files-empty-light", Screen::Files, false, &|app| app.set_files("/cust".into(), Ok(Vec::new()), LISTED)),
         ("63-files-unreadable-dark", Screen::Files, true, &|app| {
             app.set_files("/sys/kernel/debug".into(), Err("read /sys/kernel/debug: Permission denied (os error 13)".into()), LISTED)
         }),
@@ -694,15 +846,16 @@ fn main() -> Result<()> {
         ("124-editor-light", Screen::Files, false, &|app| {
             app.text_opened(&fonts, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
         }),
-        ("125-editor-dark-symbols", Screen::Files, true, &|app| {
+        ("125-editor-dark-long", Screen::Files, true, &|app| {
             let path = "/vendor/etc/init/hw/init.target.performance.rc";
-            app.text_opened(&fonts, path.into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
-            app.state.layer = Layer::Symbols;
+            app.text_opened(&fonts, path.into(), Ok(Some(editor_config().into_bytes())), 0);
+        }),
+        ("270-new-file-light", Screen::NewFile, false, &|app| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            app.state.new_name = "notes.txt".into();
         }),
         ("127-relabel-light", Screen::Relabel, false, &|_| {}),
-        ("128-relabel-dark-closed", Screen::Relabel, true, &|app| {
-            app.state.data = Data::Closed
-        }),
+        ("128-relabel-dark-closed", Screen::Relabel, true, &|app| app.state.data = Data::Closed),
         ("129-relabel-light-running", Screen::Relabel, false, &|app| {
             app.relabel_started();
             app.relabel_progress(48_213, 131_908, 6);
@@ -712,27 +865,13 @@ fn main() -> Result<()> {
             app.relabel_progress(131_908, 131_908, 37);
             app.relabel_ended(JobEnd::Done, 0);
         }),
-        ("131-home-light-wlan", Screen::Home, false, &|app| {
-            app.state.wlan = Some(joined(Joining::Connected(router_link())))
-        }),
-        ("132-wlan-light-off", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(Wlan::default())
-        }),
-        ("133-wlan-dark-starting", Screen::Wlan, true, &|app| {
-            app.state.wlan = Some(Wlan { power: Power::Starting, ..Wlan::default() })
-        }),
-        ("134-wlan-light-nearby", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None })
-        }),
-        ("135-wlan-light-joined", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(joined(Joining::Connected(router_link())))
-        }),
-        ("136-wlan-dark-wrong-password", Screen::Wlan, true, &|app| {
-            app.state.wlan = Some(joined(Joining::WrongPassword))
-        }),
-        ("137-wlan-light-addressing", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(joined(Joining::Addressing))
-        }),
+        ("131-home-light-wlan", Screen::Home, false, &|app| app.state.wlan = Some(joined(Joining::Connected(router_link())))),
+        ("132-wlan-light-off", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan::default())),
+        ("133-wlan-dark-starting", Screen::Wlan, true, &|app| app.state.wlan = Some(Wlan { power: Power::Starting, ..Wlan::default() })),
+        ("134-wlan-light-nearby", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None })),
+        ("135-wlan-light-joined", Screen::Wlan, false, &|app| app.state.wlan = Some(joined(Joining::Connected(router_link())))),
+        ("136-wlan-dark-wrong-password", Screen::Wlan, true, &|app| app.state.wlan = Some(joined(Joining::WrongPassword))),
+        ("137-wlan-light-addressing", Screen::Wlan, false, &|app| app.state.wlan = Some(joined(Joining::Addressing))),
         ("138-wlan-light-failed", Screen::Wlan, false, &|app| {
             let why = "wpa_supplicant ended as it started: exit status: 255".into();
             app.state.wlan = Some(Wlan { power: Power::Failed(why), ..Wlan::default() });
@@ -758,22 +897,16 @@ fn main() -> Result<()> {
             app.state.wlan = Some(joined(Joining::Connected(router_link())));
             app.state.details = Some(nearby()[7].clone());
         }),
-        ("153-wlan-light-searching", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(Wlan { power: Power::On, ..Wlan::default() })
-        }),
-        ("154-wlan-add-light", Screen::WlanAdd, false, &|app| {
-            adding(app, "", Security::Open, Field::Name, false)
-        }),
+        ("153-wlan-light-searching", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan { power: Power::On, ..Wlan::default() })),
+        ("154-wlan-add-light", Screen::WlanAdd, false, &|app| adding(app, "", Security::Open, Field::Name, false)),
         ("155-wlan-add-light-password", Screen::WlanAdd, false, &|app| {
             adding(app, "Skyward-Attic", Security::Psk, Field::Password, false);
             app.state.password = "skyward2024".into();
         }),
-        ("156-wlan-add-light-choosing", Screen::WlanAdd, false, &|app| {
-            adding(app, "Skyward-Attic", Security::Psk, Field::Name, true)
-        }),
+        ("156-wlan-add-light-choosing", Screen::WlanAdd, false, &|app| adding(app, "Skyward-Attic", Security::Psk, Field::Name, true)),
         ("157-wlan-add-dark-choosing", Screen::WlanAdd, true, &|app| {
             adding(app, "Skyward-Attic", Security::Open, Field::Name, true);
-            app.state.held = Some(Action::PickSecurity(Security::Sae));
+            app.state.held = vec![Action::PickSecurity(Security::Sae)];
         }),
         ("158-wlan-light-traffic", Screen::Wlan, false, &|app| {
             app.state.wlan = Some(joined(Joining::Connected(router_link())));
@@ -783,16 +916,44 @@ fn main() -> Result<()> {
             let login = Reach::Login(Some("http://192.168.64.254:2060/redirect/?pip=192.168.72.76".into()));
             app.state.wlan = Some(joined(Joining::Connected(Link { reach: Some(login), ..router_link() })));
         }),
-        ("159-filesystems-light", Screen::Filesystems, false, &|app| {
-            app.set_filesystems(Ok(phone_filesystems(true)))
+        ("205-wlan-light-saved", Screen::Wlan, false, &|app| {
+            app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None });
+            app.state.saved = kept_networks();
+            app.state.left = vec![b"Skyward".to_vec()];
         }),
+        ("206-wlan-dark-saved-joined", Screen::Wlan, true, &|app| {
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.saved = kept_networks();
+        }),
+        ("207-wlan-network-light-saved-joined", Screen::WlanNetwork, false, &|app| {
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.saved = kept_networks();
+            app.state.details = Some(nearby()[0].clone());
+        }),
+        ("208-wlan-network-dark-saved-nearby", Screen::WlanNetwork, true, &|app| {
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.saved = kept_networks();
+            app.state.details = Some(nearby()[8].clone());
+        }),
+        ("209-wlan-network-light-saved-away", Screen::WlanNetwork, false, &|app| {
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.saved = kept_networks();
+            let away = &app.state.saved.all()[2];
+            app.state.details = Some(Network {
+                ssid: away.ssid.clone(),
+                name: away.name(),
+                signal: 0,
+                frequency: 0,
+                bands: Bands::default(),
+                security: away.security,
+            });
+        }),
+        ("159-filesystems-light", Screen::Filesystems, false, &|app| app.set_filesystems(Ok(phone_filesystems(true)))),
         ("160-filesystems-dark-closed", Screen::Filesystems, true, &|app| {
             app.state.data = Data::Closed;
             app.set_filesystems(Ok(phone_filesystems(false)));
         }),
-        ("161-filesystem-light-data", Screen::Filesystem, false, &|app| {
-            app.set_filesystems(Ok(phone_filesystems(true)))
-        }),
+        ("161-filesystem-light-data", Screen::Filesystem, false, &|app| app.set_filesystems(Ok(phone_filesystems(true)))),
         ("162-filesystem-dark-cache", Screen::Filesystem, true, &|app| {
             let mut rows = phone_filesystems(true);
             rows.push(FsRow {
@@ -886,14 +1047,11 @@ fn main() -> Result<()> {
             let why = "android.hardware.security.keymint.IKeyMintDevice/default is not running; the phone's key service has to be started first";
             app.part_ended(0, ItemEnd::Failed(Some(why.into())), "");
             app.part_work_ended(Ok(()), 0);
-        },
-        ),
+        }),
         ("178-file-info-light-package", Screen::FileInfo, false, &|app| {
             in_download(app, "OTA_ishtar_OS3.0.305.0.WMACNXM_20260412_full_package_signed_for_recovery_install.zip")
         }),
-        ("179-file-info-dark-image", Screen::FileInfo, true, &|app| {
-            in_download(app, "skyward-recovery-ishtar.img")
-        }),
+        ("179-file-info-dark-image", Screen::FileInfo, true, &|app| in_download(app, "skyward-recovery-ishtar.img")),
         ("180-install-opened-light-checking", Screen::Installing, false, &|app| {
             app.state.source = Source::Opened { drive: false };
             app.state.install = Install::Checking { size: 7_014_220_000, stage: None };
@@ -916,6 +1074,7 @@ fn main() -> Result<()> {
             app.state.download = Some(DownloadJob {
                 progress: Some(Progress::Downloading { done: 2_843_210_752, total: 7_572_375_802 }),
                 rate: 23_400_000,
+                waiting: false,
                 outcome: None,
                 stopping: false,
             });
@@ -924,18 +1083,36 @@ fn main() -> Result<()> {
             online(app);
             app.update_checked(Ok(Some(newest())), Have::Part(2_843_210_752));
             let progress = Some(Progress::Checking { done: 1_022_000_000, total: 2_843_210_752 });
-            app.state.download = Some(DownloadJob { progress, rate: 0, outcome: None, stopping: false });
+            app.state.download = Some(DownloadJob { progress, rate: 0, waiting: false, outcome: None, stopping: false });
+        }),
+        ("234-update-dark-waiting", Screen::Update, true, &|app| {
+            app.state.update_server = true;
+            app.state.wlan = Some(joined(Joining::Joining));
+            app.update_checked(Ok(Some(newest())), Have::Part(2_843_210_752));
+            let progress = Some(Progress::Downloading { done: 2_843_210_752, total: 7_572_375_802 });
+            app.state.download = Some(DownloadJob { progress, rate: 0, waiting: true, outcome: None, stopping: false });
+        }),
+        ("235-update-light-waiting-unstarted", Screen::Update, false, &|app| {
+            online(app);
+            app.update_checked(Ok(Some(newest())), Have::Part(2_843_210_752));
+            app.state.download = Some(DownloadJob { progress: None, rate: 0, waiting: true, outcome: None, stopping: false });
+        }),
+        ("236-advanced-light-waiting", Screen::Advanced, false, &|app| {
+            online(app);
+            app.update_checked(Ok(Some(newest())), Have::Part(2_843_210_752));
+            let progress = Some(Progress::Downloading { done: 2_843_210_752, total: 7_572_375_802 });
+            app.state.download = Some(DownloadJob { progress, rate: 0, waiting: true, outcome: None, stopping: false });
         }),
         ("147-update-light-paused", Screen::Update, false, &|app| {
             online(app);
             app.update_checked(Ok(Some(newest())), Have::Part(2_843_210_752));
-            app.state.download = Some(DownloadJob { progress: None, rate: 0, outcome: Some(DownloadEnd::Stopped), stopping: false });
+            app.state.download = Some(DownloadJob { progress: None, rate: 0, waiting: false, outcome: Some(DownloadEnd::Stopped), stopping: false });
         }),
         ("148-update-light-no-room", Screen::Update, false, &|app| {
             online(app);
             app.update_checked(Ok(Some(newest())), Have::Nothing);
             let full = DownloadFailure::NoRoom { needed: 7_572_375_802, free: 3_104_000_000 };
-            app.state.download = Some(DownloadJob { progress: None, rate: 0, outcome: Some(DownloadEnd::Failed(full)), stopping: false });
+            app.state.download = Some(DownloadJob { progress: None, rate: 0, waiting: false, outcome: Some(DownloadEnd::Failed(full)), stopping: false });
         }),
         ("149-update-dark-downloaded", Screen::Update, true, &|app| {
             online(app);
@@ -957,8 +1134,7 @@ fn main() -> Result<()> {
         ("190-skyward-update-light-offline", Screen::SkywardUpdate, false, &|app| {
             app.state.recovery_partitions = true;
             app.state.wlan = Some(Wlan::default());
-        },
-        ),
+        }),
         ("191-skyward-update-light-newer", Screen::SkywardUpdate, false, &|app| {
             skyward_online(app);
             app.skyward_checked(Ok(skyward_newest()));
@@ -967,23 +1143,26 @@ fn main() -> Result<()> {
             skyward_online(app);
             app.skyward_checked(Ok(skyward_newest()));
             let stage = Some(SkywardStage::Download(Progress::Downloading { done: 17_104_000, total: 43_145_196 }));
-            app.state.skyward_job = Some(SkywardJob { stage, rate: 3_260_000, outcome: None, stopping: false });
-        },
-        ),
+            app.state.skyward_job = Some(SkywardJob { stage, rate: 3_260_000, waiting: false, outcome: None, stopping: false });
+        }),
+        ("237-skyward-update-light-waiting", Screen::SkywardUpdate, false, &|app| {
+            skyward_online(app);
+            app.skyward_checked(Ok(skyward_newest()));
+            let stage = Some(SkywardStage::Download(Progress::Downloading { done: 17_104_000, total: 43_145_196 }));
+            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, waiting: true, outcome: None, stopping: false });
+        }),
         ("193-skyward-update-light-writing", Screen::SkywardUpdate, false, &|app| {
             skyward_online(app);
             app.skyward_checked(Ok(skyward_newest()));
             let stage = Some(SkywardStage::Write { done: 140_000_000, total: 419_430_400 });
-            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, outcome: None, stopping: false });
-        },
-        ),
+            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, waiting: false, outcome: None, stopping: false });
+        }),
         ("194-skyward-update-light-updated", Screen::SkywardUpdate, false, &|app| {
             skyward_online(app);
             app.skyward_checked(Ok(skyward_newest()));
             let outcome = Some(SkywardEnd::Updated(vec![Slot::A, Slot::B]));
-            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false });
-        },
-        ),
+            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome, stopping: false });
+        }),
         ("195-skyward-update-dark-latest", Screen::SkywardUpdate, true, &|app| {
             skyward_online(app);
             app.skyward_checked(Ok(Newest { version: "0.1.3".into(), newer: false, ..skyward_newest() }));
@@ -993,18 +1172,42 @@ fn main() -> Result<()> {
             app.skyward_checked(Ok(skyward_newest()));
             let why = "/dev/block/by-name/recovery_a reads back different from what was written";
             let outcome = Some(SkywardEnd::WriteFailed(vec![Slot::A], why.into()));
-            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false });
-        },
-        ),
+            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome, stopping: false });
+        }),
         ("197-skyward-update-light-unanswered", Screen::SkywardUpdate, false, &|app| {
             skyward_online(app);
             let why = "GitHub answered 403 Forbidden: API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit.)";
             app.skyward_checked(Err(Unanswered::Failed(why.into())));
-        },
-        ),
+        }),
         ("198-settings-light-skyward-newer", Screen::Settings, false, &|app| {
             skyward_online(app);
             app.skyward_checked(Ok(skyward_newest()));
+        }),
+        // adb turned off: its switch, alone and with file transfer off
+        // too, and what an install from a computer says of where the port
+        // goes and comes back to.
+        ("234-settings-light-adb-off", Screen::Settings, false, &|app| app.state.adb = false),
+        ("235-settings-dark-usb-off", Screen::Settings, true, &|app| {
+            app.state.adb = false;
+            app.state.file_transfer = false;
+        }),
+        ("236-installing-light-sideload-switching-adb-off", Screen::Home, false, &|app| {
+            app.state.adb = false;
+            app.start_sideload();
+        }),
+        ("237-installing-light-sideload-waiting-adb-off", Screen::Home, false, &|app| {
+            app.state.adb = false;
+            app.start_sideload();
+            app.install(skyward_install::Event::Waiting, 0);
+        }),
+        ("238-installing-dark-rescue-switching-adb-off", Screen::Home, true, &|app| {
+            app.state.adb = false;
+            app.start_rescue();
+        }),
+        ("239-installing-dark-rescue-waiting-adb-off", Screen::Home, true, &|app| {
+            app.state.adb = false;
+            app.start_rescue();
+            app.install(skyward_install::Event::Waiting, 0);
         }),
         ("75-terminal-light-ended", Screen::Terminal, false, &|app| {
             let (rows, cols) = app.term_size(&fonts);
@@ -1028,28 +1231,18 @@ fn main() -> Result<()> {
         ("56-time-zones-light-russia", Screen::TimeZones(Region::Russia), false, &|_| {}),
         ("56-time-zones-light-asia", Screen::TimeZones(Region::Asia), false, &|_| {}),
         ("56-time-zones-light-oceania", Screen::TimeZones(Region::Oceania), false, &|_| {}),
-        ("57-logs-light", Screen::Logs, false, &|_| {}),
-        ("113-update-light-waiting", Screen::Update, false, &|app| {
-            app.set_update(Standing::Waiting)
-        }),
-        ("114-update-dark-merging", Screen::Update, true, &|app| {
-            app.set_update(Standing::Merging(0.37))
-        }),
-        ("115-update-light-installed", Screen::Update, false, &|app| {
-            app.set_update(Standing::Installed(Slot::A))
-        }),
+        ("57-logs-light", Screen::Logs, false, &|app| app.set_log_sources(LogSources { system: true, kept: 2 })),
+        ("113-update-light-waiting", Screen::Update, false, &|app| app.set_update(Standing::Waiting)),
+        ("114-update-dark-merging", Screen::Update, true, &|app| app.set_update(Standing::Merging(0.37))),
+        ("115-update-light-installed", Screen::Update, false, &|app| app.set_update(Standing::Installed(Slot::A))),
         // Installed by an updater that has slot A start next only as it
         // restarts the phone itself.
         ("118-update-light-installed-unswitched", Screen::Update, false, &|app| {
             app.set_update(Standing::Installed(Slot::A));
             app.set_boot_slots(Ok(BootSlots { active: Slot::B, bootable: [false, true], successful: [false, true] }));
         }),
-        ("116-update-dark-failed", Screen::Update, true, &|app| {
-            app.set_update(Standing::Failed(FailureCode::ExpectedMergeTarget))
-        }),
-        ("117-advanced-light-merged", Screen::Advanced, false, &|app| {
-            app.set_update(Standing::Merged)
-        }),
+        ("116-update-dark-failed", Screen::Update, true, &|app| app.set_update(Standing::Failed(FailureCode::ExpectedMergeTarget))),
+        ("117-advanced-light-merged", Screen::Advanced, false, &|app| app.set_update(Standing::Merged)),
         ("58-license-light", Screen::License, false, &|_| {}),
         ("59-font-license-light", Screen::FontLicense, false, &|_| {}),
         ("60-slot-dark", Screen::Slot, true, &|app| {
@@ -1059,22 +1252,20 @@ fn main() -> Result<()> {
         ("60-slot-light-unread", Screen::Slot, false, &|app| {
             app.set_boot_slots(Err("android.hardware.boot.IBootControl/default is not running; the phone's boot control has to be started first".into()))
         }),
-        ("202-systems-light", Screen::Systems, false, &|app| {
-            app.set_systems(Ok(two_systems()))
-        }),
+        ("202-systems-light", Screen::Systems, false, &|app| app.set_systems(Ok(two_systems()))),
         ("202-systems-light-picked", Screen::Systems, false, &|app| {
             app.set_systems(Ok(two_systems()));
             app.state.system_pick = Some(Who::Other);
         }),
-        ("202-systems-dark", Screen::Systems, true, &|app| {
-            app.set_systems(Ok(two_systems()))
-        }),
+        ("202-systems-dark", Screen::Systems, true, &|app| app.set_systems(Ok(two_systems()))),
         ("202-systems-dark-second-starts", Screen::Systems, true, &|app| {
             app.set_systems(Ok(Overview { other_starts: true, changed: true, ..two_systems() }));
             app.state.asking_delete = true;
         }),
-        ("202-systems-light-empty", Screen::Systems, false, &|app| {
-            app.set_systems(Ok(Overview { other: None, ..two_systems() }))
+        ("202-systems-light-empty", Screen::Systems, false, &|app| app.set_systems(Ok(Overview { other: None, ..two_systems() }))),
+        ("202-systems-dark-switching", Screen::Systems, true, &|app| {
+            app.set_systems(Ok(two_systems()));
+            app.state.systems_work = Some(SystemsWork::Switching(Who::Other));
         }),
         ("202-systems-light-stopped", Screen::Systems, false, &|app| {
             app.set_systems(Ok(Overview { other_starts: true, ..two_systems() }));
@@ -1115,11 +1306,20 @@ fn main() -> Result<()> {
         }),
         ("76-files-picked-light", Screen::Files, false, &|app| {
             app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
-            app.state.clip = Some(Clip { op: FileOp::Move, path: "/sdcard/README.txt".into() });
+            app.state.clip = Some(Clip { op: FileOp::Move, paths: vec!["/sdcard/README.txt".into()] });
         }),
-        ("77-folder-info-dark", Screen::FileInfo, true, &|app| {
-            in_download(app, "安装包")
+        ("213-files-ticking-light", Screen::Files, false, &|app| ticking(app, &SEVERAL)),
+        ("214-files-ticking-dark-none", Screen::Files, true, &|app| ticking(app, &[])),
+        ("215-files-picked-dark-several", Screen::Files, true, &|app| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            app.state.clip = Some(Clip { op: FileOp::Copy, paths: several_picked() });
         }),
+        ("216-delete-entries-light", Screen::DeleteEntries, false, &|app| ticking(app, &SEVERAL)),
+        ("217-delete-entries-dark", Screen::DeleteEntries, true, &|app| {
+            let all: Vec<String> = sample_download().into_iter().map(|row| row.name).collect();
+            ticking(app, &all.iter().map(String::as_str).collect::<Vec<_>>());
+        }),
+        ("77-folder-info-dark", Screen::FileInfo, true, &|app| in_download(app, "安装包")),
         ("78-file-info-light-deleting", Screen::FileInfo, false, &|app| {
             in_download(app, "README.txt");
             app.state.asking_delete = true;
@@ -1128,59 +1328,166 @@ fn main() -> Result<()> {
             in_download(app, "README.txt");
             app.state.new_name = "README-old.txt".into();
         }),
+        ("229-new-folder-light", Screen::NewFolder, false, &|app| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            app.state.new_name = "Backups".into();
+        }),
+        ("230-new-folder-dark-unnamed", Screen::NewFolder, true, &|app| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+        }),
         ("80-clash-dark", Screen::Clash, true, &|app| {
-            app.file_clash(FileOp::Copy, "/sdcard/README.txt".into(), "/sdcard/Download".into(), vec!["README.txt".into()])
+            app.file_clash(FileOp::Copy, vec!["/sdcard/README.txt".into()], "/sdcard/Download".into(), vec!["README.txt".into()], false)
+        }),
+        ("80-clash-light-folders", Screen::Clash, false, &|app| {
+            app.file_clash(FileOp::Move, vec!["/sdcard/Download/DCIM".into()], "/sdcard".into(), vec!["DCIM".into()], true)
+        }),
+        // Several names taken, a folder's among them, and then files' only.
+        ("218-clash-light-several", Screen::Clash, false, &|app| {
+            app.file_clash(FileOp::Move, several_picked(), "/sdcard/Skyward".into(), SEVERAL.map(String::from).to_vec(), true)
+        }),
+        ("218-clash-dark-several-files", Screen::Clash, true, &|app| {
+            let files = &SEVERAL[1..];
+            let paths = files.iter().map(|name| format!("/sdcard/Download/{name}")).collect();
+            app.file_clash(FileOp::Copy, paths, "/sdcard/Skyward".into(), files.iter().map(|name| name.to_string()).collect(), false)
         }),
         ("81-file-job-light", Screen::Files, false, &|app| {
             app.file_job_started(copying());
-            app.file_progress((2_934_000_000, 7_014_220_000), (0, 1));
+            app.file_progress((2_934_000_000, 7_014_220_000), (0, 1), 0);
         }),
         ("82-file-job-dark-measuring", Screen::Files, true, &|app| {
-            app.file_job_started(FileTask::Delete { path: "/sdcard/DCIM".into() })
+            app.file_job_started(FileTask::Delete { paths: vec!["/sdcard/DCIM".into()] })
         }),
         ("83-file-job-light-stopped", Screen::Files, false, &|app| {
             app.file_job_started(copying());
-            app.file_progress((2_934_000_000, 7_014_220_000), (0, 1));
+            app.file_progress((2_934_000_000, 7_014_220_000), (0, 1), 0);
             app.file_job_ended(JobEnd::Stopped, 0);
         }),
         ("84-file-job-dark-failed", Screen::Files, true, &|app| {
-            app.file_job_started(FileTask::Move { path: "/tmp/skyward.log".into(), into: "/sdcard/Download".into() });
-            app.file_progress((0, 18_000), (0, 1));
+            app.file_job_started(FileTask::Move { paths: vec!["/tmp/skyward.log".into()], into: "/sdcard/Download".into() });
+            app.file_progress((0, 18_000), (0, 1), 0);
             app.file_job_ended(JobEnd::Failed("make /sdcard/Download/skyward.log: Read-only file system (os error 30)".into()), 0);
         }),
-        ("85-decrypt-light-opening", Screen::Decrypt, false, &|app| {
-            app.state.data = Data::Opening
+        ("219-file-job-dark-several", Screen::Files, true, &|app| {
+            app.file_job_started(FileTask::Copy { paths: several_picked(), into: "/sdcard/Skyward".into() });
+            app.file_progress((412_000_000, 1_210_000_000), (37, 70), 1);
         }),
+        ("220-file-job-light-several-stopped", Screen::Files, false, &|app| {
+            app.file_job_started(FileTask::Move { paths: several_picked(), into: "/sdcard/Skyward".into() });
+            app.file_progress((412_000_000, 1_210_000_000), (37, 70), 1);
+            app.file_job_ended(JobEnd::Stopped, 0);
+        }),
+        ("221-file-job-dark-several-failed", Screen::Files, true, &|app| {
+            app.file_job_started(FileTask::Delete { paths: several_picked() });
+            app.file_progress((0, 0), (69, 70), 2);
+            app.file_job_ended(JobEnd::Failed("remove /sdcard/Download/README.txt: Read-only file system (os error 30)".into()), 0);
+        }),
+        ("85-decrypt-light-opening", Screen::Decrypt, false, &|app| app.state.data = Data::Opening),
         ("86-decrypt-light-digits", Screen::Decrypt, false, &|app| {
             app.data_waiting(Some((0, Keys::Digits)));
             app.state.code = "123".into();
         }),
-        ("87-decrypt-dark-letters", Screen::Decrypt, true, &|app| {
-            app.data_waiting(Some((10, Keys::Letters)))
-        }),
+        ("87-decrypt-dark-letters", Screen::Decrypt, true, &|app| app.data_waiting(Some((10, Keys::Letters)))),
         ("88-decrypt-light-checking", Screen::Decrypt, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: true };
         }),
-        ("89-decrypt-light-open", Screen::Decrypt, false, &|app| {
-            app.data_waiting(None)
-        }),
+        ("89-decrypt-light-open", Screen::Decrypt, false, &|app| app.data_waiting(None)),
         ("90-decrypt-dark-failed", Screen::Decrypt, true, &|app| {
             app.data_failed("android.hardware.security.keymint.IKeyMintDevice/default is not running".into())
         }),
-        ("91-wipe-light-all", Screen::Wipe, false, &|app| {
-            app.state.formats = ALL_FORMATS.to_vec();
-            app.state.wipe[0] = true
+        ("91-wipe-light-measured", Screen::Wipe, false, &|app| {
+            measured(app);
+            app.state.cache_partition = true;
+            app.state.wipe = [false, false, true, true, true, true, false, false, false];
+        }),
+        ("91-wipe-light-backups-second-system", Screen::Wipe, false, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.set_backups(backups.clone());
+            measured(app);
+            app.state.wipe[1] = true;
+        }),
+        ("280-reset-light", Screen::FactoryReset, false, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.set_backups(backups.clone());
+            measured(app);
+        }),
+        ("281-reset-dark-keep-storage", Screen::FactoryReset, true, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.set_backups(backups.clone());
+            measured(app);
+            app.state.cache_partition = true;
+            app.state.reset_keep = Some(Keep::Storage);
+        }),
+        ("282-reset-light-keep-backups", Screen::FactoryReset, false, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.set_backups(backups.clone());
+            measured(app);
+            app.state.reset_keep = Some(Keep::Backups);
+            app.state.keep_systems = false;
+        }),
+        ("283-reset-dark-keep-nothing", Screen::FactoryReset, true, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.set_backups(backups.clone());
+            measured(app);
+            app.state.cache_partition = true;
+            app.state.reset_keep = Some(Keep::Nothing);
+        }),
+        ("284-reset-light-needs-decrypt", Screen::FactoryReset, false, &|app| {
+            app.state.data = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
+            app.wipe_measured(Part::Data, 187_400_000_000);
+            app.state.reset_keep = Some(Keep::Storage);
+        }),
+        ("285-reset-dark-unfinished", Screen::FactoryReset, true, &|app| {
+            app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
+            app.reset_cut_off(Keep::Backups, true);
+        }),
+        ("286-reset-light-held", Screen::FactoryReset, false, &|app| {
+            measured(app);
+            app.reset_held(Some(Hold::Merging));
+            app.state.reset_keep = Some(Keep::Storage);
+        }),
+        ("287-erase-light-keeping", Screen::Erase, false, &|app| {
+            app.reset_started(Keep::Storage, true, false, vec![Part::Apps, Part::Settings, Part::Storage, Part::Cache]);
+            app.erase_size(71_300_000_000);
+            app.erase_at(Part::Settings);
+            app.erase_size(2_840_000_000);
+            app.erase_progress(18_204, 61_377);
+        }),
+        ("288-erase-dark-kept", Screen::Erase, true, &|app| {
+            app.state.dual_boot = true;
+            app.set_systems(Ok(two_systems()));
+            app.reset_started(Keep::Storage, true, false, vec![Part::Apps, Part::Settings, Part::Storage]);
+            app.erase_size(71_300_000_000);
+            app.erase_at(Part::Settings);
+            app.erase_size(2_840_000_000);
+            app.erase_at(Part::Storage);
+            app.erase_size(9_120_000_000);
+            app.erase_ended(Ok(()), 0);
+        }),
+        ("289-erase-light-kept-asked", Screen::Erase, false, &|app| {
+            app.set_asked(reset_asked());
+            app.set_backups(backups.clone());
+            app.reset_started(Keep::Backups, false, true, vec![Part::Systems, Part::Apps, Part::Settings, Part::Storage, Part::Cache]);
+            app.erase_at(Part::Apps);
+            app.erase_size(71_300_000_000);
+            app.erase_at(Part::Settings);
+            app.erase_size(2_840_000_000);
+            app.erase_at(Part::Storage);
+            app.erase_size(43_500_000_000);
+            app.erase_ended(Ok(()), 0);
+        }),
+        ("91-home-light-missing", Screen::Home, false, &|app| {
+            app.started_without(Missing::Vibration);
+            app.started_without(Missing::Details);
         }),
         ("92-wipe-dark-parts-cache", Screen::Wipe, true, &|app| {
             app.state.cache_partition = true;
-            app.state.metadata_partition = true;
-            app.state.formats = ALL_FORMATS.to_vec();
             app.state.phone_logs = 7;
-            app.state.wipe = [false, false, true, true, true, false, true, false, true];
-        }),
-        ("92b-wipe-light-format-parts", Screen::Wipe, false, &|app| {
-            app.state.formats = ALL_FORMATS.to_vec();
-            app.state.format = vec![Part::Cache, Part::System, Part::Vendor];
+            app.state.wipe = [false, true, false, true, true, false, true, false, true];
         }),
         ("93-erase-light-media", Screen::Erase, false, &|app| {
             app.erase_started(false, false, vec![Part::Media, Part::AppCaches, Part::SystemCaches, Part::Logs]);
@@ -1195,9 +1502,7 @@ fn main() -> Result<()> {
             app.erase_started(true, false, Vec::new());
             app.erase_ended(Err(EraseStop::Update(Hold::Merging)), 0);
         }),
-        ("97-decrypt-light-erased", Screen::Decrypt, false, &|app| {
-            app.state.data = Data::Erased
-        }),
+        ("97-decrypt-light-erased", Screen::Decrypt, false, &|app| app.state.data = Data::Erased),
         ("98-erase-light-closed", Screen::Erase, false, &|app| {
             app.erase_started(false, false, vec![Part::Art]);
             app.erase_ended(Err(EraseStop::Closed("android.hardware.security.keymint.IKeyMintDevice/default is not running".into())), 0);
@@ -1207,7 +1512,59 @@ fn main() -> Result<()> {
             app.erase_ended(Err(EraseStop::Locked(vec![0, 999])), 0);
         }),
     ];
-    for (name, screen, dark, set) in pages {
+    // The decrypt page once the phone's secure hardware has turned down
+    // what was entered: said wrong, a pattern still on the grid, and held
+    // off, for a time counted down or one it did not tell the length of.
+    let turned_down: [PageShot; 11] = [
+        ("210-decrypt-light-wrong-pattern", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Pattern)));
+            app.state.pattern = vec![0, 3, 4, 5, 8];
+            app.unlock_failed(NotUnlocked::Wrong, 0);
+        }),
+        ("210-decrypt-dark-wrong-pattern", Screen::Decrypt, true, &|app| {
+            app.data_waiting(Some((10, Keys::Pattern)));
+            app.state.pattern = vec![0, 3, 4, 5, 8];
+            app.unlock_failed(NotUnlocked::Wrong, 0);
+        }),
+        ("210-decrypt-light-wrong-digits", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Digits)));
+            app.unlock_failed(NotUnlocked::Wrong, 0);
+        }),
+        ("210-decrypt-dark-wrong-letters", Screen::Decrypt, true, &|app| {
+            app.data_waiting(Some((0, Keys::Letters)));
+            app.unlock_failed(NotUnlocked::Wrong, 0);
+        }),
+        ("211-decrypt-light-held-off-pattern", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Pattern)));
+            app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 0);
+        }),
+        ("211-decrypt-dark-held-off-pattern-wrong", Screen::Decrypt, true, &|app| {
+            app.data_waiting(Some((0, Keys::Pattern)));
+            app.state.pattern = vec![0, 3, 4, 5, 8];
+            app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 0);
+        }),
+        ("211-decrypt-light-held-off-digits", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Digits)));
+            app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 0);
+        }),
+        ("211-decrypt-dark-held-off-digits-a-day", Screen::Decrypt, true, &|app| {
+            app.data_waiting(Some((10, Keys::Digits)));
+            app.unlock_failed(NotUnlocked::HeldOff(Some(86_400_000)), 0);
+        }),
+        ("211-decrypt-light-held-off-letters-a-second", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Letters)));
+            app.unlock_failed(NotUnlocked::HeldOff(Some(1000)), 0);
+        }),
+        ("211-decrypt-dark-held-off-letters", Screen::Decrypt, true, &|app| {
+            app.data_waiting(Some((0, Keys::Letters)));
+            app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 0);
+        }),
+        ("212-decrypt-light-try-later-digits", Screen::Decrypt, false, &|app| {
+            app.data_waiting(Some((0, Keys::Digits)));
+            app.unlock_failed(NotUnlocked::HeldOff(None), 0);
+        }),
+    ];
+    for (name, screen, dark, set) in pages.into_iter().chain(turned_down) {
         let mut app = opened(screen, w, h, ppd);
         app.state.dark = dark;
         set(&mut app);
@@ -1217,37 +1574,19 @@ fn main() -> Result<()> {
     }
 
     // The panel mid-gesture, to set beside recordings of the same moves.
-    let moments: [Moment; 27] = [
+    let moments: [Moment; 58] = [
         ("08-about-light", Screen::About, false, &|_, _| 2000),
         ("08-about-dark", Screen::About, true, &|_, _| 2000),
         ("08-about-light-later", Screen::About, false, &|_, _| 9000),
-        ("21-settings-scrolled", Screen::Settings, false, &|app, f| {
-            drag(app, f, 1900.0, 1300.0)
-        }),
-        ("22-settings-scrolled-dark", Screen::Settings, true, &|app, f| {
-            drag(app, f, 1900.0, 1300.0)
-        }),
-        ("23-specs-title-fading", Screen::Specs, false, &|app, f| {
-            drag(app, f, 1900.0, 1870.0)
-        }),
-        ("24-specs-title-gone", Screen::Specs, false, &|app, f| {
-            drag(app, f, 1900.0, 1820.0)
-        }),
-        ("25-specs-under-bar", Screen::Specs, false, &|app, f| {
-            drag(app, f, 1900.0, 1450.0)
-        }),
-        ("26-reboot-pulled-down", Screen::Reboot, false, &|app, f| {
-            hold(app, f, 900.0, 1700.0)
-        }),
-        ("27-back-cue-short", Screen::Home, false, &|app, f| {
-            swipe_in(app, f, &info, 133.0)
-        }),
-        ("28-back-cue-armed", Screen::Home, false, &|app, f| {
-            swipe_in(app, f, &info, 323.0)
-        }),
-        ("29-about-scrolled", Screen::About, false, &|app, f| {
-            drag(app, f, 1900.0, 1500.0)
-        }),
+        ("21-settings-scrolled", Screen::Settings, false, &|app, f| drag(app, f, 1900.0, 1300.0)),
+        ("22-settings-scrolled-dark", Screen::Settings, true, &|app, f| drag(app, f, 1900.0, 1300.0)),
+        ("23-specs-title-fading", Screen::Specs, false, &|app, f| drag(app, f, 1900.0, 1870.0)),
+        ("24-specs-title-gone", Screen::Specs, false, &|app, f| drag(app, f, 1900.0, 1820.0)),
+        ("25-specs-under-bar", Screen::Specs, false, &|app, f| drag(app, f, 1900.0, 1450.0)),
+        ("26-reboot-pulled-down", Screen::Reboot, false, &|app, f| hold(app, f, 900.0, 1700.0)),
+        ("27-back-cue-short", Screen::Home, false, &|app, f| swipe_in(app, f, &info, 133.0)),
+        ("28-back-cue-armed", Screen::Home, false, &|app, f| swipe_in(app, f, &info, 323.0)),
+        ("29-about-scrolled", Screen::About, false, &|app, f| drag(app, f, 1900.0, 1500.0)),
         ("64-files-scrolled", Screen::Files, false, &|app, f| {
             app.set_files("/system/bin".into(), Ok(sample_bin()), LISTED);
             app.frame(f, &info);
@@ -1257,6 +1596,99 @@ fn main() -> Result<()> {
             app.set_files("/system/bin".into(), Ok(sample_bin()), LISTED);
             app.frame(f, &info);
             drag(app, f, 2000.0, 700.0)
+        }),
+        // The file manager's bar: its two buttons, then the entries being
+        // ticked, with how many are in the title and the button that ticks
+        // them all.
+        ("222-files-bar-light", Screen::Files, false, &|app, _| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            1000
+        }),
+        ("223-files-ticking-bar-light", Screen::Files, false, &|app, _| {
+            ticking(app, &SEVERAL);
+            1000
+        }),
+        ("224-files-ticking-bar-dark-none", Screen::Files, true, &|app, _| {
+            ticking(app, &[]);
+            1000
+        }),
+        // The list the bar's second button opens: its two choices, the
+        // second under a finger, the first lit by the keys, and the one
+        // left while entries are picked.
+        ("225-files-menu-light", Screen::Files, false, &|app, _| {
+            app.state.folder_menu = true;
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            1000
+        }),
+        ("226-files-menu-dark-held", Screen::Files, true, &|app, f| {
+            app.state.folder_menu = true;
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            let (x, y) = app.frame(f, &info).menu.as_ref().expect("the list is open").hits[1].rect.centre();
+            app.touch(Touch::Down(0, x, y), f, 1000);
+            1100
+        }),
+        ("227-files-menu-dark-keys", Screen::Files, true, &|app, f| {
+            app.state.folder_menu = true;
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            keys_down(app, f, &info, 1)
+        }),
+        ("228-files-menu-light-picked", Screen::Files, false, &|app, _| {
+            app.state.folder_menu = true;
+            app.state.clip = Some(Clip { op: FileOp::Move, paths: several_picked() });
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            1000
+        }),
+        // Picked entries turned down in a folder that is one of them, the
+        // reason over the bar that put them there.
+        ("233-files-picked-light-inside-itself", Screen::Files, false, &|app, f| {
+            app.state.clip = Some(Clip { op: FileOp::Move, paths: several_picked() });
+            app.set_files("/sdcard/Download/安装包".into(), Ok(sample_bin()), LISTED);
+            let (x, y) = {
+                let dock = app.frame(f, &info).dock.as_ref().expect("the bar of picked entries");
+                let (x, y) = dock.hits.iter().find(|h| h.action == Action::Paste).expect("the bar pastes").rect.centre();
+                (x, h as f32 - dock.canvas.h as f32 + y)
+            };
+            app.touch(Touch::Down(0, x, y), f, 1000);
+            app.touch(Touch::Up(0), f, 1060);
+            1100
+        }),
+        // A field's cursor put between two characters by a tap, and held
+        // by a finger past the start of a field too narrow for its name,
+        // which comes back under the finger.
+        ("79-rename-light-cursor-inside", Screen::Rename, false, &|app, f| {
+            in_download(app, "README.txt");
+            app.state.new_name = "README-old.txt".into();
+            app.refresh();
+            let field = app.frame(f, &info).fields[0].1.clone();
+            let y = field.rect.centre().1;
+            app.touch(Touch::Down(0, field.x + field.room * 0.16, y), f, 1000);
+            app.touch(Touch::Up(0), f, 1060);
+            1200
+        }),
+        ("79-rename-dark-cursor-held-back", Screen::Rename, true, &|app, f| {
+            in_download(app, "README.txt");
+            app.state.new_name = "skyward-v0.6.0-ishtar-OS3.0.308.0.WMACNXM-recovery-backup.img".into();
+            app.refresh();
+            let field = app.frame(f, &info).fields[0].1.clone();
+            let y = field.rect.centre().1;
+            app.touch(Touch::Down(0, field.x + field.room / 2.0, y), f, 1000);
+            app.touch(Touch::Move(0, field.x - 30.0, y), f, 1040);
+            1500
+        }),
+        // A folder's name turned down as it is typed, and the folder turned
+        // down where it would go.
+        ("231-new-folder-light-taken", Screen::NewFolder, false, &|app, f| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            app.state.new_name = "Skyward".into();
+            app.refresh();
+            type_keys(app, f, &info, &[Cap::Enter], 1000)
+        }),
+        ("232-new-folder-dark-read-only", Screen::NewFolder, true, &|app, _| {
+            app.set_files("/mnt/usb/DCIM".into(), Ok(sample_download()), LISTED);
+            app.state.new_name = "Backups".into();
+            app.refresh();
+            app.folder_made(Err(FolderRefused::ReadOnly), 1000);
+            1100
         }),
         // The fastboot page starts worked with the keys, its first choice lit.
         ("68-fastboot-light", Screen::Fastboot, false, &|app, _| {
@@ -1270,15 +1702,9 @@ fn main() -> Result<()> {
         // The home page's search bar folding away under a finger: its words
         // fading, then the bar, folded whole once let go past halfway, and
         // past that the large title going.
-        ("184-home-search-folding-light", Screen::Home, false, &|app, f| {
-            hold(app, f, 1900.0, 1834.0)
-        }),
-        ("185-home-search-folding-dark-late", Screen::Home, true, &|app, f| {
-            hold(app, f, 1900.0, 1790.0)
-        }),
-        ("186-home-search-folded-light", Screen::Home, false, &|app, f| {
-            drag(app, f, 1900.0, 1750.0)
-        }),
+        ("184-home-search-folding-light", Screen::Home, false, &|app, f| hold(app, f, 1900.0, 1834.0)),
+        ("185-home-search-folding-dark-late", Screen::Home, true, &|app, f| hold(app, f, 1900.0, 1790.0)),
+        ("186-home-search-folded-light", Screen::Home, false, &|app, f| drag(app, f, 1900.0, 1750.0)),
         ("187-home-title-going-dark", Screen::Home, true, &|app, f| {
             // The WLAN's row and a restart into the other slot make the page
             // long enough to go on past the fold.
@@ -1287,12 +1713,8 @@ fn main() -> Result<()> {
             app.frame(f, &info);
             hold(app, f, 1900.0, 1700.0)
         }),
-        ("111-home-keys-light", Screen::Home, false, &|app, f| {
-            keys_down(app, f, &info, 3)
-        }),
-        ("112-home-keys-dark", Screen::Home, true, &|app, f| {
-            keys_down(app, f, &info, 9)
-        }),
+        ("111-home-keys-light", Screen::Home, false, &|app, f| keys_down(app, f, &info, 3)),
+        ("112-home-keys-dark", Screen::Home, true, &|app, f| keys_down(app, f, &info, 9)),
         // A row held down until dark, then let go: the page it opens slides
         // in over it.
         ("119-home-row-held-light", Screen::Home, false, &|app, f| {
@@ -1303,7 +1725,7 @@ fn main() -> Result<()> {
         ("120-home-row-opens-light", Screen::Home, false, &|app, f| {
             finger_on(app, f, &info, Action::Open(Screen::Settings), 1000);
             frames(app, f, &info, 1000, 1400);
-            app.touch(Touch::Up, f, 1400);
+            app.touch(Touch::Up(0), f, 1400);
             frames(app, f, &info, 1400, 1440);
             1450
         }),
@@ -1311,7 +1733,7 @@ fn main() -> Result<()> {
         // back to.
         ("121-settings-back-held-dark", Screen::Home, true, &|app, f| {
             finger_on(app, f, &info, Action::Open(Screen::Settings), 1000);
-            app.touch(Touch::Up, f, 1050);
+            app.touch(Touch::Up(0), f, 1050);
             frames(app, f, &info, 1050, 2000);
             finger_on(app, f, &info, Action::Back, 2000);
             frames(app, f, &info, 2000, 2100);
@@ -1319,11 +1741,11 @@ fn main() -> Result<()> {
         }),
         ("122-settings-goes-back-dark", Screen::Home, true, &|app, f| {
             finger_on(app, f, &info, Action::Open(Screen::Settings), 1000);
-            app.touch(Touch::Up, f, 1050);
+            app.touch(Touch::Up(0), f, 1050);
             frames(app, f, &info, 1050, 2000);
             finger_on(app, f, &info, Action::Back, 2000);
             frames(app, f, &info, 2000, 2100);
-            app.touch(Touch::Up, f, 2100);
+            app.touch(Touch::Up(0), f, 2100);
             frames(app, f, &info, 2100, 2160);
             2170
         }),
@@ -1331,11 +1753,175 @@ fn main() -> Result<()> {
         // round button to save comes up, and the cursor stands after it.
         ("126-editor-changed-light", Screen::Files, false, &|app, f| {
             app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
-            let l = editor::layout(&app.theme(), f);
-            app.touch(Touch::Down(l.x0 + 30.0 * l.cell, l.y0 + l.pitch / 2.0), f, 100);
-            app.touch(Touch::Up, f, 150);
+            tap_text(app, f, 0, 30, 100);
             let keys = [Cap::Space, Cap::Show(Layer::Digits), Cap::Char('-'), Cap::Show(Layer::Letters), Cap::Char('x')];
-            type_keys(app, f, &info, &keys, 300)
+            let at = type_keys(app, f, &info, &keys, 600);
+            alone(app, at)
+        }),
+        // The keyboard up under the editor's keys on its symbols, with
+        // nothing typed: nothing is there to undo.
+        ("257-editor-dark-symbols", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            tap_text(app, f, 6, 12, 100);
+            let at = type_keys(app, f, &info, &[Cap::Show(Layer::Digits), Cap::Show(Layer::Symbols)], 600);
+            alone(app, at)
+        }),
+        // A word held while the file is read: it is selected between its
+        // two handles, with what can be done with it over it.
+        ("258-editor-selection-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            let at = hold_text(app, f, 4, 12, 100);
+            alone(app, at)
+        }),
+        // A word copied, then another tapped twice with the keyboard up:
+        // putting in what was copied is offered too.
+        ("259-editor-selection-dark-paste", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            let at = hold_text(app, f, 4, 12, 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Copy)), at);
+            tap_text(app, f, 6, 2, at + 1000);
+            let at = tap_text(app, f, 6, 2, at + 1150);
+            alone(app, at + 200)
+        }),
+        // An end of the selection dragged down two rows and held there.
+        ("260-editor-handle-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            let at = hold_text(app, f, 2, 5, 100);
+            let handle = app.frame(f, &info).hits.iter().find(|h| h.action == Action::Edit(EditPart::Handle(true))).expect("the selection has a handle").rect;
+            let (x, y) = handle.centre();
+            let pitch = text_spot(app, f, 1, 0).1 - text_spot(app, f, 0, 0).1;
+            app.touch(Touch::Down(0, x, y), f, at);
+            for k in 1..=8u64 {
+                app.touch(Touch::Move(0, x + 12.0 * k as f32, y + pitch * 2.0 * k as f32 / 8.0), f, at + 20 * k);
+            }
+            alone(app, at + 200)
+        }),
+        // The list the editor's round button opens, and with something
+        // copied and its last choice under a finger.
+        ("261-editor-menu-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100)
+        }),
+        ("262-editor-menu-dark-held", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            let at = hold_text(app, f, 4, 12, 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Copy)), at);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), at);
+            alone(app, at);
+            let (x, y) = app.frame(f, &info).menu.as_ref().expect("the list is open").hits[3].rect.centre();
+            app.touch(Touch::Down(0, x, y), f, at);
+            at + 100
+        }),
+        // Finding: what is looked for typed, its matches marked and the
+        // first selected; then what matches nothing, with what to put in
+        // its place being typed.
+        ("263-editor-find-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Find)), at);
+            let at = type_keys(app, f, &info, &"sched".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            alone(app, at)
+        }),
+        ("264-editor-find-dark-none", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Find)), at);
+            let at = type_keys(app, f, &info, &"walt".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Into(editor::Field::With))), at);
+            let at = type_keys(app, f, &info, &"schedutil".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            alone(app, at)
+        }),
+        // Every match replaced at once, and how many there were.
+        ("265-editor-replaced-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Find)), at);
+            let at = type_keys(app, f, &info, &"schedutil".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Into(editor::Field::With))), at);
+            let at = type_keys(app, f, &info, &"walt".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::ReplaceAll)), at);
+            alone(app, at)
+        }),
+        // Going to a line: the bar as it opens, asking for a number the
+        // file has, and with one typed.
+        ("266-editor-goto-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Goto)), at);
+            alone(app, at)
+        }),
+        ("267-editor-goto-dark-typed", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Menu)), 100);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Do(EditAct::Goto)), at);
+            let at = type_keys(app, f, &info, &"187".chars().map(Cap::Char).collect::<Vec<_>>(), at);
+            alone(app, at)
+        }),
+        // A file with Windows line ends in part, a control character and
+        // bytes outside UTF-8: each shows as what stands for it, and the
+        // page tells of the bytes as it opens.
+        ("268-editor-stray-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/sdcard/Download/caf\u{e9}.ini".into(), Ok(Some(EDITOR_STRAY.to_vec())), 0);
+            1200
+        }),
+        // Going back from a file with changes not saved asks what to do
+        // with them.
+        ("269-unsaved-light", Screen::Files, false, &|app, f| unsaved(app, f, &info)),
+        ("271-unsaved-dark", Screen::Files, true, &|app, f| unsaved(app, f, &info)),
+        // A file just made, open and empty with the keyboard up; and one
+        // turned down where it would go.
+        ("272-editor-new-file-dark", Screen::Files, true, &|app, f| {
+            app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+            let at = tap_on(app, f, &info, Action::OpenFolderMenu, 100);
+            let at = tap_on(app, f, &info, Action::NewFile, at);
+            app.state.new_name = "notes.txt".into();
+            app.file_made(f, Ok("notes.txt".into()), at);
+            frames(app, f, &info, at, at + 1000);
+            alone(app, at + 1000)
+        }),
+        ("273-new-file-dark-read-only", Screen::NewFile, true, &|app, f| {
+            app.set_files("/mnt/usb/DCIM".into(), Ok(sample_download()), LISTED);
+            app.state.new_name = "notes.txt".into();
+            app.refresh();
+            app.file_made(f, Err(FolderRefused::ReadOnly), 1000);
+            1100
+        }),
+        // A key of the editor's rows under a finger, after something was
+        // typed and taken back: there is something to do again, and
+        // nothing more to undo.
+        ("274-editor-keys-held-light", Screen::Files, false, &|app, f| {
+            app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+            tap_text(app, f, 4, 4, 100);
+            let at = type_keys(app, f, &info, &[Cap::Char('x')], 600);
+            let at = tap_on(app, f, &info, Action::Edit(EditPart::Key(EditKey::Undo)), at);
+            alone(app, at);
+            finger_on(app, f, &info, Action::Edit(EditPart::Key(EditKey::PageDown)), at);
+            at + 100
+        }),
+        // The mark that shows where the view stands, dragged half way down
+        // a long file and held.
+        ("275-editor-thumb-dark", Screen::Files, true, &|app, f| {
+            app.text_opened(f, "/vendor/etc/init/hw/init.target.performance.rc".into(), Ok(Some(editor_config().into_bytes())), 0);
+            let thumb = app.frame(f, &info).hits.iter().find(|h| h.action == Action::Edit(EditPart::Thumb)).expect("a long file shows the mark").rect;
+            let (x, y) = thumb.centre();
+            app.touch(Touch::Down(0, x, y), f, 100);
+            for k in 1..=10u64 {
+                app.touch(Touch::Move(0, x, y + h as f32 * 0.035 * k as f32), f, 100 + 20 * k);
+            }
+            alone(app, 400)
+        }),
+        // Shift held by one finger, with a letter typed by another and a
+        // second letter under that finger still: both keys show held, and
+        // the letters stay capitals.
+        ("205-search-shift-held-light", Screen::Search, false, &|app, f| {
+            finger_on(app, f, &info, Action::Type(Cap::Shift), 1000);
+            for (cap, at) in [(Cap::Char('b'), 1100), (Cap::Char('a'), 1300)] {
+                app.touch(Touch::Up(1), f, at - 20);
+                let key = app.frame(f, &info).hits.iter().find(|h| h.action == Action::Type(cap)).expect("the key is on the page").rect;
+                let (x, y) = key.centre();
+                app.touch(Touch::Down(1, x, y), f, at);
+            }
+            1400
         }),
     ];
     for (name, screen, dark, act) in moments {
@@ -1406,11 +1992,11 @@ type Moment<'a> = (&'a str, Screen, bool, &'a dyn Fn(&mut App, &Fonts) -> u64);
 /// stays where the finger left it; returns a time after the bar has
 /// settled.
 fn drag(app: &mut App, f: &Fonts, y0: f32, y1: f32) -> u64 {
-    app.touch(Touch::Down(600.0, y0), f, 0);
+    app.touch(Touch::Down(0, 600.0, y0), f, 0);
     for k in 1..=10u64 {
-        app.touch(Touch::Move(600.0 + (k % 2) as f32, y0 + (y1 - y0) * k as f32 / 10.0), f, 40 * k);
+        app.touch(Touch::Move(0, 600.0 + (k % 2) as f32, y0 + (y1 - y0) * k as f32 / 10.0), f, 40 * k);
     }
-    app.touch(Touch::Up, f, 800);
+    app.touch(Touch::Up(0), f, 800);
     for ms in (800..2000).step_by(8) {
         app.tick(ms);
     }
@@ -1423,12 +2009,10 @@ fn finger_on(app: &mut App, f: &Fonts, info: &DeviceInfo, action: Action, at: u6
     let t = app.theme();
     let rect = match action {
         Action::Back => widgets::back_rect(&t),
-        _ => {
-            app.frame(f, info).hits.iter().find(|h| h.action == action).expect("the control is on the page").rect
-    }
+        _ => app.frame(f, info).hits.iter().find(|h| h.action == action).expect("the control is on the page").rect,
     };
     let (x, y) = rect.centre();
-    app.touch(Touch::Down(x, y), f, at);
+    app.touch(Touch::Down(0, x, y), f, at);
 }
 
 /// Tap each of `keys` on the page's keyboard, 120 ms apart from `from`;
@@ -1437,10 +2021,112 @@ fn type_keys(app: &mut App, f: &Fonts, info: &DeviceInfo, keys: &[Cap], from: u6
     let mut at = from;
     for &cap in keys {
         finger_on(app, f, info, Action::Type(cap), at);
-        app.touch(Touch::Up, f, at + 60);
+        app.touch(Touch::Up(0), f, at + 60);
         at += 120;
     }
     at
+}
+
+/// Tap the control doing `action` at `at`: a choice of the list open under
+/// a round button of the bar, such a button, or a control of the page.
+/// Returns a time just after.
+fn tap_on(app: &mut App, f: &Fonts, info: &DeviceInfo, action: Action, at: u64) -> u64 {
+    let t = app.theme();
+    let frame = app.frame(f, info);
+    let choice = frame.menu.as_ref().and_then(|menu| menu.hits.iter().find(|h| h.action == action)).map(|h| h.rect);
+    let button = frame.buttons().find(|&(_, _, does)| does == action).map(|(place, ..)| widgets::button_rect(&t, place));
+    let control = frame.hits.iter().find(|h| h.action == action).map(|h| h.rect);
+    let (x, y) = choice.or(button).or(control).expect("the control is on the page").centre();
+    app.touch(Touch::Down(0, x, y), f, at);
+    app.touch(Touch::Up(0), f, at + 60);
+    at + 120
+}
+
+/// Have the page drawn whole for its picture and forget the texts drawn on
+/// the way to it, which stood where the picture's own now stand: what is
+/// said of the picture is said of the texts it shows. Passes `at` on.
+fn alone(app: &mut App, at: u64) -> u64 {
+    skyward_ui::canvas::take_watched();
+    app.refresh();
+    at
+}
+
+/// Where the editor page shows the middle of column `col` of the row
+/// `row` of its view.
+fn text_spot(app: &App, f: &Fonts, row: usize, col: usize) -> (f32, f32) {
+    let t = app.theme();
+    let ed = app.state.editor.as_ref().expect("the editor page shows a file");
+    let l = editor::layout(&t, editor::cell(&t, f), ed.under());
+    (l.text_x(ed) + (col as f32 + 0.5) * l.cell, l.y0 + (row as f32 + 0.5) * l.pitch)
+}
+
+/// Tap the editor's text at column `col` of the row `row` of its view;
+/// returns a time just after.
+fn tap_text(app: &mut App, f: &Fonts, row: usize, col: usize, at: u64) -> u64 {
+    let (x, y) = text_spot(app, f, row, col);
+    app.touch(Touch::Down(0, x, y), f, at);
+    app.touch(Touch::Up(0), f, at + 60);
+    at + 120
+}
+
+/// Hold the editor's text at column `col` of the row `row` of its view
+/// until the word there is selected, then let it go; returns a time just
+/// after.
+fn hold_text(app: &mut App, f: &Fonts, row: usize, col: usize, at: u64) -> u64 {
+    let (x, y) = text_spot(app, f, row, col);
+    app.touch(Touch::Down(0, x, y), f, at);
+    app.tick(at + 500);
+    app.touch(Touch::Up(0), f, at + 560);
+    at + 620
+}
+
+/// Open the sample script in the editor, change it, and go back: the
+/// page that asks what to do with the changes comes up. Returns a time
+/// after it has.
+fn unsaved(app: &mut App, f: &Fonts, info: &DeviceInfo) -> u64 {
+    app.text_opened(f, "/data/adb/service.d/tune.sh".into(), Ok(Some(EDITOR_SAMPLE.into())), 0);
+    app.state.editor.as_mut().expect("the script opened").insert('#');
+    app.refresh();
+    frames(app, f, info, 0, 1000);
+    finger_on(app, f, info, Action::Back, 1000);
+    app.touch(Touch::Up(0), f, 1060);
+    frames(app, f, info, 1060, 2200);
+    alone(app, 2200)
+}
+
+/// A configuration file of some two hundred lines, as the editor shows a
+/// long file: an init script that sets up each processor core.
+fn editor_config() -> String {
+    let mut text = String::from("# Performance tuning applied once the system has started\non property:sys.boot_completed=1\n");
+    for cpu in 0..8 {
+        let cluster = match cpu {
+            0..=2 => "silver",
+            3..=6 => "gold",
+            _ => "prime",
+        };
+        text.push_str(&format!("\n    # cpu{cpu}, of the {cluster} cluster\n"));
+        for (file, value) in [
+            ("scaling_governor", "schedutil".to_string()),
+            ("scaling_min_freq", format!("{}", 300_000 + cpu * 76_800)),
+            ("scaling_max_freq", format!("{}", 2_016_000 + cpu * 167_300)),
+            ("schedutil/up_rate_limit_us", "500".to_string()),
+            ("schedutil/down_rate_limit_us", "20000".to_string()),
+            ("schedutil/hispeed_load", "90".to_string()),
+            ("schedutil/pl", "1".to_string()),
+        ] {
+            text.push_str(&format!("    write /sys/devices/system/cpu/cpu{cpu}/cpufreq/{file} {value}\n"));
+        }
+        for state in 0..4 {
+            text.push_str(&format!("    write /sys/devices/system/cpu/cpu{cpu}/cpuidle/state{state}/disable 0\n"));
+        }
+        text.push_str(&format!("    chown system system /sys/devices/system/cpu/cpu{cpu}/online\n"));
+        text.push_str(&format!("    chmod 0664 /sys/devices/system/cpu/cpu{cpu}/online\n"));
+        for group in ["top-app", "foreground", "background", "system-background", "restricted"] {
+            text.push_str(&format!("    write /dev/cpuset/{group}/cpus 0-{cpu}\n"));
+        }
+        text.push_str("    setprop vendor.perf.cluster.tuned 1\n");
+    }
+    text
 }
 
 /// Draw a frame every 8 ms from `from` to `to`, as the panel does.
@@ -1470,9 +2156,9 @@ fn keys_down(app: &mut App, f: &Fonts, info: &DeviceInfo, times: u64) -> u64 {
 
 /// Pull from `y0` to `y1` at x = 600 and keep the finger down.
 fn hold(app: &mut App, f: &Fonts, y0: f32, y1: f32) -> u64 {
-    app.touch(Touch::Down(600.0, y0), f, 0);
+    app.touch(Touch::Down(0, 600.0, y0), f, 0);
     for k in 1..=10u64 {
-        app.touch(Touch::Move(600.0, y0 + (y1 - y0) * k as f32 / 10.0), f, 40 * k);
+        app.touch(Touch::Move(0, 600.0, y0 + (y1 - y0) * k as f32 / 10.0), f, 40 * k);
     }
     400
 }
@@ -1483,11 +2169,11 @@ fn hold(app: &mut App, f: &Fonts, y0: f32, y1: f32) -> u64 {
 fn swipe_in(app: &mut App, f: &Fonts, info: &DeviceInfo, x: f32) -> u64 {
     let hits = &app.frame(f, info).hits;
     let (rx, ry) = hits.iter().find(|h| h.action == Action::Open(Screen::Reboot)).expect("the home page opens the reboot page").rect.centre();
-    app.touch(Touch::Down(rx, ry), f, 0);
-    app.touch(Touch::Up, f, 0);
-    app.touch(Touch::Down(3.0, 1300.0), f, 0);
+    app.touch(Touch::Down(0, rx, ry), f, 0);
+    app.touch(Touch::Up(0), f, 0);
+    app.touch(Touch::Down(0, 3.0, 1300.0), f, 0);
     for k in 1..=8u64 {
-        app.touch(Touch::Move(3.0 + (x - 3.0) * k as f32 / 8.0, 1300.0 + k as f32), f, 8 * k);
+        app.touch(Touch::Move(0, 3.0 + (x - 3.0) * k as f32 / 8.0, 1300.0 + k as f32), f, 8 * k);
     }
     64
 }
@@ -1572,6 +2258,22 @@ fn sample_download() -> Vec<FileRow> {
         file("README.txt", 900, today),
         file("skyward-recovery-ishtar.img", 104_857_600, today),
     ]
+}
+
+/// Three entries of `sample_download` to work on together.
+const SEVERAL: [&str; 3] =
+    ["安装包", "2021一带一路暨金砖大赛之物联网技术及其在智慧城市与工业互联网领域的应用创新赛表彰文件.pdf", "README.txt"];
+
+/// The paths of those three, picked to copy or move.
+fn several_picked() -> Vec<String> {
+    SEVERAL.map(|name| format!("/sdcard/Download/{name}")).to_vec()
+}
+
+/// The file manager showing `sample_download` with its entries being
+/// ticked, those named `names` already.
+fn ticking(app: &mut App, names: &[&str]) {
+    app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+    app.state.ticked = Some(names.iter().map(|name| name.to_string()).collect());
 }
 
 /// A folder holding a file of each type the list draws an icon of its own
@@ -1665,6 +2367,22 @@ fn joined(stage: Joining) -> Wlan {
     let n = nearby();
     let j = Joined { ssid: n[0].ssid.clone(), name: n[0].name.clone(), security: n[0].security, stage };
     Wlan { power: Power::On, networks: n, joined: Some(j) }
+}
+
+/// Networks joined before: two of [`nearby`], and two out of range, one of
+/// them added by hand as it hides its name.
+fn kept_networks() -> SavedNetworks {
+    let k = |name: &str, security: Security, hidden: bool| {
+        let password = Secret(if security == Security::Open { String::new() } else { "skyward2024".into() });
+        Saved { ssid: name.as_bytes().to_vec(), security, password, hidden }
+    };
+    let mut kept = SavedNetworks::default();
+    // The last remembered is the first listed.
+    kept.remember(k("Skyward-Cabin", Security::Open, false));
+    kept.remember(k("Skyward-Studio", Security::Psk, true));
+    kept.remember(k("Skyward-Family", Security::Sae, false));
+    kept.remember(k("Skyward", Security::Psk, false));
+    kept
 }
 
 /// What a home router gave the 13 Ultra.
@@ -1774,8 +2492,8 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
         model: "Xiaomi 17 Ultra by Leica".into(),
         codename: cfg.device.codename.clone(),
         soc: cfg.device.soc.clone(),
-        cpu: Cpu { cores: 8, max_khz: Some(4_608_000) },
-        ram_kib: 15_472_464,
+        cpu: Some(Cpu { cores: 8, max_khz: Some(4_608_000) }),
+        ram_kib: Some(15_472_464),
         panel: Some((cfg.display.width, cfg.display.height)),
         screen: cfg.display.diagonal,
         os_version: Some("OS4.0.4.0.XPACNXM".into()),
@@ -1783,8 +2501,8 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
         locale: Some("zh-CN".into()),
         time_zone: Some("Asia/Shanghai".into()),
         security_patch: Some(PatchLevel { year: 2026, month: 10, day: 1 }),
-        kernel: "6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k".into(),
-        storage: Storage { total: 1_039_535_157_248, free: Some(620_652_802_048) },
+        kernel: Some("6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k".into()),
+        storage: Some(Storage { total: 1_039_535_157_248, free: Some(620_652_802_048) }),
         battery: Some(Battery {
             level: 95,
             charge: Charge::Charging,
@@ -1892,3 +2610,242 @@ fn write_png(path: &Path, canvas: &Canvas) -> Result<()> {
 /// How far, in pixels, a text's box may reach past the screen's edge or
 /// into another's before the preview says so.
 const EDGE: f32 = 1.0;
+
+/// A tablet's screen: its size in pixels as the recovery draws on it, and
+/// its density in dots per inch.
+struct Panel {
+    w: u32,
+    h: u32,
+    density: u32,
+}
+
+impl Panel {
+    /// The screen `--tablet` draws for where it is given none: a 12.1 inch
+    /// tablet held on its side.
+    const DEFAULT: Panel = Panel { w: 2800, h: 1980, density: 360 };
+
+    /// The screen `arg` names as `2800x1980@360`.
+    fn named(arg: &str) -> Result<Panel> {
+        let whole = || anyhow!("--tablet takes a screen as 2800x1980@360, not {arg:?}");
+        let (size, density) = arg.split_once('@').ok_or_else(whole)?;
+        let (w, h) = size.split_once('x').ok_or_else(whole)?;
+        Ok(Panel { w: w.parse().map_err(|_| whole())?, h: h.parse().map_err(|_| whole())?, density: density.parse().map_err(|_| whole())? })
+    }
+}
+
+/// The pages a tablet's screen shows, composed as the recovery composes
+/// them, into `out`: side by side where the screen is wide enough for the
+/// two panes, and one page at a time where it is not.
+fn render_tablet(out: &Path, cfg: &DeviceConfig, fonts: &Fonts, lang: Lang, panel: Panel) -> Result<()> {
+    let Panel { w: tw, h: th, density } = panel;
+    let ppd = density as f32 / 160.0;
+    let corner_radius = 25.0 * ppd;
+
+    let mut info = nezha(cfg);
+    info.panel = Some((tw, th));
+
+    if !skyward_ui::theme::is_split(tw, th, ppd) {
+        let locked = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
+        for (name, screen, dark, data) in [
+            ("01-tablet-home-light", Screen::Home, false, Data::Open),
+            ("02-tablet-home-dark", Screen::Home, true, Data::Open),
+            ("03-tablet-about-light", Screen::About, false, Data::Open),
+            ("04-tablet-settings-light", Screen::Settings, false, Data::Open),
+            ("05-tablet-wipe-light", Screen::Wipe, false, Data::Open),
+            ("06-tablet-search-light", Screen::Search, false, Data::Open),
+            ("07-tablet-language-light", Screen::Language, false, Data::Open),
+            ("08-tablet-decrypt-pattern-dark", Screen::Decrypt, true, locked),
+            ("09-tablet-fastboot-dark", Screen::Fastboot, true, Data::Open),
+        ] {
+            let mut app = App::new(screen, tw, th, ppd);
+            app.state.lang = lang;
+            app.state.dark = dark;
+            if screen == Screen::Decrypt {
+                app.state.pattern = vec![0, 3, 4, 5, 8];
+            }
+            app.state.data = data;
+            app.set_screen_corners(corner_radius);
+            let mut canvas = Canvas::new(tw, th);
+            for now in [0, 2000] {
+                let _ = app.tick(now);
+                app.compose(&mut canvas, fonts, &info, "19:50", now);
+            }
+            let path = out.join(format!("{name}.png"));
+            write_png(&path, &canvas)?;
+            println!("wrote {}", path.display());
+        }
+        return Ok(());
+    }
+    let sidebar_w = skyward_ui::theme::sidebar_width(tw, ppd);
+
+    let settle = |app: &mut App, canvas: &mut Canvas, now: &mut u64| {
+        let _ = app.tick(*now);
+        app.compose(canvas, fonts, &info, "19:50", *now);
+        *now += 2000;
+        let _ = app.tick(*now);
+        app.compose(canvas, fonts, &info, "19:50", *now);
+    };
+
+    let open_sidebar = |app: &mut App, target: Screen, dark: bool, now: &mut u64| -> Result<Canvas> {
+        let mut canvas = Canvas::new(tw, th);
+        let side_t = if dark { Theme::dark(sidebar_w, th, ppd) } else { Theme::light(sidebar_w, th, ppd) };
+        let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None };
+        let side_frame = pages::render(Screen::Home, &cx);
+        let hit = side_frame
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(target))
+            .ok_or_else(|| anyhow!("missing sidebar hit for {target:?}"))?;
+        let (hx, mut hy) = hit.rect.centre();
+        let max_scroll = (side_frame.height(&side_t) - th as f32).max(0.0);
+        if hy > th as f32 - 120.0 && max_scroll > 0.0 {
+            let drag = (hy - th as f32 * 0.55).clamp(240.0f32.min(max_scroll), max_scroll);
+            let y0 = th as f32 * 0.75;
+            app.touch(Touch::Down(0, hx, y0), fonts, *now);
+            app.touch(Touch::Move(0, hx, y0 - drag), fonts, *now + 60);
+            *now += 500;
+            app.touch(Touch::Up(0), fonts, *now);
+            hy -= drag;
+            settle(app, &mut canvas, now);
+        } else {
+            app.compose(&mut canvas, fonts, &info, "19:50", *now);
+        }
+        app.touch(Touch::Down(0, hx, hy), fonts, *now);
+        *now += 20;
+        app.touch(Touch::Up(0), fonts, *now);
+        settle(app, &mut canvas, now);
+        if app.screen() != target {
+            return Err(anyhow!("expected sidebar tap to open {target:?}, got {:?}", app.screen()));
+        }
+        Ok(canvas)
+    };
+
+    let make_tablet_app = |dark: bool| -> App {
+        let mut app = App::new(Screen::Home, tw, th, ppd);
+        app.state.lang = lang;
+        app.state.dark = dark;
+        app.state.data = Data::Open;
+        app.set_screen_corners(corner_radius);
+        app
+    };
+
+    // 1 & 2: Default split view (Home + About), light & dark.
+    for (name, dark) in [("01-tablet-home-about-light", false), ("02-tablet-home-about-dark", true)] {
+        let mut app = make_tablet_app(dark);
+        let mut canvas = Canvas::new(tw, th);
+        let mut now = 0;
+        settle(&mut app, &mut canvas, &mut now);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &canvas)?;
+        println!("wrote {}", path.display());
+    }
+
+    // 3..6: Sidebar-selected detail pages (Settings light/dark, Wipe, Search).
+    for (name, target, dark) in [
+        ("03-tablet-settings-light", Screen::Settings, false),
+        ("04-tablet-settings-dark", Screen::Settings, true),
+        ("05-tablet-wipe-light", Screen::Wipe, false),
+        ("06-tablet-search-light", Screen::Search, false),
+    ] {
+        let mut app = make_tablet_app(dark);
+        let mut now = 0;
+        let mut canvas = Canvas::new(tw, th);
+        app.compose(&mut canvas, fonts, &info, "19:50", now);
+        let canvas = open_sidebar(&mut app, target, dark, &mut now)?;
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &canvas)?;
+        println!("wrote {}", path.display());
+    }
+
+    // 7: Nested sub-page inside detail pane (Settings -> Language, showing `<` back button).
+    {
+        let mut app = make_tablet_app(false);
+        let mut now = 0;
+        let mut canvas = Canvas::new(tw, th);
+        app.compose(&mut canvas, fonts, &info, "19:50", now);
+        let _ = open_sidebar(&mut app, Screen::Settings, false, &mut now)?;
+        let (dx, dy) = app
+            .frame(fonts, &info)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Language))
+            .ok_or_else(|| anyhow!("missing Language row in Settings"))?
+            .rect
+            .centre();
+        app.touch(Touch::Down(0, sidebar_w as f32 + dx, dy), fonts, now);
+        now += 20;
+        app.touch(Touch::Up(0), fonts, now);
+        settle(&mut app, &mut canvas, &mut now);
+        if app.screen() != Screen::Language {
+            return Err(anyhow!("expected detail tap to open Language, got {:?}", app.screen()));
+        }
+        let path = out.join("07-tablet-subpage-language-light.png");
+        write_png(&path, &canvas)?;
+        println!("wrote {}", path.display());
+    }
+
+    // 10 to 12: The file manager in the detail pane, its bar's two buttons
+    // showing, then with its entries being ticked, and with the list its
+    // second button opens.
+    for (name, dark, names, menu) in [
+        ("10-tablet-files-light", false, None, false),
+        ("11-tablet-files-ticking-dark", true, Some(SEVERAL), false),
+        ("12-tablet-files-menu-light", false, None, true),
+    ] {
+        let mut app = make_tablet_app(dark);
+        let mut now = 0;
+        let mut canvas = Canvas::new(tw, th);
+        app.compose(&mut canvas, fonts, &info, "19:50", now);
+        let _ = open_sidebar(&mut app, Screen::Advanced, dark, &mut now)?;
+        let (dx, dy) = app
+            .frame(fonts, &info)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Files))
+            .ok_or_else(|| anyhow!("missing Files row in Advanced"))?
+            .rect
+            .centre();
+        app.touch(Touch::Down(0, sidebar_w as f32 + dx, dy), fonts, now);
+        now += 20;
+        app.touch(Touch::Up(0), fonts, now);
+        if app.screen() != Screen::Files {
+            return Err(anyhow!("expected detail tap to open Files, got {:?}", app.screen()));
+        }
+        // The folder is listed, and listed again with its entries ticked
+        // or its list open, which draws the page anew.
+        app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+        app.state.ticked = names.map(|names| names.map(String::from).into_iter().collect());
+        app.state.folder_menu = menu;
+        app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+        settle(&mut app, &mut canvas, &mut now);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &canvas)?;
+        println!("wrote {}", path.display());
+    }
+
+    // 8 & 9: Fullscreen tablet-adapted standalone flows (Decrypt Pattern & Fastboot), dark.
+    for (name, screen, data, pattern) in [
+        (
+            "08-tablet-decrypt-pattern-dark",
+            Screen::Decrypt,
+            Data::Locked { user: 0, keys: Keys::Pattern, checking: false },
+            &[0, 3, 4, 5, 8][..],
+        ),
+        ("09-tablet-fastboot-dark", Screen::Fastboot, Data::Open, &[][..]),
+    ] {
+        let mut app = App::new(screen, tw, th, ppd);
+        app.state.lang = lang;
+        app.state.dark = true;
+        app.state.data = data;
+        app.state.pattern = pattern.to_vec();
+        app.set_screen_corners(corner_radius);
+        let mut canvas = Canvas::new(tw, th);
+        let mut now = 0;
+        settle(&mut app, &mut canvas, &mut now);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &canvas)?;
+        println!("wrote {}", path.display());
+    }
+
+    Ok(())
+}

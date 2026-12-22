@@ -2,7 +2,7 @@
 //! far it has come.
 
 use anyhow::{ensure, Context, Result};
-use skyward_backup::archive::{self, Others, Skipped};
+use skyward_backup::archive::{self, Others, Skipped, Unread};
 use skyward_backup::store::{self, Reader, Stored, Writer};
 use skyward_backup::{Item, Manifest, Part, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE};
 use skyward_block::{fstab, mount, BY_NAME};
@@ -72,13 +72,15 @@ const USERS: &str = "user_de";
 /// What a backup of the data partition leaves out on every phone, and a
 /// restore leaves as it is: the keys the partition opens with, and what
 /// the lock screen and the key service bind to the secure world, which an
-/// older copy would not open; what the system makes again, its caches,
-/// compiled code and the updates it downloaded; and the second system,
-/// which lies where /metadata keeps it. Internal storage is left out
-/// besides, but for the apps' folders in it.
-const DATA_SKIPPED: [&str; 20] = [
+/// older copy would not open; what is kept only until the phone next
+/// starts, under a key made anew each time and held nowhere; what the
+/// system makes again, its caches, compiled code and the updates it
+/// downloaded; and the second system, which lies where /metadata keeps it.
+/// Internal storage is left out besides, but for the apps' folders in it.
+const DATA_SKIPPED: [&str; 21] = [
     "lost+found",
     "per_boot",
+    "extm",
     "unencrypted",
     "misc/vold",
     "misc/keystore",
@@ -121,16 +123,15 @@ fn storage_skipped() -> Skipped {
 }
 
 pub struct BackupTask {
-    /// Which of the partitions [`choices`] offers to take, by name; `data`
-    /// is the data partition's files.
-    pub chosen: Vec<String>,
-    /// The names the phone's configuration offers, which decide the list
-    /// where it gives one.
-    pub offered: Vec<String>,
+    /// Which of [`Part::ALL`] to take.
+    pub parts: [bool; 5],
     /// The folder of backups at the place chosen; this one goes into a
     /// folder of its own there, called `stamp`.
     pub into: PathBuf,
     pub stamp: String,
+    /// What its user calls it, and what its user noted of it.
+    pub name: Option<String>,
+    pub note: Option<String>,
     pub ownership: Ownership,
     pub compress: bool,
     pub verify: bool,
@@ -153,8 +154,8 @@ pub struct BackupTask {
 
 pub struct RestoreTask {
     pub folder: PathBuf,
-    /// Which of the names the backup's own manifest holds to put back.
-    pub chosen: Vec<String>,
+    /// Which of [`Part::ALL`] to restore.
+    pub parts: [bool; 5],
     pub device: String,
     /// The Android the phone's system is, as its release reads.
     pub android: Option<String>,
@@ -188,18 +189,20 @@ pub enum Refusal {
     /// phone's system is, which does not read them: the release the backup
     /// was made on, and the phone's.
     OlderAndroid { was: String, now: String },
+    /// The battery holds too little charge to restore on, as an install is
+    /// held to: a restore cut off leaves the phone part written.
+    LowCharge(skyward_install::LowCharge),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Room { needed, free } => {
-                write!(f, "the backup takes {needed} bytes, and {free} are free")
-            }
+            Refusal::Room { needed, free } => write!(f, "the backup takes {needed} bytes, and {free} are free"),
             Refusal::Update(state) => write!(f, "an update is in flight ({state:?})"),
             Refusal::OtherPhone(device) => write!(f, "the backup was made on {device}"),
             Refusal::Resized(name) => write!(f, "{name} is not the size it was backed up at"),
             Refusal::OlderAndroid { was, now } => write!(f, "the data partition was backed up on Android {was}, and the phone runs Android {now}"),
+            Refusal::LowCharge(low) => write!(f, "the battery holds {}%, too little to restore on", low.level),
         }
     }
 }
@@ -219,8 +222,9 @@ pub enum Event {
 }
 
 pub enum End {
-    /// A backup made, in this folder.
-    Saved(PathBuf),
+    /// A backup made, in this folder, and what of the phone's files did
+    /// not read and so is not in it, each by where it is on the phone.
+    Saved { folder: PathBuf, unread: Vec<Unread> },
     /// A backup restored, but for the folders a key of their own began in
     /// that are gone, which only the system makes, with what the backup
     /// held in them: those of users the phone has not got.
@@ -247,7 +251,7 @@ impl Worker {
                 teller.tell(event);
             };
             let ended = match task {
-                Task::Backup(t) => backup(t, &tell, &stop).map(End::Saved),
+                Task::Backup(t) => backup(t, &tell, &stop).map(|(folder, unread)| End::Saved { folder, unread }),
                 Task::Restore(t) => restore(t, &tell, &stop).map(|unmade| End::Restored { unmade }),
             };
             let end = match ended {
@@ -259,7 +263,11 @@ impl Worker {
                 },
             };
             let said = match &end {
-                End::Saved(folder) => format!("backup saved in {}", folder.display()),
+                End::Saved { folder, unread } if unread.is_empty() => format!("backup saved in {}", folder.display()),
+                End::Saved { folder, unread } => {
+                    let paths: Vec<&str> = unread.iter().map(|u| u.path.as_str()).collect();
+                    format!("backup saved in {}, all but what did not read: {}", folder.display(), paths.join(", "))
+                }
                 End::Restored { unmade } => format!("backup restored, all but {unmade:?}"),
                 End::Stopped => "backup stopped".into(),
                 End::Refused(why) => format!("backup refused: {why}"),
@@ -289,8 +297,7 @@ impl Worker {
 }
 
 /// Where a part comes from for a backup.
-#[derive(Debug, Clone)]
-pub(crate) enum Source {
+enum Source {
     /// A partition of its own, at this device.
     Block(PathBuf),
     /// One of the slot's partitions in super, by its base name.
@@ -304,100 +311,6 @@ pub(crate) enum Source {
 /// A partition by its name among the links the phone gives them.
 fn partition(name: &str) -> PathBuf {
     Path::new(BY_NAME).join(name)
-}
-
-/// How a phone names and reaches the partitions it keeps whole. Where it has
-/// a set of each, those carry the booted slot's suffix and its system lives
-/// in logical partitions of one `super`, read and written through a mapping
-/// made for the job; where it has one set, the names are bare and every
-/// partition is one image of the device itself.
-struct Phone {
-    suffix: String,
-    slot: Option<Slot>,
-}
-
-impl Phone {
-    fn now() -> Result<Phone> {
-        Ok(match skyward_vab::current_slot()? {
-            Some(slot) => Phone {
-                suffix: slot.suffix().to_string(),
-                slot: Some(slot),
-            },
-            None => Phone {
-                suffix: String::new(),
-                slot: None,
-            },
-        })
-    }
-
-    /// The partition `base` as this phone names it.
-    fn device(&self, base: &str) -> PathBuf {
-        partition(&format!("{base}{}", self.suffix))
-    }
-
-    /// Every partition this phone keeps its system in: the slot's logical
-    /// ones that hold something, and where there is no super, every
-    /// filesystem the phone's own table mounts — the data partition aside,
-    /// which is kept as its files rather than as an image of the whole.
-    fn system(&self) -> Result<Vec<(String, Source, u64)>> {
-        match self.slot {
-            Some(slot) => Ok(skyward_vab::slot_sizes(slot)?
-                .into_iter()
-                .filter(|(_, size)| *size > 0)
-                .map(|(base, size)| (base.clone(), Source::Logical(base), size))
-                .collect()),
-            None => {
-                let mut out = Vec::new();
-                for one in fstab::mountable()? {
-                    if one.point == DATA || one.name == "userdata" {
-                        continue;
-                    }
-                    // A table may name a partition this phone does not have:
-                    // the Mi MIX 2's names a card reader with no card in it
-                    // (/dev/block/mmcblk0p1), and this phone's bootloader
-                    // path need not be a recovery's. What is not there cannot
-                    // be backed up, and one absent partition is not a reason
-                    // for the whole page to say nothing — this runs before
-                    // the first frame, so it used to be a reason for the
-                    // recovery not to start at all.
-                    let Ok(device) = fstab::device(&one.ways[0]) else {
-                        continue;
-                    };
-                    let device = PathBuf::from(device);
-                    let Ok(size) = skyward_block::size_bytes(&device) else {
-                        continue;
-                    };
-                    out.push((one.name.clone(), Source::Block(device.clone()), size));
-                }
-                Ok(out)
-            }
-        }
-    }
-
-    /// How large each of those is by its base name, which is what a restore
-    /// compares the bytes a backup stored against.
-    fn system_sizes(&self) -> Result<Vec<(String, u64)>> {
-        Ok(self.system()?.into_iter().map(|(base, _, size)| (base, size)).collect())
-    }
-
-    /// Whether an update in flight could be changing these partitions at all.
-    fn has_super(&self) -> bool {
-        self.slot.is_some()
-    }
-}
-
-/// The partitions a phone with one set of them keeps its system across: the
-/// table's own mount points, deepest place first, so a folder is not taken
-/// away from under what is mounted in it.
-pub fn system_points() -> Result<Vec<String>> {
-    let mut points: Vec<String> = fstab::mountable()?
-        .into_iter()
-        .map(|one| one.point)
-        .filter(|point| point != DATA)
-        .collect();
-    let places = |p: &str| p.chars().filter(|c| *c == '/').count();
-    points.sort_by_key(|p| std::cmp::Reverse(places(p)));
-    Ok(points)
 }
 
 /// Tells how far a part has come in a pass over it, at most every
@@ -467,107 +380,28 @@ fn free_bytes(path: &Path) -> Result<u64> {
     Ok(mount::space(there).with_context(|| format!("look at the room on {}", there.display()))?.available)
 }
 
+/// System partitions a legacy phone has in its own fstab, with their physical devices.
+fn legacy_system() -> Result<Vec<(String, PathBuf, u64)>> {
+    const SYSTEM: &[&str] = &["system", "system_root", "vendor", "cust", "product", "odm", "system_ext", "vendor_dlkm", "system_dlkm", "cache"];
+    let mut found = Vec::new();
+    for entry in fstab::mountable()? {
+        if !SYSTEM.contains(&entry.name.as_str()) {
+            continue;
+        }
+        let Some(way) = entry.ways.first() else { continue };
+        let Ok(device) = fstab::device(way) else { continue };
+        let device = PathBuf::from(device);
+        let Ok(size) = skyward_block::size_bytes(&device) else { continue };
+        if !found.iter().any(|(name, path, _)| name == &entry.name || path == &device) {
+            found.push((entry.name, device, size));
+        }
+    }
+    Ok(found)
+}
+
 /// The slot's partitions in super are read or written whole only while no
-/// update is changing them. A phone with one set of partitions has no
-/// snapshot to be in flight and no `super` to change, and its state cannot
-/// be read at all where `/metadata` is not mounted: that is not a reason to
-/// One thing a backup can take on this phone: the name the page ticks, the
-/// kind of item it makes, where it is read from or mounted as the page says,
-/// how it is read, and how large it is. Which these are is the phone's own
-/// affair. A configuration that names the partitions says so; otherwise the
-/// partitions the phone's own table mounts and the ones that start the
-/// phone, where they exist on this board, say it.
-#[derive(Debug, Clone)]
-pub struct Choice {
-    /// The partition's name, or `data` for the data partition's files.
-    pub name: String,
-    pub part: Part,
-    /// Where it is read from or mounted, which the page says under the name.
-    pub hint: String,
-    pub source: Source,
-    pub size: u64,
-}
-
-/// Everything a backup can take here, in the order to offer it: what starts
-/// the phone, then what the phone runs, then its files, then the baseband's
-/// settings. A configuration that names the partitions is followed, since
-/// which of them a person should be asked about at all is the phone's
-/// affair, and a name that is not a partition here is left out rather than
-/// offered with nothing behind it.
-pub fn choices(efs: &[String], named: &[String]) -> Result<Vec<Choice>> {
-    let phone = Phone::now()?;
-    let whole = phone.system()?;
-    let boot: Vec<String> = BOOT
-        .iter()
-        .map(|name| name.to_string())
-        .filter(|name| phone.device(name).exists())
-        .collect();
-    let order: Vec<String> = match named.is_empty() {
-        true => boot
-            .iter()
-            .chain(whole.iter().map(|(base, _, _)| base))
-            .chain(["data".to_string(), "media".to_string()].iter())
-            .chain(efs.iter())
-            .cloned()
-            .collect(),
-        false => named.to_vec(),
-    };
-    let table = skyward_block::fstab::mountable()?;
-    let mut out = Vec::new();
-    for name in order {
-        let (part, source, size, hint) = match name.as_str() {
-            "data" => (Part::Data, Source::Data, 0, DATA.to_string()),
-            "media" => (Part::Media, Source::Media, 0, SHARED_STORAGE.to_string()),
-            _ if boot.contains(&name) => {
-                let device = phone.device(&name);
-                let size = skyward_block::size_bytes(&device)?;
-                (
-                    Part::Boot,
-                    Source::Block(device.clone()),
-                    size,
-                    device.display().to_string(),
-                )
-            }
-            _ if efs.contains(&name) => {
-                let device = partition(&name);
-                if !device.exists() {
-                    continue;
-                }
-                let size = skyward_block::size_bytes(&device)?;
-                (
-                    Part::Efs,
-                    Source::Block(device.clone()),
-                    size,
-                    device.display().to_string(),
-                )
-            }
-            _ => match whole.iter().find(|(base, _, _)| *base == name) {
-                Some((_, source, size)) => {
-                    let hint = match table.iter().find(|one| one.name == name) {
-                        Some(one) => one.point.clone(),
-                        None => phone.device(&name).display().to_string(),
-                    };
-                    (Part::System, source.clone(), *size, hint)
-                }
-                None => continue,
-            },
-        };
-        out.push(Choice {
-            name,
-            part,
-            hint,
-            source,
-            size,
-        });
-    }
-    Ok(out)
-}
-
-/// refuse an image of a partition it owns outright.
-fn no_update(has_super: bool) -> Result<()> {
-    if !has_super {
-        return Ok(());
-    }
+/// update is changing them.
+fn no_update() -> Result<()> {
     let state = skyward_vab::snapshot_state()?;
     if state != SnapshotState::None {
         return Err(Refusal::Update(state).into());
@@ -575,52 +409,76 @@ fn no_update(has_super: bool) -> Result<()> {
     Ok(())
 }
 
-fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<PathBuf> {
-    let phone = Phone::now()?;
-    let all = choices(&t.efs, &t.offered)?;
-    let picked: Vec<&Choice> = all.iter().filter(|c| t.chosen.contains(&c.name)).collect();
-    ensure!(
-        !picked.is_empty(),
-        "none of what is chosen is a partition this phone can back up"
-    );
-    let system = picked.iter().any(|c| c.part == Part::System);
-    if system {
-        no_update(phone.has_super())?;
+/// What of the files under `top` did not read, each by where it is on the
+/// phone.
+fn on_the_phone(top: &str, unread: &[Unread]) -> Vec<Unread> {
+    unread.iter().map(|u| Unread { path: Path::new(top).join(&u.path).display().to_string(), ..u.clone() }).collect()
+}
+
+/// What of the phone's files the backup `manifest` records did not read as
+/// it was made, and so is not in it, each by where it is on the phone.
+pub fn unread(manifest: &Manifest) -> Vec<Unread> {
+    let files = manifest.items.iter().filter_map(|item| match item.part {
+        Part::Data => Some((DATA, item)),
+        Part::Media => Some((SHARED_STORAGE, item)),
+        Part::Boot | Part::System | Part::Efs => None,
+    });
+    files.flat_map(|(top, item)| on_the_phone(top, &item.unread)).collect()
+}
+
+/// Make the backup: gives its folder, and what of the phone's files did
+/// not read and so is not in it.
+fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(PathBuf, Vec<Unread>)> {
+    let slot = skyward_vab::current_slot()?;
+    let [boot, system, data, media, efs] = t.parts;
+    if system && slot.is_some() {
+        no_update()?;
     }
     let skipped = data_skipped(&t.skipped, FORMAT);
     let storage_skipped = storage_skipped();
-    // What the parts' files take uncompressed: the bytes each holds, and
-    // the data partition's archive headers. A partition that holds nothing
-    // has nothing to keep, and is left out as it is left out of the offer.
     let mut plan: Vec<(Part, String, Source, u64)> = Vec::new();
+    // What the parts' files take uncompressed: the bytes each holds, and
+    // the data partition's archive headers.
     let mut needed = 0;
-    let boot = picked.iter().any(|c| c.part == Part::Boot);
-    if boot && phone.slot.is_some() {
+    if boot {
         // The boot partitions are backed up as the installed system's,
         // whose boot set goes back into them first.
-        skyward_systems::install::ensure_installed()?;
-    }
-    for c in &picked {
-        match c.part {
-            Part::Data => {
-                let (bytes, entries) = archive::measure(Path::new(DATA), &skipped, cancel)
-                    .context("measure the data partition's files")?;
-                plan.push((Part::Data, c.name.clone(), Source::Data, bytes));
-                needed += entries * ENTRY_BYTES;
+        if slot.is_some() { skyward_systems::install::ensure_installed()?; }
+        for name in BOOT {
+            let device = partition(&format!("{name}{}", slot.map_or("", Slot::suffix)));
+            if device.exists() {
+                let size = skyward_block::size_bytes(&device)?;
+                plan.push((Part::Boot, name.to_string(), Source::Block(device), size));
             }
-            Part::Media => {
-                let (bytes, entries) = archive::measure(Path::new(SHARED_STORAGE), &storage_skipped, cancel)
-                    .context("measure internal storage's files")?;
-                plan.push((Part::Media, c.name.clone(), Source::Media, bytes));
-                needed += entries * ENTRY_BYTES;
-            }
-            Part::System if c.size == 0 => {}
-            _ => plan.push((c.part, c.name.clone(), c.source.clone(), c.size)),
         }
     }
-    // Whether the data partition's files are among the parts, as the
-    // manifest keeps the key that opens them only when they are.
-    let data = plan.iter().any(|(part, ..)| *part == Part::Data);
+    if system && let Some(slot) = slot {
+        // A partition of the slot that holds nothing has nothing to keep.
+        for (base, size) in skyward_vab::slot_sizes(slot)?.into_iter().filter(|(_, size)| *size > 0) {
+            plan.push((Part::System, base.clone(), Source::Logical(base), size));
+        }
+    }
+    if system && slot.is_none() {
+        plan.extend(legacy_system()?.into_iter().map(|(name, device, size)| (Part::System, name, Source::Block(device), size)));
+    }
+    if data {
+        let (bytes, entries) = archive::measure(Path::new(DATA), &skipped, cancel).context("measure the data partition's files")?;
+        plan.push((Part::Data, "data".into(), Source::Data, bytes));
+        needed += entries * ENTRY_BYTES;
+    }
+    if media {
+        let (bytes, entries) = archive::measure(Path::new(SHARED_STORAGE), &storage_skipped, cancel).context("measure internal storage's files")?;
+        plan.push((Part::Media, "media".into(), Source::Media, bytes));
+        needed += entries * ENTRY_BYTES;
+    }
+    if efs {
+        for name in &t.efs {
+            let device = partition(name);
+            ensure!(device.exists(), "the phone has no partition {name}");
+            let size = skyward_block::size_bytes(&device)?;
+            plan.push((Part::Efs, name.clone(), Source::Block(device), size));
+        }
+    }
     // Compressed, what the files take is not known until they are written.
     needed += plan.iter().map(|p| p.3).sum::<u64>();
     let free = free_bytes(&t.into)?;
@@ -632,9 +490,10 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
         mount::remount_writable(at, true)?;
     }
     let folder = t.into.join(&t.stamp);
-    let made = (|| -> Result<()> {
+    let made = (|| -> Result<Vec<Unread>> {
         skyward_files::make_folders(&folder, t.ownership)?;
-        let mut items = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
+        let mut left_out = Vec::new();
         for (k, (part, name, source, size)) in plan.iter().enumerate() {
             let file = match (part, t.compress) {
                 (Part::Data | Part::Media, false) => format!("{name}.tar"),
@@ -644,38 +503,36 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
             };
             let mut writer = Writer::create(&folder, &file, t.compress, t.ownership);
             let mut telling = Telling::new(tell, k, *size, false);
-            match source {
+            let unread = match source {
                 Source::Block(device) => {
                     let mut from = File::open(device).with_context(|| format!("open {}", device.display()))?;
                     copy(&mut from, &mut writer, *size, cancel, &mut telling).with_context(|| format!("back up {name}"))?;
+                    Vec::new()
                 }
                 Source::Logical(base) => {
-                    // A logical partition is only reached whole through a
-                    // mapping, which is a thing a phone with one set of them
-                    // does not have; the plan puts those in as their own
-                    // devices, so this is the shape of a slot phone alone.
-                    let Some(slot) = phone.slot else {
-                        anyhow::bail!("{base} is a logical partition on a phone that has no super");
-                    };
-                    let whole = skyward_vab::map_whole(slot, base, &format!("skyward-backup-{base}{}", phone.suffix), true)?;
+                    let slot = slot.context("a logical partition needs an A/B slot")?;
+                    let whole = skyward_vab::map_whole(slot, base, &format!("skyward-backup-{base}{}", slot.suffix()), true)?;
                     let copied = File::open(&whole.device)
                         .with_context(|| format!("open {}", whole.device.display()))
                         .and_then(|mut from| copy(&mut from, &mut writer, whole.size, cancel, &mut telling));
                     skyward_vab::unmap_whole(&whole)?;
                     copied.with_context(|| format!("back up {name}"))?;
+                    Vec::new()
                 }
                 Source::Data => {
-                    archive::pack(Path::new(DATA), &skipped, &mut writer, cancel, &mut |done| {
-                        telling.done(done)
-                    })
+                    let unread = archive::pack(Path::new(DATA), &skipped, &mut writer, cancel, &mut |done| telling.done(done))
                         .context("back up the data partition's files")?;
+                    left_out.extend(on_the_phone(DATA, &unread));
+                    unread
                 }
                 Source::Media => {
-                    archive::pack(Path::new(SHARED_STORAGE), &storage_skipped, &mut writer, cancel, &mut |done| telling.done(done))
+                    let unread = archive::pack(Path::new(SHARED_STORAGE), &storage_skipped, &mut writer, cancel, &mut |done| telling.done(done))
                         .context("back up internal storage's files")?;
+                    left_out.extend(on_the_phone(SHARED_STORAGE, &unread));
+                    unread
                 }
-            }
-            items.push(Item { part: *part, name: name.clone(), stored: writer.finish()? });
+            };
+            items.push(Item { part: *part, name: name.clone(), stored: writer.finish()?, unread });
         }
         if t.verify {
             for (k, item) in items.iter().enumerate() {
@@ -685,12 +542,20 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
         }
         let data_key = if data { Some(data_key()?) } else { None };
         let manifest = Manifest {
-            format: FORMAT, device: t.device.clone(), made: t.made, slot: phone.suffix.clone(),
-            system: t.system.clone(), android: t.android.clone(), data_key, items,
+            format: Manifest::layout(&items),
+            device: t.device.clone(),
+            made: t.made,
+            slot: slot.map_or("", Slot::suffix).into(),
+            system: t.system.clone(),
+            android: t.android.clone(),
+            data_key,
+            name: t.name.as_deref().and_then(skyward_backup::label),
+            note: t.note.as_deref().and_then(skyward_backup::label),
+            items,
         };
         manifest.write(&folder, t.ownership)?;
         unsafe { libc::sync() };
-        Ok(())
+        Ok(left_out)
     })();
     // A backup that did not finish is not left half made.
     let made = match made {
@@ -700,14 +565,15 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
         },
         other => other,
     };
-    if let Some(at) = &t.remount {
+    let left_out = if let Some(at) = &t.remount {
         let read_only = mount::remount_writable(at, false);
-        made?;
+        let left_out = made?;
         read_only?;
+        left_out
     } else {
-        made?;
-    }
-    Ok(folder)
+        made?
+    };
+    Ok((folder, left_out))
 }
 
 /// Read a part back from its files whole and see that it is what was
@@ -719,6 +585,11 @@ fn check(folder: &Path, stored: &Stored, cancel: &AtomicBool, telling: &mut Tell
     reader.read_to_end(&mut rest).context("read")?;
     ensure!(rest.is_empty(), "the backup holds more than was stored");
     reader.check(stored)
+}
+
+/// The index of a part in [`Part::ALL`].
+fn index(part: Part) -> usize {
+    Part::ALL.iter().position(|&p| p == part).expect("every part is listed")
 }
 
 /// A reader that counts the bytes it gives, where the count can be read
@@ -741,20 +612,27 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     if manifest.device != t.device {
         return Err(Refusal::OtherPhone(manifest.device).into());
     }
-    let phone = Phone::now()?;
-    let mut items: Vec<&Item> = manifest.items.iter().filter(|i| t.chosen.contains(&i.name)).collect();
+    if let Some(low) = skyward_install::low_charge_now()? {
+        return Err(Refusal::LowCharge(low).into());
+    }
+    let slot = skyward_vab::current_slot()?;
+    let mut items: Vec<&Item> = manifest.items.iter().filter(|i| t.parts[index(i.part)]).collect();
     ensure!(!items.is_empty(), "nothing chosen to restore is in the backup");
     items.sort_by_key(|i| RESTORE_ORDER.iter().position(|&p| p == i.part));
     // All that can be seen before anything is written.
     let system = items.iter().any(|i| i.part == Part::System);
-    if system || items.iter().any(|i| i.part == Part::Boot) {
-        no_update(phone.has_super())?;
+    if slot.is_some() && (system || items.iter().any(|i| i.part == Part::Boot)) {
+        no_update()?;
     }
-    let sizes = if system { phone.system_sizes()? } else { Vec::new() };
+    let legacy = if system && slot.is_none() { legacy_system()? } else { Vec::new() };
+    let sizes = match (system, slot) {
+        (true, Some(slot)) => skyward_vab::slot_sizes(slot)?,
+        _ => legacy.iter().map(|(name, _, size)| (name.clone(), *size)).collect(),
+    };
     for item in &items {
         match item.part {
             Part::Boot | Part::Efs => {
-                let device = target(item, &phone);
+                let device = target(item, slot);
                 ensure!(device.exists(), "the phone has no partition {}", device.display());
                 let size = skyward_block::size_bytes(&device)?;
                 ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
@@ -790,24 +668,18 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
     }
     for item in items.iter().filter(|i| matches!(i.part, Part::Boot | Part::Efs)) {
-        let device = target(item, &phone);
+        let device = target(item, slot);
         for point in mount::points_of(skyward_block::devnum(&device)?)? {
             mount::umount(&point).with_context(|| format!("{} is in use at {}", device.display(), point.display()))?;
         }
     }
-    if system && phone.slot.is_some() {
-        // A phone with a super has every logical partition taken off the
-        // running system at once, before anything is written. A phone with
-        // one set of partitions comes off each one where it is mounted,
-        // just before it is written, below — which leaves a partition this
-        // backup does not hold mounted and undisturbed: the cache a log is
-        // open on could not be taken off any other way.
-        (t.detach)().context("take the system's partitions off before writing over them")?;
+    if system {
+        (t.detach)().context("take the slot's partitions off before writing over them")?;
     }
     // The boot partitions are restored as the installed system's, whose
     // boot set goes back into them first, so that the second system's is
     // not left kept as being there.
-    if items.iter().any(|i| i.part == Part::Boot) {
+    if slot.is_some() && items.iter().any(|i| i.part == Part::Boot) {
         skyward_systems::install::ensure_installed()?;
     }
     // Once anything is written, the restore goes on to its end.
@@ -817,29 +689,23 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         match item.part {
             Part::Boot | Part::Efs => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                write_image(&target(item, &phone), &t.folder, &item.stored, &mut telling)?;
+                write_image(&target(item, slot), &t.folder, &item.stored, &mut telling)?;
+            }
+            Part::System if slot.is_none() => {
+                let (_, device, _) = legacy.iter().find(|(name, _, _)| name == &item.name).context("unknown legacy system partition")?;
+                ensure!(skyward_block::size_bytes(device)? == item.stored.size, "{} changed size", device.display());
+                for point in mount::points_of(skyward_block::devnum(device)?)? {
+                    mount::umount(&point).with_context(|| format!("{} is in use at {}", device.display(), point.display()))?;
+                }
+                let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
+                write_image(device, &t.folder, &item.stored, &mut telling)?;
             }
             Part::System => {
+                let slot = slot.context("a logical partition needs an A/B slot")?;
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                // Where the phone has a super, its logical partitions are only
-                // reached whole through a mapping made for this; where it has
-                // one set of partitions, the partition itself is written.
-                let written = match phone.slot {
-                    Some(slot) => {
-                        let whole = skyward_vab::map_whole(slot, &item.name, &format!("skyward-restore-{}{}", item.name, phone.suffix), false)?;
+                let whole = skyward_vab::map_whole(slot, &item.name, &format!("skyward-restore-{}{}", item.name, slot.suffix()), false)?;
                 let written = write_image(&whole.device, &t.folder, &item.stored, &mut telling);
                 skyward_vab::unmap_whole(&whole)?;
-                written
-                    }
-                    None => {
-                        let device = phone.device(&item.name);
-                        for point in mount::points_of(skyward_block::devnum(&device)?)? {
-                            mount::umount(&point)
-                                .with_context(|| format!("{} is in use at {}", device.display(), point.display()))?;
-                        }
-                        write_image(&device, &t.folder, &item.stored, &mut telling)
-                    }
-                };
                 written?;
             }
             Part::Data | Part::Media => {
@@ -849,9 +715,12 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
                 let from = Counted { inner: &mut reader, read: &read };
                 let mut progress = |_: u64| telling.done(read.get());
                 let mut gone = match item.part {
-                    Part::Data => restore_data(from, Path::new(DATA), &t.skipped, manifest.format, afresh, &go_on, &mut progress)
-                        .context("restore the data partition's files")?,
-                    _ => restore_storage(from, Path::new(SHARED_STORAGE), &go_on, &mut progress).context("restore internal storage's files")?,
+                    Part::Data => {
+                        let backed_up = DataBackup { phone_skipped: &t.skipped, format: manifest.format, unread: &item.unread };
+                        restore_data(from, Path::new(DATA), &backed_up, afresh, &go_on, &mut progress).context("restore the data partition's files")?
+                    }
+                    _ => restore_storage(from, Path::new(SHARED_STORAGE), &item.unread, &go_on, &mut progress)
+                        .context("restore internal storage's files")?,
                 };
                 io::copy(&mut reader, &mut io::sink()).context("read the rest of the backup")?;
                 reader.check(&item.stored)?;
@@ -901,30 +770,42 @@ fn user_of(rel: &Path) -> Option<u32> {
     name.split('.').next()?.parse().ok()
 }
 
+/// How a backup's files of the data partition were taken: what of the
+/// partition the phone's own secure world keeps in step, which backups
+/// leave out; the layout the backup is in; and what did not read as it was
+/// made.
+struct DataBackup<'a> {
+    phone_skipped: &'a [String],
+    format: u32,
+    unread: &'a [Unread],
+}
+
 /// Make the data partition at `data` hold the files the backup read from
-/// `from` holds of it, in the layout `format`: all but what backups leave
-/// out, which stays as the phone has it, as do the phone's own keys, under
-/// which the backup's files are written. Nothing kept for one user alone is
-/// put back for a user the phone has not got, whose own folders only the
-/// system makes: the system counts as its users those it has a record of.
-/// On a data partition made `afresh` since a backup in the layout before,
-/// which holds nothing of the apps' folders in internal storage, what is in
-/// those folders now goes: it is owned by the apps as the system made
-/// afresh numbered them, and the backup's apps, numbered as they were,
-/// could not open it. Gives the folders of users gone, which are not made.
+/// `from` holds of it: all but what backups leave out and what did not
+/// read as this one was made, which stay as the phone has them, as do the
+/// phone's own keys, under which the backup's files are written. Nothing
+/// kept for one user alone is put back for a user the phone has not got,
+/// whose own folders only the system makes: the system counts as its users
+/// those it has a record of. On a data partition made `afresh` since a
+/// backup in the layout before, which holds nothing of the apps' folders in
+/// internal storage, what is in those folders now goes: it is owned by the
+/// apps as the system made afresh numbered them, and the backup's apps,
+/// numbered as they were, could not open it. Gives the folders of users
+/// gone, which are not made.
 fn restore_data(
     from: impl Read,
     data: &Path,
-    phone_skipped: &[String],
-    format: u32,
+    backed_up: &DataBackup,
     afresh: bool,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<Vec<PathBuf>> {
     let users = users(data)?;
-    let skipped = data_skipped(phone_skipped, format).and(move |rel| user_of(rel).is_some_and(|user| !users.contains(&user)));
+    let unread = backed_up.unread.to_vec();
+    let skipped = data_skipped(backed_up.phone_skipped, backed_up.format)
+        .and(move |rel| archive::among(&unread, rel) || user_of(rel).is_some_and(|user| !users.contains(&user)));
     let unpacked = archive::unpack(from, data, &skipped, Others::Removed, cancel, progress)?;
-    if afresh && format == FORMAT_WITHOUT_STORAGE {
+    if afresh && backed_up.format == FORMAT_WITHOUT_STORAGE {
         empty_apps_folders(&data.join(STORAGE))?;
     }
     Ok(unpacked.unmade.iter().map(|u| data.join(u)).collect())
@@ -932,10 +813,13 @@ fn restore_data(
 
 /// Put the users' own files the backup read from `from` holds back into
 /// internal storage at `storage`: a file of the same name is the backup's
-/// again, and what the backup does not hold stays. Gives the folders of
-/// users gone, which are not made.
-fn restore_storage(from: impl Read, storage: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<Vec<PathBuf>> {
-    let unpacked = archive::unpack(from, storage, &storage_skipped(), Others::Kept, cancel, progress)?;
+/// again, and what the backup does not hold stays, as does what was
+/// `unread` as the backup was made. Gives the folders of users gone, which
+/// are not made.
+fn restore_storage(from: impl Read, storage: &Path, unread: &[Unread], cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<Vec<PathBuf>> {
+    let unread = unread.to_vec();
+    let skipped = storage_skipped().and(move |rel| archive::among(&unread, rel));
+    let unpacked = archive::unpack(from, storage, &skipped, Others::Kept, cancel, progress)?;
     Ok(unpacked.unmade.iter().map(|u| storage.join(u)).collect())
 }
 
@@ -966,10 +850,10 @@ fn empty_apps_folders(storage: &Path) -> Result<()> {
 }
 
 /// The partition a part of a backup goes back to.
-fn target(item: &Item, phone: &Phone) -> PathBuf {
+fn target(item: &Item, slot: Option<Slot>) -> PathBuf {
     match item.part {
         Part::Efs => partition(&item.name),
-        _ => phone.device(&item.name),
+        _ => partition(&format!("{}{}", item.name, slot.map_or("", Slot::suffix))),
     }
 }
 
@@ -1115,7 +999,8 @@ mod tests {
         put(&now.join(STORAGE).join("0/Android/data/com.fresh/files/first"), b"made as it started");
         assert_eq!(users(&now).unwrap(), BTreeSet::from([0]));
 
-        let unmade = restore_data(data.as_slice(), &now, &[], FORMAT, true, &never, &mut quiet).unwrap();
+        let whole = DataBackup { phone_skipped: &[], format: FORMAT, unread: &[] };
+        let unmade = restore_data(data.as_slice(), &now, &whole, true, &never, &mut quiet).unwrap();
         assert_eq!(unmade, [now.join(STORAGE).join("10"), now.join(USERS).join("10")], "the second user's own folders are not made");
         let read = |rel: &str| fs::read(now.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
         assert_eq!(read("system/users/userlist.xml"), b"the users then");
@@ -1138,7 +1023,7 @@ mod tests {
         assert_eq!(read("media/0/DCIM/Camera/IMG_0002.jpg"), b"a photo since", "the user's own files stay");
         assert!(!now.join("media/0/DCIM/Camera/IMG_0001.jpg").exists(), "and are a part of their own");
 
-        let unmade = restore_storage(storage.as_slice(), &now.join(STORAGE), &never, &mut quiet).unwrap();
+        let unmade = restore_storage(storage.as_slice(), &now.join(STORAGE), &[], &never, &mut quiet).unwrap();
         assert_eq!(unmade, [now.join(STORAGE).join("10")]);
         assert_eq!(read("media/0/DCIM/Camera/IMG_0001.jpg"), b"a photo");
         assert_eq!(read("media/0/DCIM/Camera/IMG_0002.jpg"), b"a photo since", "what the backup does not hold stays");
@@ -1150,6 +1035,40 @@ mod tests {
             remove_key(&root, new);
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn on_the_phone_a_folder_whose_key_is_out_is_left_out_of_a_backup_and_stays_at_a_restore() {
+        let root = scratch("closed");
+        let (was, now) = (root.join("was"), root.join("now"));
+        let (system, until_restart, since_restart) = (key(&root, 6), key(&root, 7), key(&root, 8));
+        // A folder the system encrypts anew each time it starts: the key
+        // of the start before is in no keyring.
+        encrypted(&was.join("system"), &system);
+        put(&was.join("system/packages.list"), b"com.example 10123");
+        encrypted(&was.join("kept_until_restart"), &until_restart);
+        put(&was.join("kept_until_restart/swap"), b"of the start before");
+        remove_key(&root, &until_restart);
+        let never = AtomicBool::new(false);
+        assert_eq!(archive::measure(&was, &data_skipped(&[], FORMAT), &never).unwrap(), (17, 2), "it is not counted");
+        let mut data = Vec::new();
+        let unread = archive::pack(&was, &data_skipped(&[], FORMAT), &mut data, &never, &mut quiet).unwrap();
+        assert_eq!(unread, [Unread { path: "kept_until_restart".into(), why: archive::Why::NoKey, said: None }]);
+
+        encrypted(&now.join("system"), &system);
+        put(&now.join("system/packages.list"), b"com.fresh 10087");
+        encrypted(&now.join("kept_until_restart"), &since_restart);
+        put(&now.join("kept_until_restart/swap"), b"of this start");
+        fs::create_dir_all(now.join(USERS)).unwrap();
+        let backed_up = DataBackup { phone_skipped: &[], format: skyward_backup::FORMAT_WITH_UNREAD, unread: &unread };
+        assert!(restore_data(data.as_slice(), &now, &backed_up, false, &never, &mut quiet).unwrap().is_empty());
+        assert_eq!(fs::read(now.join("system/packages.list")).unwrap(), b"com.example 10123");
+        assert_eq!(fs::read(now.join("kept_until_restart/swap")).unwrap(), b"of this start", "what did not read stays as the phone has it");
+
+        fs::remove_dir_all(&root).unwrap();
+        for key in [&system, &since_restart] {
+            remove_key(Path::new(SHARED_STORAGE), key);
+        }
     }
 
     #[test]
@@ -1172,7 +1091,8 @@ mod tests {
 
         // The data partition the backup was made on leaves internal
         // storage as it is.
-        assert!(restore_data(data.as_slice(), &same, &[], FORMAT_WITHOUT_STORAGE, false, &never, &mut quiet).unwrap().is_empty());
+        let before = DataBackup { phone_skipped: &[], format: FORMAT_WITHOUT_STORAGE, unread: &[] };
+        assert!(restore_data(data.as_slice(), &same, &before, false, &never, &mut quiet).unwrap().is_empty());
         assert_eq!(fs::read(same.join(USERS).join("0/com.example/files/alarm")).unwrap(), b"7:00");
         for kind in APPS_KINDS {
             assert_eq!(fs::read(same.join(STORAGE).join("0/Android").join(kind).join("com.example/kept")).unwrap(), b"the app's own");
@@ -1180,7 +1100,7 @@ mod tests {
 
         // One made afresh has the apps' folders emptied, the folders that
         // hold them and the user's own files staying.
-        assert!(restore_data(data.as_slice(), &afresh, &[], FORMAT_WITHOUT_STORAGE, true, &never, &mut quiet).unwrap().is_empty());
+        assert!(restore_data(data.as_slice(), &afresh, &before, true, &never, &mut quiet).unwrap().is_empty());
         for kind in APPS_KINDS {
             let folder = afresh.join(STORAGE).join("0/Android").join(kind);
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "{}", folder.display());

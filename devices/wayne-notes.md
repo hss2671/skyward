@@ -104,7 +104,6 @@ Skyward 中输入当前锁屏密码后，解锁成功、原有文件可见、触
   安全服务、hwservicemanager，并匹配 qseecom/ion 的设备权限。
 - 安装系统 boot 头为 Android 11 / 2022-10，系统补丁为 2022-10-05。
   原 recovery 头 Android 13 / 2023-02 导致 Keymaster configure -38。
-  legacy_version 对齐版本后服务可启动，但仍不足以解密。
 - Melon 4.19.243 内核提供 /dev/mmcblk0rpmb 字符节点，旧 vendor
   查找 /dev/block/mmcblk0rpmb。配置在 qseecomd 之前条件创建别名。
   补齐后 RPMB 初始化恢复，但全新启动仍无法打开 /data/unencrypted/key，

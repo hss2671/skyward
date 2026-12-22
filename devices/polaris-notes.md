@@ -1,5 +1,43 @@
 # MIX 2S / polaris：解密适配记录
 
+## Wi-Fi 错误 22 与无线传输（2026-11-30，完整镜像临时启动已验证）
+
+当前完整 v2 镜像已通过 fastboot boot 在 MIX 2S 上启动。用户确认 Wi-Fi 可扫描并连接、触摸正常；关闭后重新开启仍可连接，同一网络浏览器能够打开无线传输网页。日志确认取得 DHCP 地址且互联网探测通过。此轮未测试文件上传/下载、刷包前完整服务退出流程或其他 ROM；没有刷写 recovery，重启后仍使用原先刷入的版本。
+
+原错误为向 /dev/wlan 写入三个字节 ON 加 NUL 时返回 EINVAL（错误 22）。写入长度符合驱动要求；实际缺少共享调制解调器固件所需服务、远程存储和 RFS 环境。仅加入 cnss-daemon 不能解决依赖。现在仅在 wlan.qcom_remote_storage=true 的 polaris 上，按顺序启动 qrtr-ns、vndservicemanager（参数 /dev/vndbinder）、pd-mapper、tftp_server、rmt_storage、pm-service 和 cnss-daemon，随后启动 DSP/WLAN 和 supplicant。依赖跨 Wi-Fi 开关保留，安装前先关闭 supplicant 与供电客户端，再停止基础服务、释放回环设备；若不能安全退出则拒绝继续覆盖已安装系统。
+
+rmt_storage 使用 modemst1/modemst2/fsc/fsg 的限额 tmpfs 副本，写请求只落在 RAM。它运行于独立挂载命名空间，整个 /dev/block 被屏蔽，仅暴露四个 loop 节点。tftp_server 的 persist/RFS 写目录也位于 RAM。实机检查 rmt_storage 的四个分区描述符均为主设备号 7 的 loop，挂载命名空间与 init 不同。不得取消隔离，亦不得直接针对真实 NV 分区启动 rmt_storage。
+
+第一份完整候选暴露了旧 SELinux 策略拒绝 kernel -> recovery:fd use 的问题，导致 loop I/O 错误和 modem fatal。v2 复用已有 recovery.apex_loop_context=u:r:su:s0，仅通过一次性 wlan-ram-loop 助手在该域打开 tmpfs backing；主界面和固件服务保持原上下文。可写 loop 接口拒绝非普通文件、符号链接和非 tmpfs backing，且在启动供电客户端前先测试读取。v2 日志中 modem fatal、loop I/O 错误及该类回环 FD 拒绝均为 0。
+
+当前安装系统为 Android 11，实际使用 HIDL supplicant；早先离线 boot 来自 AviumUI 16.2.1，使用 AIDL。service=auto 现在读取已安装 vendor VINTF manifest，并预登记对应服务名称，避免用 recovery 自身 SDK 或固定 Android 16 名称推断。其他 ROM 的扫描、连接和文件传输仍需分别验证。
+
+最终候选：target/skyward-polaris-wifi-rmt-v2-20261130.img，50,278,400 字节（47.949 MiB，小于 64 MiB），SHA256 a97d0aa74970b41bf176bdb4a08a3897f4de21f8ce39f4428769dee0974d01bf。镜像内主程序、配置、system-init 与构建输入一致；实机主程序和配置哈希亦匹配。保留已验证的 legacy-ICE 内核，SHA256 dc1231d9012493a2f60af33196cd655ce24ee7520cb34de3c2ed3253ea1f08d1，版本头仍为 16.0.0 / 2026-07-01。本轮未改变解密代码、触摸/振动配置或其他机型配置；当前镜像中的内部存储解锁尚未单独回归。
+
+重新编译时必须保留默认 wifi 功能，不要追加 `--no-default-features`。以下命令使用本机已有 lite 字体、NTFS 包、system-init 及已修复底包；新环境需先按项目文档准备这些输入：
+
+```bash
+cd /home/skyward-diting
+export PATH=/root/.cargo/bin:$PATH
+export ANDROID_NDK_HOME=/home/ndk29/android-ndk-r29
+CARGO_BUILD_JOBS=2 cargo build --locked --release -p skyward-pack
+CARGO_BUILD_JOBS=2 cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+
+target/release/skyward-pack recovery \
+  --stock target/stock/polaris/recovery-419-legacyice-base.img \
+  --partition-size 67108864 \
+  --binary target/aarch64-linux-android/release/skyward \
+  --system-init target/system-init/aarch64-linux-android/release/system-init \
+  --config devices/polaris.toml \
+  --font resources/fonts/MiSansVF-lite.ttf \
+  --mono resources/fonts/KirkMono-Regular.ttf \
+  --mono-license resources/fonts/KirkMono-OFL.txt \
+  --ntfs3g target/ntfs3g \
+  --out target/skyward-polaris-wifi-rmt-v2-20261130.img
+```
+
+验证记录：47 项 skyward-config 测试、3 项 service_control 测试、Android arm64/API30 默认 Wi-Fi release 构建与关闭默认功能的 check 通过。Clippy 非严格模式通过，既有 fileserve 告警保留；严格模式受已有 avb/root_modules 告警阻断，不应记作全绿。镜像容量、header、内核及内容核对通过。日志、构建输出及镜像核对结果位于 target/diagnostics/polaris-wifi-error22-20261130/。本次 9 个源码/配置/说明文件清单在 target/github-sync-polaris-wifi-20261130.txt，无空行、不含镜像或 NV 数据。新 clone 需另行准备命令中的底包、字体、NTFS 程序及 system-init。
+
 ## 氢 OS Android 11：cust 挂载失败阻断密钥服务（2026-11-27）
 
 `20261127-140632` 日志中，首次启动在挂载 `cust` 时出现 `EXT4-fs (sda18): can't mount with data=, fs mounted w/o journal`，继而 `devices not brought up`。`bring_up` 在该处返回，尚未挂载服务依赖的 APEX 或启动 hwservicemanager、qseecomd、Keymaster 3 和 Gatekeeper，解密因此报告 `IKeymasterDevice/default: the other side is gone`。这次尚未进入密钥验证，不能据此判断密码错误或日期不匹配。
@@ -39,7 +77,6 @@ cargo build --locked --release -p skyward-pack
 
 实机只读对照确认：当前 boot 头的版本字段为 `0x200001a7`（Android 16.0.0 / 2026-07），系统和 vendor 的安全补丁属性均为 `2026-07-01`；刷入的 recovery 头仍为 `0x200001a4`（2026-04），其 RAM 配置及安全服务属性也仍为 `2026-04-01`。该配置来自此前 AviumUI 的单独验证组合。合并前后 `keymaster3.rs`、`user.rs`、`keystore.rs` 和 `legacy_mount.rs` 没有差异；本次证据首先指向更换 ROM 后沿用另一 ROM 的版本头，而非已确认的 v0.5.1 密码解锁代码回归。
 
-当前 `polaris.toml` 将 `legacy_version.security_patch` 匹配到这套 Axion 的 `2026-07-01`。必须重新打包并启动新镜像：仅重新编译 Rust 主程序或覆盖手机 RAM 中的 TOML 都不能修改本次启动送入安全世界的镜像头。本轮沿用已修复 4.19 内核、自动挂载选择及 Axion 的 fscrypt v2 路径，不修改其他机型或通用解密源码。
 
 验证镜像：`target/skyward-polaris-051-axion28-password.img`，47,071,232 字节（约 44.9 MiB，小于 64 MiB），SHA256 为 `52aef1f25b7314bcf548bbde1b8c81597f39ca3672c729a98bc6cf18c69b6cdb`。构建、日志和镜像一致性检查记录位于 `target/diagnostics/polaris-axion-password-20261126/`，完整重建命令保存在该目录的 `build.sh`。本轮使用已更新到 v0.5.1 多语言字符集的 `target/merge-validation-20261126/MiSans-static-subset.ttf`；其他打包输入与下方已修复 4.19 底包示例相同。
 
@@ -106,7 +143,6 @@ cargo build --locked --release -p skyward-pack
 
 当前 polaris.toml 的 data options 已移除 inlinecrypt，并匹配本机 AviumUI ZIP 的 boot header/property：Android 16.0.0 / 2026-04-01，header 为 0x200001a4。使用既有 target/stock/polaris/recovery-419-legacyice-base.img 作为 --stock，不需要更换内核。header 匹配与挂载修复同时存在，未单独验证旧 header 的兼容性。
 
-有效镜像 target/skyward-polaris-419-avium-fixed.img。最终镜像已通过 fastboot boot 再次验证，无 RAM 修改，正常 recovery data 成功，DE/CE version 均为 1，RAM 配置与源码一致；用户已确认界面可看到原有文件，触摸正常。大小 46,460,928 字节，SHA256 为 6a46739085734f04c32d37fec72ac4064c7c2d1a55530c3400c66bcfd7f3023f。打包示例见下方，沿用既有修复底包，只将 --out 改为该路径；当前 polaris.toml 已是 AviumUI 设置。只运行 cargo 不会替换已打包镜像中的 TOML。切回 Smartisan 时，legacy_version 改为 12.0.0 / 2022-09-05，data options 加回 inlinecrypt，然后重新打包。该配置不自动识别 ROM 的加密实现。
 
 下方 Axion 和 Smartisan 内容是各自历史组合，不能混用挂载选项与 header。未添加动态分区支持，未改动通用解密源码；本轮最终持久修改只有 devices/polaris.toml 和本记录。已有的其他源码修改属于前序任务，未被覆盖。
 
@@ -124,7 +160,6 @@ cargo build --locked --release -p skyward-pack
 
 本次源码修改：`skyward-crypto/src/fscrypt.rs` 根据实际 mode 区分 v1 的 8 字节描述符与 v2 的 16 字节 identifier；v2 使用内核文件系统密钥 ioctl，校验公共密钥 identifier，拒绝 Keymaster 3 不支持的 wrapped-key 模式。`data.rs` 复用已有 Keymaster 3 解包与无密码 CE 路径，使用对应政策检查；v2 解锁后保留原挂载实例并正常 remount，避免完整 umount 丢失该文件系统的密钥。v1 路径及现代 AIDL KeyMint 调用选择不变。`skyward-config/src/lib.rs` 更新说明与 Polaris 配置校验。
 
-本段历史候选配置的 `legacy_version` 面向上述 Axion boot；当前 `devices/polaris.toml` 已按顶部说明切换为 AviumUI。**切回此前 Smartisan 环境时，应改回 `12.0.0` / `2022-09-05` 并重新打包。此字段不能自动跟随更换后的 ROM；只修改 RAM 配置也不能修改本次启动传入的镜像头。**
 
 候选输出 `target/skyward-polaris-419-axion.img`，沿用修复后的 4.19 内核、字体、NTFS 与 system-init。生成命令与下方相同，仅将 `--out` 改为该路径。配置和加密单元测试 102 项通过，主程序 arm64 Android 构建及镜像内 header、内核、fstab、配置和程序一致性校验通过。设备实际解锁及 UI 文件列表待验证。
 

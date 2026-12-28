@@ -24,8 +24,17 @@ pub enum Wipe {
 }
 
 /// What the wipe page offers, in the order it lists them.
-pub const WIPES: [Wipe; 9] =
-    [Wipe::AppData, Wipe::Media, Wipe::Modules, Wipe::AppCaches, Wipe::SystemCaches, Wipe::Art, Wipe::Logs, Wipe::Updates, Wipe::Cache];
+pub const WIPES: [Wipe; 9] = [
+    Wipe::AppData,
+    Wipe::Media,
+    Wipe::Modules,
+    Wipe::AppCaches,
+    Wipe::SystemCaches,
+    Wipe::Art,
+    Wipe::Logs,
+    Wipe::Updates,
+    Wipe::Cache,
+];
 
 impl Wipe {
     /// The part erasing it goes through.
@@ -84,7 +93,10 @@ pub struct Sizes {
 impl Sizes {
     /// The bytes `part` takes, once measured.
     pub fn of(&self, part: Part) -> Option<u64> {
-        self.parts.iter().find(|(p, _)| *p == part).map(|&(_, bytes)| bytes)
+        self.parts
+            .iter()
+            .find(|(p, _)| *p == part)
+            .map(|&(_, bytes)| bytes)
     }
 }
 
@@ -167,7 +179,13 @@ impl App {
     /// asked for it before the recovery started.
     pub fn erase_started(&mut self, reset: bool, asked: bool, parts: Vec<Part>) {
         let sizes = vec![None; parts.len()];
-        self.state.erase = Erase { reset, asked, parts, sizes, ..Erase::default() };
+        self.state.erase = Erase {
+            reset,
+            asked,
+            parts,
+            sizes,
+            ..Erase::default()
+        };
         self.stack = vec![(Screen::Erase, 0.0, Focus::Unset)];
         self.reset_split_caches();
         self.settle_page();
@@ -185,7 +203,11 @@ impl App {
     /// Erasing has come to `part`.
     pub fn erase_at(&mut self, part: Part) {
         let erase = &mut self.state.erase;
-        erase.done = erase.parts.iter().position(|&p| p == part).expect("erasing comes only to the parts it set out with");
+        erase.done = erase
+            .parts
+            .iter()
+            .position(|&p| p == part)
+            .expect("erasing comes only to the parts it set out with");
         erase.progress = None;
         self.refresh();
     }
@@ -193,7 +215,10 @@ impl App {
     /// The part under way deletes `bytes`.
     pub fn erase_size(&mut self, bytes: u64) {
         let erase = &mut self.state.erase;
-        let size = erase.sizes.get_mut(erase.done).expect("a part under way tells its size");
+        let size = erase
+            .sizes
+            .get_mut(erase.done)
+            .expect("a part under way tells its size");
         *size = Some(size.unwrap_or(0) + bytes);
         self.refresh();
     }
@@ -202,7 +227,9 @@ impl App {
     /// has set, which is then said.
     pub(super) fn reset_waits(&mut self, now: u64) -> bool {
         let l = self.state.lang;
-        let Some(waits) = self.state.reset_waits() else { return false };
+        let Some(waits) = self.state.reset_waits() else {
+            return false;
+        };
         self.say(
             l.pick(match waits {
                 ResetWaits::Choice => texts::toast::CHOOSE_RESET,
@@ -218,9 +245,15 @@ impl App {
     /// once it is open further than when it was last measured: what was
     /// measured then stays shown until it is measured anew.
     pub(super) fn measure_wipe(&mut self) -> Effect {
-        let open = (self.state.data.storage_open(), self.state.data == Data::Open);
+        let open = (
+            self.state.data.storage_open(),
+            self.state.data == Data::Open,
+        );
         if self.state.sizes.of != Some(open) {
-            self.state.sizes = Sizes { of: Some(open), ..Sizes::default() };
+            self.state.sizes = Sizes {
+                of: Some(open),
+                ..Sizes::default()
+            };
         }
         Effect::MeasureWipe
     }
@@ -246,7 +279,10 @@ impl App {
     pub fn wipe_modules(&mut self, there: bool) {
         self.state.sizes.modules = there;
         if !there {
-            self.state.wipe[WIPES.iter().position(|&w| w == Wipe::Modules).expect("the modules are a choice")] = false;
+            self.state.wipe[WIPES
+                .iter()
+                .position(|&w| w == Wipe::Modules)
+                .expect("the modules are a choice")] = false;
         }
         self.refresh();
     }
@@ -285,7 +321,11 @@ impl App {
             erase.done = erase.parts.len();
         }
         erase.progress = None;
-        let data_gone = erase.parts.iter().position(|&p| p == Part::Data).is_some_and(|k| k < erase.done);
+        let data_gone = erase
+            .parts
+            .iter()
+            .position(|&p| p == Part::Data)
+            .is_some_and(|k| k < erase.done);
         if outcome.is_err() || !erase.asked {
             self.wake(now);
         }
@@ -299,7 +339,11 @@ impl App {
         if erase.reset {
             match &outcome {
                 Ok(()) => self.state.reset_unfinished = false,
-                Err(EraseStop::Failed(..)) if erase.keep != Keep::Nothing && !erase.parts.is_empty() => self.state.reset_unfinished = true,
+                Err(EraseStop::Failed(..))
+                    if erase.keep != Keep::Nothing && !erase.parts.is_empty() =>
+                {
+                    self.state.reset_unfinished = true
+                }
                 Err(_) => {}
             }
         }
@@ -319,54 +363,133 @@ mod tests {
     fn the_cant_start_page_retries_looks_around_or_goes_on_to_a_factory_reset() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::CantStart, W, H, PPD);
-        app.set_asked(Asked { reason: Some("RescueParty".into()), ..Asked::default() });
-        assert_eq!(tap(&mut app, &f, &i, Action::RebootTo(Target::System)), vec![Effect::Reboot(Target::System)]);
-        let looked = vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe];
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)), looked);
+        app.set_asked(Asked {
+            reason: Some("RescueParty".into()),
+            ..Asked::default()
+        });
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::RebootTo(Target::System)),
+            vec![Effect::Reboot(Target::System)]
+        );
+        let looked = vec![
+            Effect::FindBackups {
+                storage: false,
+                usb: false,
+            },
+            Effect::MeasureWipe,
+        ];
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)),
+            looked
+        );
         assert_eq!(app.screen(), Screen::FactoryReset);
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Nothing));
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Nothing, systems: false }]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Nothing,
+                systems: false
+            }]
+        );
         app.key(Key::Back, 0);
-        assert_eq!(app.screen(), Screen::CantStart, "the system's question is behind the reset page");
-        assert_eq!(tap(&mut app, &f, &i, Action::Dismiss), vec![Effect::Dismiss]);
+        assert_eq!(
+            app.screen(),
+            Screen::CantStart,
+            "the system's question is behind the reset page"
+        );
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Dismiss),
+            vec![Effect::Dismiss]
+        );
         assert_eq!(app.screen(), Screen::Home);
         app.key(Key::Back, 0);
-        assert_eq!(app.screen(), Screen::Home, "the system's question is not behind it");
+        assert_eq!(
+            app.screen(),
+            Screen::Home,
+            "the system's question is not behind it"
+        );
     }
 
     #[test]
     fn a_factory_reset_waits_for_a_choice_and_keeps_files_only_once_they_are_open() {
         let (f, i) = (fonts(), info());
         let mut app = reset_page(&f, &i);
-        let offered = |app: &mut App, action: Action| app.frame(&f, &i).hits.iter().any(|h| h.action == action);
-        assert_eq!(app.state.reset_waits(), Some(ResetWaits::Choice), "nothing is chosen for the user");
+        let offered = |app: &mut App, action: Action| {
+            app.frame(&f, &i).hits.iter().any(|h| h.action == action)
+        };
+        assert_eq!(
+            app.state.reset_waits(),
+            Some(ResetWaits::Choice),
+            "nothing is chosen for the user"
+        );
         assert!(swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty());
-        assert!(offered(&mut app, Action::ResetKeep(Keep::Backups)), "locked files may hold backups to keep alone");
+        assert!(
+            offered(&mut app, Action::ResetKeep(Keep::Backups)),
+            "locked files may hold backups to keep alone"
+        );
         assert!(!offered(&mut app, Action::Open(Screen::Decrypt)));
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Storage));
         assert_eq!(app.state.reset_waits(), Some(ResetWaits::Decrypt));
-        assert!(swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty(), "files are kept only once the screen lock has opened them");
-        assert!(offered(&mut app, Action::Open(Screen::Decrypt)), "the page leads to where they are opened");
+        assert!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty(),
+            "files are kept only once the screen lock has opened them"
+        );
+        assert!(
+            offered(&mut app, Action::Open(Screen::Decrypt)),
+            "the page leads to where they are opened"
+        );
         app.state.data = Data::Open;
         app.refresh();
         assert!(!offered(&mut app, Action::Open(Screen::Decrypt)));
-        assert!(!offered(&mut app, Action::ResetKeep(Keep::Backups)), "open files with no backup in them leave none to keep alone");
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Storage, systems: false }]);
+        assert!(
+            !offered(&mut app, Action::ResetKeep(Keep::Backups)),
+            "open files with no backup in them leave none to keep alone"
+        );
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Storage,
+                systems: false
+            }]
+        );
         app.set_backups(vec![backup(Place::Storage, 6_200_000_000)]);
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Backups));
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Backups, systems: false }]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Backups,
+                systems: false
+            }]
+        );
         app.reset_held(Some(Hold::Merging));
         assert_eq!(app.state.reset_waits(), Some(ResetWaits::Update));
-        assert!(swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty(), "an update the system has to finish holds every kind back");
+        assert!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty(),
+            "an update the system has to finish holds every kind back"
+        );
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Nothing));
         assert!(swipe(&mut app, &f, &i, Confirm::FactoryReset).is_empty());
     }
 
     /// A second system as the systems page reads it.
     fn second_system() -> Overview {
-        let installed = skyward_systems::Named { name: "HyperOS".into(), version: None };
-        let other = Other { id: "ubuntu".into(), name: "Ubuntu".into(), version: "24.04".into(), size: 8_000_000_000 };
-        Overview { installed, other: Some(other), other_starts: false, changed: false, held: skyward_systems::Held::Recorded }
+        let installed = skyward_systems::Named {
+            name: "HyperOS".into(),
+            version: None,
+        };
+        let other = Other {
+            id: "ubuntu".into(),
+            name: "Ubuntu".into(),
+            version: "24.04".into(),
+            size: 8_000_000_000,
+        };
+        Overview {
+            installed,
+            other: Some(other),
+            other_starts: false,
+            changed: false,
+            held: skyward_systems::Held::Recorded,
+        }
     }
 
     #[test]
@@ -380,46 +503,115 @@ mod tests {
         let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == keep);
         assert!(!offered(&mut app), "nothing is chosen yet");
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Nothing));
-        assert!(!offered(&mut app), "erasing the data partition whole takes it");
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Nothing, systems: false }]);
+        assert!(
+            !offered(&mut app),
+            "erasing the data partition whole takes it"
+        );
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Nothing,
+                systems: false
+            }]
+        );
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Storage));
         assert!(offered(&mut app));
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Storage, systems: true }]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Storage,
+                systems: true
+            }]
+        );
         tap(&mut app, &f, &i, keep);
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::FactoryReset), vec![Effect::FactoryReset { keep: Keep::Storage, systems: false }]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::FactoryReset),
+            vec![Effect::FactoryReset {
+                keep: Keep::Storage,
+                systems: false
+            }]
+        );
     }
 
     #[test]
     fn a_reset_cut_off_shows_as_it_was_set_and_stays_to_be_gone_on_with_until_one_is_through() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let looked = vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe];
+        let looked = vec![
+            Effect::FindBackups {
+                storage: false,
+                usb: false,
+            },
+            Effect::MeasureWipe,
+        ];
         assert_eq!(app.reset_cut_off(Keep::Backups, true), looked);
         assert_eq!(app.screen(), Screen::FactoryReset);
-        assert_eq!((app.state.reset_keep, app.state.keep_systems, app.state.reset_unfinished), (Some(Keep::Backups), true, true));
+        assert_eq!(
+            (
+                app.state.reset_keep,
+                app.state.keep_systems,
+                app.state.reset_unfinished
+            ),
+            (Some(Keep::Backups), true, true)
+        );
         app.state.data = Data::Open;
         app.refresh();
-        let keeps = |app: &mut App| app.frame(&f, &i).hits.iter().filter(|h| matches!(h.action, Action::ResetKeep(_))).count();
-        assert_eq!(keeps(&mut app), 3, "what was chosen shows though the files hold no backup");
+        let keeps = |app: &mut App| {
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .filter(|h| matches!(h.action, Action::ResetKeep(_)))
+                .count()
+        };
+        assert_eq!(
+            keeps(&mut app),
+            3,
+            "what was chosen shows though the files hold no backup"
+        );
         app.key(Key::Back, 0);
         assert_eq!(app.screen(), Screen::Home, "the home page is behind it");
         app.state.data = Data::Open;
-        app.reset_started(Keep::Backups, true, false, vec![Part::Apps, Part::Settings, Part::Storage]);
+        app.reset_started(
+            Keep::Backups,
+            true,
+            false,
+            vec![Part::Apps, Part::Settings, Part::Storage],
+        );
         app.erase_at(Part::Settings);
-        app.erase_ended(Err(EraseStop::Failed(Part::Settings, "Read-only file system".into())), 0);
-        assert!(app.state.reset_unfinished, "files have gone, and the rest is still to go");
+        app.erase_ended(
+            Err(EraseStop::Failed(
+                Part::Settings,
+                "Read-only file system".into(),
+            )),
+            0,
+        );
+        assert!(
+            app.state.reset_unfinished,
+            "files have gone, and the rest is still to go"
+        );
         app.erase_started(false, false, vec![Part::Art]);
         app.erase_ended(Ok(()), 0);
-        assert!(app.state.reset_unfinished, "parts wiped on their own finish no reset");
+        assert!(
+            app.state.reset_unfinished,
+            "parts wiped on their own finish no reset"
+        );
         app.erase_started(true, false, vec![Part::Data, Part::Metadata]);
         app.erase_ended(Ok(()), 0);
-        assert!(!app.state.reset_unfinished, "a reset that keeps nothing is one that is through");
+        assert!(
+            !app.state.reset_unfinished,
+            "a reset that keeps nothing is one that is through"
+        );
     }
 
     #[test]
     fn a_reset_stopped_before_any_file_went_leaves_none_to_go_on_with() {
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.reset_started(Keep::Storage, false, false, vec![Part::Apps, Part::Settings, Part::Storage]);
+        app.reset_started(
+            Keep::Storage,
+            false,
+            false,
+            vec![Part::Apps, Part::Settings, Part::Storage],
+        );
         app.erase_ended(Err(EraseStop::Locked(vec![0])), 0);
         assert!(!app.state.reset_unfinished);
         app.reset_started(Keep::Storage, false, false, Vec::new());
@@ -437,29 +629,65 @@ mod tests {
         app.wipe_measured(Part::Media, 9_000_000_000);
         app.wipe_measured(Part::Art, 500_000_000);
         app.wipe_measured(Part::Art, 600_000_000);
-        assert_eq!(app.state.sizes.of(Part::Art), Some(600_000_000), "measured again, the newer size shows");
+        assert_eq!(
+            app.state.sizes.of(Part::Art),
+            Some(600_000_000),
+            "measured again, the newer size shows"
+        );
         app.set_backups(vec![backup(Place::Storage, 2_000_000_000)]);
-        assert_eq!(app.state.wipe_size(Wipe::Media), Some(7_000_000_000), "the backups that stay are not freed");
+        assert_eq!(
+            app.state.wipe_size(Wipe::Media),
+            Some(7_000_000_000),
+            "the backups that stay are not freed"
+        );
         tap(&mut app, &f, &i, Action::Toggle(Switch::KeepBackups));
         assert_eq!(app.state.wipe_size(Wipe::Media), Some(9_000_000_000));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Media));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Art));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Logs));
-        assert_eq!(app.state.wipe_chosen(), (3, 9_600_000_000), "a part not measured yet adds nothing");
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::MeasureWipe];
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)), looked);
-        assert_eq!(app.state.sizes.of(Part::Media), Some(9_000_000_000), "what was measured stays shown while it is measured anew");
-        assert!(app.key(Key::Back, 0).is_empty(), "the reset page has measured for the page under it");
+        assert_eq!(
+            app.state.wipe_chosen(),
+            (3, 9_600_000_000),
+            "a part not measured yet adds nothing"
+        );
+        let looked = vec![
+            Effect::FindBackups {
+                storage: true,
+                usb: false,
+            },
+            Effect::MeasureWipe,
+        ];
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)),
+            looked
+        );
+        assert_eq!(
+            app.state.sizes.of(Part::Media),
+            Some(9_000_000_000),
+            "what was measured stays shown while it is measured anew"
+        );
+        assert!(
+            app.key(Key::Back, 0).is_empty(),
+            "the reset page has measured for the page under it"
+        );
         app.erase_started(false, false, vec![Part::Art]);
         app.erase_ended(Ok(()), 0);
-        assert_eq!(app.state.sizes, Sizes::default(), "what was measured is of the partition before it was wiped");
+        assert_eq!(
+            app.state.sizes,
+            Sizes::default(),
+            "what was measured is of the partition before it was wiped"
+        );
     }
 
     #[test]
     fn coming_back_from_decrypting_measures_what_has_opened() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
+        app.state.data = Data::Locked {
+            user: 0,
+            keys: Keys::Digits,
+            checking: false,
+        };
         tap(&mut app, &f, &i, Action::Open(Screen::Wipe));
         tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset));
         assert_eq!(app.state.sizes.of, Some((false, false)));
@@ -468,11 +696,29 @@ mod tests {
         tap(&mut app, &f, &i, Action::Open(Screen::Decrypt));
         assert_eq!(app.screen(), Screen::Decrypt);
         app.state.data = Data::Open;
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::MeasureWipe];
-        assert_eq!(app.key(Key::Back, 0), looked, "the backups are looked for and the parts measured now that they can be read");
+        let looked = vec![
+            Effect::FindBackups {
+                storage: true,
+                usb: false,
+            },
+            Effect::MeasureWipe,
+        ];
+        assert_eq!(
+            app.key(Key::Back, 0),
+            looked,
+            "the backups are looked for and the parts measured now that they can be read"
+        );
         assert_eq!(app.screen(), Screen::FactoryReset);
-        assert_eq!((app.state.sizes.of, app.state.sizes.of(Part::Data)), (Some((true, true)), None), "a partition open further is measured from nothing");
-        assert_eq!(app.state.reset_keep, Some(Keep::Storage), "what was chosen stays chosen");
+        assert_eq!(
+            (app.state.sizes.of, app.state.sizes.of(Part::Data)),
+            (Some((true, true)), None),
+            "a partition open further is measured from nothing"
+        );
+        assert_eq!(
+            app.state.reset_keep,
+            Some(Keep::Storage),
+            "what was chosen stays chosen"
+        );
     }
 
     /// The factory reset page, opened from the wipe page.
@@ -486,26 +732,48 @@ mod tests {
     fn root_modules_are_offered_only_where_a_root_tool_keeps_some() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Wipe, &f, &i);
-        let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::WipeItem(Wipe::Modules));
+        let offered = |app: &mut App| {
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|h| h.action == Action::WipeItem(Wipe::Modules))
+        };
         assert!(!offered(&mut app));
         app.wipe_modules(true);
         assert!(offered(&mut app));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Modules));
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Wipe), vec![Effect::Wipe(vec![Wipe::Modules])]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Wipe),
+            vec![Effect::Wipe(vec![Wipe::Modules])]
+        );
         app.wipe_modules(false);
-        assert!(swipe(&mut app, &f, &i, Confirm::Wipe).is_empty(), "with none left, none is chosen");
+        assert!(
+            swipe(&mut app, &f, &i, Confirm::Wipe).is_empty(),
+            "with none left, none is chosen"
+        );
     }
 
     #[test]
     fn a_part_erased_tells_how_much_it_deleted() {
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.reset_started(Keep::Storage, false, false, vec![Part::Apps, Part::Settings]);
+        app.reset_started(
+            Keep::Storage,
+            false,
+            false,
+            vec![Part::Apps, Part::Settings],
+        );
         app.erase_size(70_000_000_000);
         app.erase_at(Part::Settings);
         app.erase_size(1_000_000);
         app.erase_size(2_000_000);
-        assert_eq!(app.state.erase.sizes, [Some(70_000_000_000), Some(3_000_000)]);
-        assert_eq!((app.state.erase.keep, app.state.erase.reset), (Keep::Storage, true));
+        assert_eq!(
+            app.state.erase.sizes,
+            [Some(70_000_000_000), Some(3_000_000)]
+        );
+        assert_eq!(
+            (app.state.erase.keep, app.state.erase.reset),
+            (Keep::Storage, true)
+        );
     }
 
     #[test]
@@ -514,19 +782,42 @@ mod tests {
         let mut app = App::new(Screen::CantStart, W, H, PPD);
         app.erase_started(true, true, vec![Part::Data, Part::Metadata]);
         assert_eq!(app.screen(), Screen::Erase);
-        assert!(app.frame(&f, &i).hits.is_empty(), "nothing is to be done while erasing");
+        assert!(
+            app.frame(&f, &i).hits.is_empty(),
+            "nothing is to be done while erasing"
+        );
         app.key(Key::Back, 0);
-        assert_eq!(app.screen(), Screen::Erase, "there is nothing to go back to");
+        assert_eq!(
+            app.screen(),
+            Screen::Erase,
+            "there is nothing to go back to"
+        );
         app.erase_at(Part::Metadata);
         assert_eq!(app.state.erase.done, 1);
         press(&mut app, Key::Power, 0);
         assert!(!app.display_on());
-        app.erase_ended(Err(EraseStop::Failed(Part::Metadata, "make_f2fs ended with exit status: 1".into())), 1000);
+        app.erase_ended(
+            Err(EraseStop::Failed(
+                Part::Metadata,
+                "make_f2fs ended with exit status: 1".into(),
+            )),
+            1000,
+        );
         assert!(app.display_on(), "what comes next is the user's to choose");
-        assert_eq!(app.state.data, Data::Erased, "the data partition went before /metadata failed");
+        assert_eq!(
+            app.state.data,
+            Data::Erased,
+            "the data partition went before /metadata failed"
+        );
         let later = 2000;
-        assert_eq!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::PowerOff), later), vec![Effect::Reboot(Target::PowerOff)]);
-        assert_eq!(tap_at(&mut app, &f, &i, Action::Dismiss, later), vec![Effect::Dismiss]);
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::RebootTo(Target::PowerOff), later),
+            vec![Effect::Reboot(Target::PowerOff)]
+        );
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::Dismiss, later),
+            vec![Effect::Dismiss]
+        );
         assert_eq!(app.screen(), Screen::Home);
     }
 
@@ -537,26 +828,77 @@ mod tests {
         app.erase_started(false, true, vec![Part::Cache]);
         app.erase_ended(Ok(()), 0);
         assert_eq!(app.state.erase.done, 1, "every part is erased");
-        assert!(app.frame(&f, &i).hits.is_empty(), "the runtime starts the system at once");
-        assert_eq!(app.state.data, Data::Closed, "the data partition was not part of it");
+        assert!(
+            app.frame(&f, &i).hits.is_empty(),
+            "the runtime starts the system at once"
+        );
+        assert_eq!(
+            app.state.data,
+            Data::Closed,
+            "the data partition was not part of it"
+        );
     }
 
     #[test]
     fn the_wipe_page_erases_the_parts_chosen_and_leads_to_the_factory_reset() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Wipe, &f, &i);
-        let chosen = |app: &App| WIPES.iter().zip(app.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect::<Vec<_>>();
-        assert!(swipe(&mut app, &f, &i, Confirm::Wipe).is_empty(), "nothing is chosen at first");
-        for part in [Wipe::Updates, Wipe::Logs, Wipe::Art, Wipe::SystemCaches, Wipe::AppCaches, Wipe::Media, Wipe::AppData] {
+        let chosen = |app: &App| {
+            WIPES
+                .iter()
+                .zip(app.state.wipe)
+                .filter(|(_, on)| *on)
+                .map(|(&w, _)| w)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            swipe(&mut app, &f, &i, Confirm::Wipe).is_empty(),
+            "nothing is chosen at first"
+        );
+        for part in [
+            Wipe::Updates,
+            Wipe::Logs,
+            Wipe::Art,
+            Wipe::SystemCaches,
+            Wipe::AppCaches,
+            Wipe::Media,
+            Wipe::AppData,
+        ] {
             tap(&mut app, &f, &i, Action::WipeItem(part));
         }
-        let parts = vec![Wipe::AppData, Wipe::Media, Wipe::AppCaches, Wipe::SystemCaches, Wipe::Art, Wipe::Logs, Wipe::Updates];
-        assert_eq!(chosen(&app), parts, "every part the page lists can be chosen with the others");
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Wipe), vec![Effect::Wipe(parts)], "in the order listed");
-        for part in [Wipe::Updates, Wipe::Logs, Wipe::SystemCaches, Wipe::AppCaches, Wipe::Media, Wipe::AppData] {
+        let parts = vec![
+            Wipe::AppData,
+            Wipe::Media,
+            Wipe::AppCaches,
+            Wipe::SystemCaches,
+            Wipe::Art,
+            Wipe::Logs,
+            Wipe::Updates,
+        ];
+        assert_eq!(
+            chosen(&app),
+            parts,
+            "every part the page lists can be chosen with the others"
+        );
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Wipe),
+            vec![Effect::Wipe(parts)],
+            "in the order listed"
+        );
+        for part in [
+            Wipe::Updates,
+            Wipe::Logs,
+            Wipe::SystemCaches,
+            Wipe::AppCaches,
+            Wipe::Media,
+            Wipe::AppData,
+        ] {
             tap(&mut app, &f, &i, Action::WipeItem(part));
         }
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Wipe), vec![Effect::Wipe(vec![Wipe::Art])]);
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Wipe),
+            vec![Effect::Wipe(vec![Wipe::Art])]
+        );
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Art));
         assert!(chosen(&app).is_empty(), "tapped again, a part is left out");
         tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset));
@@ -578,19 +920,43 @@ mod tests {
             slot: Some(Slot::B),
             left_out: Vec::new(),
         };
-        BackupEntry { place, name: "20261021-200110".into(), held: Ok(held) }
+        BackupEntry {
+            place,
+            name: "20261021-200110".into(),
+            held: Ok(held),
+        }
     }
 
     #[test]
     fn the_wipe_page_looks_for_the_backups_and_the_second_system_wiping_takes() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe]);
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Open(Screen::Wipe)),
+            vec![
+                Effect::FindBackups {
+                    storage: false,
+                    usb: false
+                },
+                Effect::MeasureWipe
+            ]
+        );
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.state.dual_boot = true;
         app.state.data = Data::Open;
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::ReadSystems, Effect::MeasureWipe];
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), looked, "a phone that can hold a second system is asked of it");
+        let looked = vec![
+            Effect::FindBackups {
+                storage: true,
+                usb: false,
+            },
+            Effect::ReadSystems,
+            Effect::MeasureWipe,
+        ];
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Open(Screen::Wipe)),
+            looked,
+            "a phone that can hold a second system is asked of it"
+        );
     }
 
     #[test]
@@ -599,11 +965,21 @@ mod tests {
         let mut app = opened(Screen::Wipe, &f, &i);
         let keep = Action::Toggle(Switch::KeepBackups);
         let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == keep);
-        assert!(!offered(&mut app), "with no backups found there is nothing to keep");
+        assert!(
+            !offered(&mut app),
+            "with no backups found there is nothing to keep"
+        );
         assert!(!app.state.keeps_backups());
         app.set_backups(vec![backup(Place::UsbDrive, 141_000_000)]);
-        assert!(!offered(&mut app), "a backup on the USB drive is not in what is wiped");
-        app.set_backups(vec![backup(Place::Storage, 6_200_000_000), backup(Place::Storage, 800_000_000), backup(Place::UsbDrive, 141_000_000)]);
+        assert!(
+            !offered(&mut app),
+            "a backup on the USB drive is not in what is wiped"
+        );
+        app.set_backups(vec![
+            backup(Place::Storage, 6_200_000_000),
+            backup(Place::Storage, 800_000_000),
+            backup(Place::UsbDrive, 141_000_000),
+        ]);
         assert_eq!(app.state.storage_backups(), (2, 7_000_000_000));
         assert!(offered(&mut app));
         assert!(app.state.keeps_backups(), "kept until told otherwise");
@@ -616,12 +992,22 @@ mod tests {
     fn the_home_page_tells_what_the_recovery_started_without_until_it_comes() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let to_the_log = |app: &mut App| app.frame(&f, &i).hits.iter().filter(|h| h.action == Action::Open(Screen::Logs)).count();
+        let to_the_log = |app: &mut App| {
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .filter(|h| h.action == Action::Open(Screen::Logs))
+                .count()
+        };
         assert_eq!(to_the_log(&mut app), 0);
         app.started_without(Missing::Vibration);
         app.started_without(Missing::Details);
         app.started_without(Missing::Details);
-        assert_eq!(to_the_log(&mut app), 2, "each is told once, with the way to the log");
+        assert_eq!(
+            to_the_log(&mut app),
+            2,
+            "each is told once, with the way to the log"
+        );
         app.came(Missing::Details);
         assert_eq!(app.state.missing, [Missing::Vibration]);
         assert_eq!(to_the_log(&mut app), 1);
@@ -631,14 +1017,23 @@ mod tests {
     fn the_cache_partition_is_offered_only_on_a_phone_that_has_one() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Wipe, &f, &i);
-        let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::WipeItem(Wipe::Cache));
+        let offered = |app: &mut App| {
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|h| h.action == Action::WipeItem(Wipe::Cache))
+        };
         assert!(!offered(&mut app));
         app.state.cache_partition = true;
         app.refresh();
         assert!(offered(&mut app));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Cache));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Media));
-        assert_eq!(swipe(&mut app, &f, &i, Confirm::Wipe), vec![Effect::Wipe(vec![Wipe::Media, Wipe::Cache])], "in the order listed");
+        assert_eq!(
+            swipe(&mut app, &f, &i, Confirm::Wipe),
+            vec![Effect::Wipe(vec![Wipe::Media, Wipe::Cache])],
+            "in the order listed"
+        );
     }
 
     #[test]
@@ -649,15 +1044,28 @@ mod tests {
         app.erase_progress(30, 120);
         assert_eq!(app.state.erase.progress, Some((30, 120)));
         app.erase_at(Part::Art);
-        assert_eq!(app.state.erase.progress, None, "the next part starts from nothing");
+        assert_eq!(
+            app.state.erase.progress, None,
+            "the next part starts from nothing"
+        );
         press(&mut app, Key::Power, 0);
         assert!(!app.display_on());
         app.erase_ended(Ok(()), 1000);
         assert!(app.display_on(), "how it ended waits to be read");
-        assert_eq!(app.state.data, Data::Closed, "the data partition itself stays");
+        assert_eq!(
+            app.state.data,
+            Data::Closed,
+            "the data partition itself stays"
+        );
         let later = 2000;
-        assert_eq!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), later), vec![Effect::Reboot(Target::System)]);
-        assert_eq!(tap_at(&mut app, &f, &i, Action::Dismiss, later), vec![Effect::Dismiss]);
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), later),
+            vec![Effect::Reboot(Target::System)]
+        );
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::Dismiss, later),
+            vec![Effect::Dismiss]
+        );
         assert_eq!(app.screen(), Screen::Home);
     }
 
@@ -665,14 +1073,33 @@ mod tests {
     fn parts_waiting_on_a_locked_user_erase_nothing_and_send_the_user_home_to_decrypt() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
+        app.state.data = Data::Locked {
+            user: 0,
+            keys: Keys::Digits,
+            checking: false,
+        };
         app.erase_started(false, false, vec![Part::AppCaches, Part::Logs]);
         app.erase_ended(Err(EraseStop::Locked(vec![0])), 0);
         assert_eq!(app.state.erase.done, 0, "nothing was erased");
-        assert_eq!(app.state.data, Data::Locked { user: 0, keys: Keys::Digits, checking: false }, "the partition stays as it was");
-        assert_eq!(tap_at(&mut app, &f, &i, Action::Dismiss, 1000), vec![Effect::Dismiss]);
+        assert_eq!(
+            app.state.data,
+            Data::Locked {
+                user: 0,
+                keys: Keys::Digits,
+                checking: false
+            },
+            "the partition stays as it was"
+        );
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::Dismiss, 1000),
+            vec![Effect::Dismiss]
+        );
         assert_eq!(app.screen(), Screen::Home);
-        assert_eq!(tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 1000), Vec::new(), "the screen lock is asked for at once");
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 1000),
+            Vec::new(),
+            "the screen lock is asked for at once"
+        );
         assert_eq!(app.screen(), Screen::Decrypt);
     }
 
@@ -684,8 +1111,14 @@ mod tests {
         app.erase_started(true, false, vec![Part::Data, Part::Metadata]);
         app.erase_ended(Ok(()), 0);
         assert_eq!(app.state.data, Data::Erased);
-        assert_eq!(tap_at(&mut app, &f, &i, Action::Dismiss, 1000), vec![Effect::Dismiss]);
-        assert!(tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 1000).is_empty(), "nothing opens until the system makes it afresh");
+        assert_eq!(
+            tap_at(&mut app, &f, &i, Action::Dismiss, 1000),
+            vec![Effect::Dismiss]
+        );
+        assert!(
+            tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 1000).is_empty(),
+            "nothing opens until the system makes it afresh"
+        );
         assert_eq!(app.screen(), Screen::Decrypt);
     }
 }

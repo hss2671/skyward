@@ -2,11 +2,17 @@
 //! hardware key containers are accepted; encrypted, software and StrongBox
 //! containers need their own implementations and must not reach Keymaster 3.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 pub fn key_blob(root: &Path, alias: &str) -> Result<Vec<u8>> {
-    ensure!(!alias.is_empty() && alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "invalid legacy keystore alias");
+    ensure!(
+        !alias.is_empty()
+            && alias
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "invalid legacy keystore alias"
+    );
     // LockSettingsService owns all synthetic-password keys as system UID,
     // including protectors belonging to secondary Android users.
     let path = root.join(format!("user_0/1000_USRPKEY_{alias}"));
@@ -16,14 +22,29 @@ pub fn key_blob(root: &Path, alias: &str) -> Result<Vec<u8>> {
 
 fn parse(raw: &[u8]) -> Result<Vec<u8>> {
     const HEADER: usize = 40;
-    ensure!(raw.len() >= HEADER, "legacy keystore container is truncated");
-    ensure!(raw[0] == 3 && raw[1] == 4, "unsupported legacy keystore version or key type");
+    ensure!(
+        raw.len() >= HEADER,
+        "legacy keystore container is truncated"
+    );
+    ensure!(
+        raw[0] == 3 && raw[1] == 4,
+        "unsupported legacy keystore version or key type"
+    );
     // KEYSTORE_FLAG_CRITICAL_TO_DEVICE_ENCRYPTION (8) is a storage flag,
     // not another encryption layer. Reject every other flag here.
-    ensure!(raw[2] & !8 == 0, "legacy keystore key is encrypted or is not a normal hardware key");
+    ensure!(
+        raw[2] & !8 == 0,
+        "legacy keystore key is encrypted or is not a normal hardware key"
+    );
     let size = u32::from_be_bytes(raw[36..40].try_into().expect("four bytes")) as usize;
-    ensure!(size > 0 && HEADER.checked_add(size).and_then(|n| n.checked_add(raw[3] as usize)) == Some(raw.len()),
-        "legacy keystore container length is invalid");
+    ensure!(
+        size > 0
+            && HEADER
+                .checked_add(size)
+                .and_then(|n| n.checked_add(raw[3] as usize))
+                == Some(raw.len()),
+        "legacy keystore container length is invalid"
+    );
     Ok(raw[HEADER..HEADER + size].to_vec())
 }
 
@@ -47,9 +68,13 @@ mod tests {
 
     #[test]
     fn refuses_encrypted_other_hardware_and_malformed_containers() {
-        for flag in [1, 2, 4, 16, 128] { assert!(parse(&container(flag)).is_err()); }
+        for flag in [1, 2, 4, 16, 128] {
+            assert!(parse(&container(flag)).is_err());
+        }
         let raw = container(8);
-        for n in 0..raw.len() { assert!(parse(&raw[..n]).is_err()); }
+        for n in 0..raw.len() {
+            assert!(parse(&raw[..n]).is_err());
+        }
         let mut raw = raw;
         raw[0] = 2;
         assert!(parse(&raw).is_err());

@@ -16,20 +16,24 @@ const KEY_BLOB: i64 = 0;
 /// Android can shut down before those pages reach the main database;
 /// immutable=1 would ignore them, even when they hold the schema itself.
 pub fn key_blob(database: &Path, alias: &str) -> Result<Vec<u8>> {
-    let db = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("open {}", database.display()))?;
+    let db =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("open {}", database.display()))?;
     let mut query = db
         .prepare(
             "SELECT b.blob FROM blobentry b JOIN keyentry k ON b.keyentryid = k.id
              WHERE k.alias = ?1 AND b.subcomponent_type = ?2 ORDER BY b.id DESC LIMIT 1",
         )
         .context("ask the key service's store for a key")?;
-    let mut rows = query.query((alias, KEY_BLOB)).context("ask the key service's store for a key")?;
+    let mut rows = query
+        .query((alias, KEY_BLOB))
+        .context("ask the key service's store for a key")?;
     let row = rows
         .next()
         .with_context(|| format!("read what {} says about {alias}", database.display()))?
         .with_context(|| format!("{} holds no key named {alias}", database.display()))?;
-    row.get(0).with_context(|| format!("read the key named {alias}"))
+    row.get(0)
+        .with_context(|| format!("read the key named {alias}"))
 }
 
 /// The keys the service keeps for a user itself, which that user's other
@@ -66,8 +70,11 @@ const LEFT_BEHIND: i64 = 2;
 /// none of the user's before. Services older than the mark for handles
 /// left behind find them by their keys being gone.
 pub fn forget_all_but_lock(database: &Path, kept: u32) -> Result<()> {
-    let mut db = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .with_context(|| format!("open {}", database.display()))?;
+    let mut db = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .with_context(|| format!("open {}", database.display()))?;
     let gone = "SELECT id FROM keyentry WHERE (
             (key_type = :of_a_user AND namespace = :user)
             OR (key_type = :of_a_program AND domain = :by_rule AND namespace = :lock_settings)
@@ -87,19 +94,37 @@ pub fn forget_all_but_lock(database: &Path, kept: u32) -> Result<()> {
     };
     let failed = || format!("forget the keys in {}", database.display());
     let marks: bool = db
-        .query_row("SELECT COUNT(*) FROM pragma_table_info('blobentry') WHERE name = 'state'", (), |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('blobentry') WHERE name = 'state'",
+            (),
+            |row| row.get(0),
+        )
         .with_context(failed)?;
     let tx = db.transaction().with_context(failed)?;
-    tx.execute(&format!("DELETE FROM keymetadata WHERE keyentryid IN ({gone})"), which).with_context(failed)?;
-    tx.execute(&format!("DELETE FROM keyparameter WHERE keyentryid IN ({gone})"), which).with_context(failed)?;
-    tx.execute("DELETE FROM \"grant\"", ()).with_context(failed)?;
+    tx.execute(
+        &format!("DELETE FROM keymetadata WHERE keyentryid IN ({gone})"),
+        which,
+    )
+    .with_context(failed)?;
+    tx.execute(
+        &format!("DELETE FROM keyparameter WHERE keyentryid IN ({gone})"),
+        which,
+    )
+    .with_context(failed)?;
+    tx.execute("DELETE FROM \"grant\"", ())
+        .with_context(failed)?;
     if marks {
-        let mut marked = tx.prepare(&format!("UPDATE blobentry SET state = :left_behind WHERE keyentryid IN ({gone})")).with_context(failed)?;
+        let mut marked = tx
+            .prepare(&format!(
+                "UPDATE blobentry SET state = :left_behind WHERE keyentryid IN ({gone})"
+            ))
+            .with_context(failed)?;
         let mut which = which.to_vec();
         which.push((":left_behind", &LEFT_BEHIND));
         marked.execute(which.as_slice()).with_context(failed)?;
     }
-    tx.execute(&format!("DELETE FROM keyentry WHERE id IN ({gone})"), which).with_context(failed)?;
+    tx.execute(&format!("DELETE FROM keyentry WHERE id IN ({gone})"), which)
+        .with_context(failed)?;
     tx.commit().with_context(failed)
 }
 
@@ -110,10 +135,17 @@ mod tests {
     /// The tables the key service makes, as its second layout has them, or
     /// its first, which has no mark for handles left behind.
     fn scratch(test: &str, marks: bool) -> (std::path::PathBuf, rusqlite::Connection) {
-        let at = std::env::temp_dir().join(format!("skyward-keystore2-{test}-{}.sqlite", std::process::id()));
+        let at = std::env::temp_dir().join(format!(
+            "skyward-keystore2-{test}-{}.sqlite",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&at);
         let db = rusqlite::Connection::open(&at).unwrap();
-        let state = if marks { ", state INTEGER DEFAULT 0" } else { "" };
+        let state = if marks {
+            ", state INTEGER DEFAULT 0"
+        } else {
+            ""
+        };
         db.execute_batch(&format!(
             "CREATE TABLE keyentry (id INTEGER UNIQUE, key_type INTEGER, domain INTEGER, namespace INTEGER, alias BLOB, state INTEGER, km_uuid BLOB);
              CREATE TABLE blobentry (id INTEGER PRIMARY KEY, subcomponent_type INTEGER, keyentryid INTEGER, blob BLOB{state});
@@ -128,12 +160,33 @@ mod tests {
 
     /// A key as the service records one: the key, its handle and a
     /// certificate, what it may be used for, and when it was made.
-    fn key(db: &rusqlite::Connection, id: i64, key_type: i64, domain: i64, namespace: i64, alias: Option<&str>) {
-        db.execute("INSERT INTO keyentry VALUES (?1, ?2, ?3, ?4, ?5, 1, x'00')", (id, key_type, domain, namespace, alias)).unwrap();
-        db.execute("INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (0, ?1, ?2)", (id, format!("handle {id}").into_bytes())).unwrap();
-        db.execute("INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (1, ?1, x'30')", (id,)).unwrap();
-        db.execute("INSERT INTO keyparameter VALUES (?1, 1, 32, 1)", (id,)).unwrap();
-        db.execute("INSERT INTO keymetadata VALUES (?1, 0, 1797046785)", (id,)).unwrap();
+    fn key(
+        db: &rusqlite::Connection,
+        id: i64,
+        key_type: i64,
+        domain: i64,
+        namespace: i64,
+        alias: Option<&str>,
+    ) {
+        db.execute(
+            "INSERT INTO keyentry VALUES (?1, ?2, ?3, ?4, ?5, 1, x'00')",
+            (id, key_type, domain, namespace, alias),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (0, ?1, ?2)",
+            (id, format!("handle {id}").into_bytes()),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (1, ?1, x'30')",
+            (id,),
+        )
+        .unwrap();
+        db.execute("INSERT INTO keyparameter VALUES (?1, 1, 32, 1)", (id,))
+            .unwrap();
+        db.execute("INSERT INTO keymetadata VALUES (?1, 0, 1797046785)", (id,))
+            .unwrap();
     }
 
     /// A phone's keys: the owner's and a second user's own, the lock
@@ -141,21 +194,66 @@ mod tests {
     fn phone(db: &rusqlite::Connection) {
         key(db, 1, OF_A_USER, BY_NUMBER, 0, Some("USER_SUPER_KEY"));
         key(db, 2, OF_A_USER, BY_NUMBER, 999, Some("USER_SUPER_KEY"));
-        key(db, 3, OF_A_PROGRAM, BY_RULE, 103, Some("synthetic_password_08a692c0f39d97c6"));
+        key(
+            db,
+            3,
+            OF_A_PROGRAM,
+            BY_RULE,
+            103,
+            Some("synthetic_password_08a692c0f39d97c6"),
+        );
         key(db, 4, OF_A_PROGRAM, BY_RULE, 102, Some("MacRandSecret"));
-        key(db, 5, OF_A_PROGRAM, BY_NUMBER, 1000, Some("synthetic_password_ef11d3d0ad152b73"));
-        key(db, 6, OF_A_PROGRAM, BY_NUMBER, 1000, Some("identity-cert-keypair"));
-        key(db, 7, OF_A_PROGRAM, BY_NUMBER, 10135, Some("synthetic_password_mine"));
+        key(
+            db,
+            5,
+            OF_A_PROGRAM,
+            BY_NUMBER,
+            1000,
+            Some("synthetic_password_ef11d3d0ad152b73"),
+        );
+        key(
+            db,
+            6,
+            OF_A_PROGRAM,
+            BY_NUMBER,
+            1000,
+            Some("identity-cert-keypair"),
+        );
+        key(
+            db,
+            7,
+            OF_A_PROGRAM,
+            BY_NUMBER,
+            10135,
+            Some("synthetic_password_mine"),
+        );
         key(db, 8, OF_A_PROGRAM, BY_NUMBER, 10135, Some("notes"));
-        key(db, 9, OF_A_PROGRAM, BY_NUMBER, 99_901_000, Some("synthetic_password_ef11d3d0ad152b73"));
+        key(
+            db,
+            9,
+            OF_A_PROGRAM,
+            BY_NUMBER,
+            99_901_000,
+            Some("synthetic_password_ef11d3d0ad152b73"),
+        );
         key(db, 10, OF_A_PROGRAM, BY_NUMBER, 99_910_135, Some("notes"));
         key(db, 11, OF_A_PROGRAM, BY_NUMBER, 10200, None);
-        db.execute("INSERT INTO grant VALUES (1, 10135, 6, 2)", ()).unwrap();
-        db.execute("INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (0, 77, x'01')", ()).unwrap();
+        db.execute("INSERT INTO grant VALUES (1, 10135, 6, 2)", ())
+            .unwrap();
+        db.execute(
+            "INSERT INTO blobentry (subcomponent_type, keyentryid, blob) VALUES (0, 77, x'01')",
+            (),
+        )
+        .unwrap();
     }
 
     fn numbers(db: &rusqlite::Connection, asked: &str) -> Vec<i64> {
-        db.prepare(asked).unwrap().query_map((), |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+        db.prepare(asked)
+            .unwrap()
+            .query_map((), |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
 
     #[test]
@@ -165,17 +263,49 @@ mod tests {
         drop(db);
         forget_all_but_lock(&at, 0).unwrap();
         let db = rusqlite::Connection::open(&at).unwrap();
-        assert_eq!(numbers(&db, "SELECT id FROM keyentry ORDER BY id"), [1, 3, 5], "the owner's own, the lock settings', and theirs as older systems kept them");
-        assert_eq!(numbers(&db, "SELECT DISTINCT keyentryid FROM keyparameter ORDER BY 1"), [1, 3, 5]);
-        assert_eq!(numbers(&db, "SELECT DISTINCT keyentryid FROM keymetadata ORDER BY 1"), [1, 3, 5]);
-        assert!(numbers(&db, "SELECT id FROM grant").is_empty(), "no app is left to be let use a key");
-        assert_eq!(numbers(&db, "SELECT DISTINCT keyentryid FROM blobentry WHERE state = 0 ORDER BY 1"), [1, 3, 5, 77], "a handle no key of this reset left behind is as it was");
         assert_eq!(
-            numbers(&db, "SELECT DISTINCT keyentryid FROM blobentry WHERE state = 2 ORDER BY 1"),
+            numbers(&db, "SELECT id FROM keyentry ORDER BY id"),
+            [1, 3, 5],
+            "the owner's own, the lock settings', and theirs as older systems kept them"
+        );
+        assert_eq!(
+            numbers(
+                &db,
+                "SELECT DISTINCT keyentryid FROM keyparameter ORDER BY 1"
+            ),
+            [1, 3, 5]
+        );
+        assert_eq!(
+            numbers(
+                &db,
+                "SELECT DISTINCT keyentryid FROM keymetadata ORDER BY 1"
+            ),
+            [1, 3, 5]
+        );
+        assert!(
+            numbers(&db, "SELECT id FROM grant").is_empty(),
+            "no app is left to be let use a key"
+        );
+        assert_eq!(
+            numbers(
+                &db,
+                "SELECT DISTINCT keyentryid FROM blobentry WHERE state = 0 ORDER BY 1"
+            ),
+            [1, 3, 5, 77],
+            "a handle no key of this reset left behind is as it was"
+        );
+        assert_eq!(
+            numbers(
+                &db,
+                "SELECT DISTINCT keyentryid FROM blobentry WHERE state = 2 ORDER BY 1"
+            ),
             [2, 4, 6, 7, 8, 9, 10, 11],
             "the handles stay for the service to hand back"
         );
-        assert_eq!(key_blob(&at, "synthetic_password_08a692c0f39d97c6").unwrap(), b"handle 3");
+        assert_eq!(
+            key_blob(&at, "synthetic_password_08a692c0f39d97c6").unwrap(),
+            b"handle 3"
+        );
         std::fs::remove_file(&at).unwrap();
     }
 
@@ -186,8 +316,15 @@ mod tests {
         drop(db);
         forget_all_but_lock(&at, 0).unwrap();
         let db = rusqlite::Connection::open(&at).unwrap();
-        assert_eq!(numbers(&db, "SELECT id FROM keyentry ORDER BY id"), [1, 3, 5]);
-        assert_eq!(numbers(&db, "SELECT COUNT(*) FROM blobentry"), [23], "every handle stays, those of the keys gone to be found by that");
+        assert_eq!(
+            numbers(&db, "SELECT id FROM keyentry ORDER BY id"),
+            [1, 3, 5]
+        );
+        assert_eq!(
+            numbers(&db, "SELECT COUNT(*) FROM blobentry"),
+            [23],
+            "every handle stays, those of the keys gone to be found by that"
+        );
         std::fs::remove_file(&at).unwrap();
     }
 
@@ -212,7 +349,9 @@ mod legacy_tests {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "skyward-keystore2-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+                "skyward-keystore2-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&path).unwrap();
             Self(path)
@@ -245,7 +384,9 @@ mod legacy_tests {
         let store = Store::new();
         let path = store.database();
         let writer = Connection::open(&path).unwrap();
-        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;").unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
         populate(&writer);
         // Keep the writer open so closing it cannot checkpoint the WAL.
         let main_before = fs::read(&path).unwrap();
@@ -254,9 +395,13 @@ mod legacy_tests {
         let immutable = Connection::open_with_flags(
             format!("file:{}?immutable=1", path.display()),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(immutable.prepare("SELECT blob FROM blobentry").is_err());
-        assert_eq!(key_blob(&path, "profile_key_name_decrypt_0").unwrap(), vec![3, 4]);
+        assert_eq!(
+            key_blob(&path, "profile_key_name_decrypt_0").unwrap(),
+            vec![3, 4]
+        );
         assert_eq!(fs::read(&path).unwrap(), main_before);
         assert_eq!(fs::read(&wal_path).unwrap(), wal_before);
     }
@@ -269,8 +414,14 @@ mod legacy_tests {
             let writer = Connection::open(&path).unwrap();
             populate(&writer);
         }
-        assert_eq!(key_blob(&path, "profile_key_name_decrypt_0").unwrap(), vec![3, 4]);
+        assert_eq!(
+            key_blob(&path, "profile_key_name_decrypt_0").unwrap(),
+            vec![3, 4]
+        );
         let error = format!("{:#}", key_blob(&path, "missing'alias").unwrap_err());
-        assert!(error.contains("holds no key named missing'alias"), "{error}");
+        assert!(
+            error.contains("holds no key named missing'alias"),
+            "{error}"
+        );
     }
 }

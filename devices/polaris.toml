@@ -1,35 +1,12 @@
-# Xiaomi MIX 2S / polaris. The active profile uses the patched 4.19.325
-# recovery kernel and its original appended Polaris device trees.
-# Reference: https://github.com/juezhi6668/skyward/blob/main/devices/chiron.toml
+# Xiaomi MIX 2S / polaris (non-A/B, static partitions, 64 MiB recovery).
 #
-# Requires this tree's non-A/B implementation (not just a TOML copy into
-# an unmodified upstream checkout). See polaris-notes.md for validation.
-# HydrogenOS preflight needs awk, absent from this stock Toybox. The matching
-# packer embeds it; recovery.awk below includes it without a separate build.
-# For the 64 MiB recovery partition, retain the default wifi feature and
-# use the subset font described in polaris-notes.md. A build made with
-# --no-default-features omits Wi-Fi and browser file transfer.
-# Freshly formatted data also requires the plain-filesystem initialization
-# fix in skyward-crypto; TOML alone cannot create the missing media/0.
-# Both plain and legacy FBE data paths also require the journal fix:
-# replay before inspecting directories, then mount with normal fstab
-# options. Writing through rw,norecovery was observed after legacy unlock.
-# SmartisanOS 8.5.3 / Android 11 was verified with the patched 4.19 kernel.
-# Current profile retains Axion 2.8's Android 16 / 2026-07 boot header.
-# HydrogenOS A11 was also unlocked with this header after fixing cust mount.
-# Requires tools/polaris-419-legacy-ice.patch in the kernel and
-# CONFIG_QTI_CRYPTO_TZ_LEGACY_ICE=y; TOML alone does not fix the stock kernel.
-# Use target/stock/polaris/recovery-419-legacyice-base.img as --stock.
-# Automatic legacy mount selection authenticates DE key files read-only.
-# PRIVATE/ICE can probe both inlinecrypt paths before exposing user data.
-# Both ROMs still require validation with this single packed version header;
-# see polaris-notes.md for tested combinations and remaining limits.
-# See polaris-notes.md for reproduction steps and tested limitations.
-# Script installs require this tree's stop-before-unmount path: installed
-# hardware services use system/vendor files and runtime APEX loop mounts.
-# It retires their supervisors, releases those bundles, then normally
-# unmounts the partitions; a busy mount still aborts before the installer
-# writes. A fresh recovery boot is needed to restart these services.
+# Requires this tree's non-A/B runtime, the patched 4.19 legacy ICE kernel,
+# and the legacy-filesystem fixes described in polaris-notes.md. TOML alone
+# does not make an unmodified kernel or stock ramdisk compatible.
+#
+# The packer does not change the boot header. Use a base whose header version
+# matches the installed ROM; Keymaster rejects mismatched version pairs.
+# Keep the bundled Wi-Fi feature and subset fonts described in the notes.
 
 [device]
 codename = "polaris"
@@ -40,39 +17,25 @@ soc = { hans = "骁龙®845移动平台", hant = "Snapdragon® 845 行動平台"
 os_version_prop = "ro.build.version.incremental"
 
 [recovery]
-# Include the crate's bundled static AWK for ROM install scripts.
+# Physical cache partition; this device has no metadata partition.
+settings_storage = "cache"
+ntfs3g = true
 awk = true
-# No userspace fastboot on the supplied fixed-partition layout. Keep bootloader fastboot.
-# Requires the matching packer/runtime; omitted on other devices means enabled.
+# No userspace fastboot on the fixed-partition layout.
 fastbootd = false
-# Stock Android 10 otherwise loads Android 12's libc++ after /system_root
-# is mounted, breaking adb shell with missing _Unwind_RaiseException.
+# Keep recovery libraries ahead of incompatible installed-system fallbacks.
 ramdisk_libraries_first = true
-# Android 12's libnetd_client uses relocations Android 10's linker cannot
-# apply. Exclude installed fallback libraries from stock recovery programs;
-# installed HALs must explicitly use their matching loader/library paths.
 ramdisk_libraries_only = true
-# Stock init sends recovery stdout/stderr to /dev/null and ships no logd.
-# Keep real Skyward and child-service diagnostics in /skyward/run/recovery.log.
-# Export without data/logd: `adb shell /system/bin/recovery logs`, then
-# `adb pull /skyward/run/logs`. These files live in RAM until reboot.
-# Requires the CLI dispatch fix: older binaries named recovery ignore
-# subcommands and would start a second service instead. On those images,
-# use adb pull /skyward/run/recovery.log and adb shell dmesg directly.
+# Keep diagnostics in /skyward/run/recovery.log without logd or /data.
 capture_stdio = true
-# The legacy stock policy denies the loop worker use of a descriptor
-# opened by recovery. Open APEX backing files in the existing su domain;
-# keep the UI and other services in their original domains.
+# Let the APEX loop helper open backing files in the permissive su domain.
 apex_loop_context = "u:r:su:s0"
-# Match the inspected Axion 2.8 boot header: Android 16 / 2026-07.
-# The packer sets BOTH the legacy header and properties; changing a RAM
-# config cannot repair a session booted with the old Android 12 header.
-# Previously tested Smartisan-only header: 12.0.0 / 2022-09-05.
-# AviumUI 16.2.1 was verified separately with 16.0.0 / 2026-04-01.
-# Changing ROMs does not automatically update this packed header; see notes.
-# Keep header/properties consistent. Old blobs may use Keymaster's existing
-# in-memory upgrade; no key or version marker is rewritten on disk.
-# One-header Smartisan compatibility is not yet device-verified.
+# Keep stock prop.default: its version properties must match the unchanged
+# stock boot header (Keymaster Configure fails if they differ). No-auth root
+# ADB is applied after packing by tools/polaris-adb-noauth-image.py.
+preserve_stock_properties = true
+# 4.19 legacy FBE: authenticate DE key files read-only, then let the
+# on-disk mode choose the keyring path before opening user data.
 legacy_fbe_auto = true
 legacy_fbe = true
 
@@ -80,22 +43,16 @@ legacy_fbe = true
 partition = "modem"
 
 [partitions]
-# Axion 2.8 reuses cust for its EROFS system_ext image. Keep the physical
-# partition mounted at /cust, with journal-less HydrogenOS ext4 as a fallback.
+# Axion reuses cust for system_ext; keep it mounted at /cust.
 mounted = ["cust"]
 
-# Axion's /system/bin/hwservicemanager is an absolute symlink into
-# /system/system_ext. Recreate only that alias in the writable ramdisk.
-# Installed partitions remain read-only; repeat startup is idempotent.
+# Recreate the /system/system_ext alias on ports that keep hwservicemanager in cust.
 [[service]]
-when = { property = "ro.build.version.sdk", value = "36" }
 path = "/system/bin/sh"
-args = ["-c", "test -x /cust/bin/hwservicemanager && { test -e /system/system_ext || ln -s /cust /system/system_ext; }"]
+args = ["-c", "if test -x /cust/bin/hwservicemanager && ! test -e /system/system_ext; then ln -s /cust /system/system_ext; fi"]
 oneshot = true
 
-# Run installed services with their own runtime rather than stock's linker.
-# MIUI 12.5 and Axion 2.8 both carry these vendor HALs. Axion's service
-# directory resolves through the ramdisk alias above into cust/system_ext.
+# Generic hardware services used by the default (Axion/Avium/MIUI) path.
 [[service]]
 path = "/system_root/system/bin/hwservicemanager"
 loader = "/apex/com.android.runtime/bin/linker64"
@@ -107,7 +64,7 @@ ready_hardware_service = "android.hidl.manager@1.2::IServiceManager/default"
 [[service]]
 path = "/vendor/bin/qseecomd"
 loader = "/apex/com.android.runtime/bin/linker64"
-libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.runtime/lib64", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
 user = "root"
 groups = ["root"]
 ready_property = "vendor.sys.listeners.registered"
@@ -128,6 +85,110 @@ user = "system"
 groups = ["system"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 
+# Shared Android 11 profile for LOS 18.1 and exthm 11, which reuse the same
+# fingerprint and qseecomd runtime libraries. Matching is by fingerprint,
+# Android release and vendor files, so other A11 ports with the same layout
+# will also select it.
+[[service_profile]]
+name = "polaris_a11_qsee_runtime_libs"
+fingerprint = "Xiaomi/polaris/polaris:8.0.0/OPR1.170623.032/V9.5.19.0.ODGMIFA:user/release-keys"
+when = [
+    { property = "ro.build.version.release", value = "11" },
+]
+vendor_files = [
+    "/vendor/bin/qseecomd",
+    "/vendor/bin/hw/android.hardware.keymaster@3.0-service-qti",
+    "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti",
+]
+
+[[service_profile.service]]
+path = "/system/bin/sh"
+args = ["-c", "if test -x /cust/bin/hwservicemanager; then test -e /system/system_ext || ln -s /cust /system/system_ext; fi"]
+oneshot = true
+
+[[service_profile.service]]
+path = "/system_root/system/bin/hwservicemanager"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64", "/cust/lib64"]
+user = "system"
+groups = ["system", "readproc"]
+ready_hardware_service = "android.hidl.manager@1.2::IServiceManager/default"
+
+[[service_profile.service]]
+path = "/vendor/bin/qseecomd"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/system_root/system/apex/com.android.art.release/lib64", "/system_root/system/lib64", "/apex/com.android.vndk.current/lib64"]
+environment = { ANDROID_I18N_ROOT = "/apex/com.android.i18n", ANDROID_TZDATA_ROOT = "/apex/com.android.tzdata" }
+preload = ["/system_root/system/lib64/libbase.so"]
+user = "root"
+groups = ["root"]
+ready_property = "vendor.sys.listeners.registered"
+
+[[service_profile.service]]
+path = "/vendor/bin/hw/android.hardware.keymaster@3.0-service-qti"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+user = "system"
+groups = ["system", "drmrpc"]
+ready_hardware_service = "android.hardware.keymaster@3.0::IKeymasterDevice/default"
+
+[[service_profile.service]]
+path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+user = "system"
+groups = ["system"]
+ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+
+# exthm 10 uses the Android 10 Runtime APEX and keeps its manager in /system/bin.
+[[service_profile]]
+name = "exthm10_qsee_runtime_libs"
+fingerprint = "Xiaomi/polaris/polaris:8.0.0/OPR1.170623.032/V9.5.19.0.ODGMIFA:user/release-keys"
+incremental = "eng.yyy233.20200912.204911"
+when = [
+    { property = "ro.build.version.sdk", value = "29" },
+    { property = "ro.build.version.security_patch", value = "2020-08-05" },
+]
+vendor_files = [
+    "/vendor/bin/qseecomd",
+    "/vendor/bin/hw/android.hardware.keymaster@3.0-service-qti",
+    "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti",
+]
+
+[[service_profile.service]]
+path = "/system_root/system/bin/hwservicemanager"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64", "/apex/com.android.runtime/lib64", "/system_root/system/lib64/vndk-29", "/system_root/system/lib64/vndk-sp-29"]
+user = "system"
+groups = ["system", "readproc"]
+ready_hardware_service = "android.hidl.manager@1.2::IServiceManager/default"
+
+[[service_profile.service]]
+path = "/vendor/bin/qseecomd"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64", "/apex/com.android.runtime/lib64", "/system_root/system/lib64/vndk-29", "/system_root/system/lib64/vndk-sp-29"]
+environment = { ANDROID_RUNTIME_ROOT = "/apex/com.android.runtime", ANDROID_TZDATA_ROOT = "/apex/com.android.tzdata" }
+preload = ["/system_root/system/lib64/libbase.so"]
+user = "root"
+groups = ["root"]
+ready_property = "vendor.sys.listeners.registered"
+
+[[service_profile.service]]
+path = "/vendor/bin/hw/android.hardware.keymaster@3.0-service-qti"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64/vndk-29", "/system_root/system/lib64/vndk-sp-29", "/system_root/system/lib64", "/apex/com.android.runtime/lib64"]
+user = "system"
+groups = ["system", "drmrpc"]
+ready_hardware_service = "android.hardware.keymaster@3.0::IKeymasterDevice/default"
+
+[[service_profile.service]]
+path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
+loader = "/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64/vndk-29", "/system_root/system/lib64/vndk-sp-29", "/system_root/system/lib64", "/apex/com.android.runtime/lib64"]
+user = "system"
+groups = ["system"]
+ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+
 [[owners]]
 paths = ["/dev/qseecom"]
 user = "system"
@@ -140,52 +201,32 @@ user = "system"
 group = "system"
 mode = 0o664
 
-# Both tested kernels expose KMS. This tree's display-event reader
-# accepts legacy flip events with crtc_id=0, avoiding the drm crate panic.
+# KMS display; legacy flip events with crtc_id=0 avoid a drm crate panic.
 [display]
 width = 1080
 height = 2160
-# ro.sf.lcd_density and persist.miui.density_v2 in prop.default.
 density = 440
 diagonal = 5.99
-# Verified on the phone: panel0-backlight/max_brightness and the JDI
-# panel's qcom,mdss-dsi-bl-max-level both give 4095. The boot parameter
-# names a display object rather than that panel's device-tree node.
+# Verified panel max brightness for both backlight interfaces.
 normal_max_brightness = 4095
-# Diagnostic workaround for black screens/reboots around panel power cycles.
-# Keep KMS powered behind a black frame; this also prevents system suspend.
-# Higher idle power use; root cause and long-term stability remain unverified.
+# Keep KMS powered behind a black frame to avoid panel-cycle black screens;
+# also prevents system suspend.
 keep_powered = true
-# A captured install crash hit drm_send_event_locked from the SDE vblank
-# interrupt with a poisoned list pointer (dead000000000100). Avoid userspace
-# page-flip event allocation for initial modesets, mode switches and frames.
-# This requires the matching skyward-ui source change. It is a workaround
-# for the supplied kernel, pending cold-boot and sustained-install testing.
+# Avoid userspace page-flip event allocation; requires the matching skyward-ui fix.
 blocking_commits = true
-# Overlap drawing with the same blocking ioctl on one dedicated worker.
-# Still no NONBLOCK/PAGE_FLIP_EVENT; wait for completion before submitting
-# another frame, changing panel power, or releasing scanout buffers.
-# Candidate optimization for the 32-33 ms frame times captured on 60 Hz KMS.
 pipelined_commits = true
 
 [modules]
-# CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_*_FORCE=y in the supplied kernel.
-# There is no vendor_boot or vendor_dlkm on this stock device. No external
-# touchscreen module is needed; any later module lookup uses vendor.
+# Built-in touch driver; no vendor_boot/vendor_dlkm, so use vendor only.
 sources = ["vendor"]
-load = []
 
 [wlan]
-# The WLAN PD shares modem firmware. rmt_storage uses isolated RAM-backed
-# copies of modemst1/modemst2/fsc/fsg; never start it unsandboxed.
-# Dependencies stay alive across Wi-Fi toggles and stop before ROM writes.
+# qcom_remote_storage keeps modem/WLAN dependencies in RAM-backed copies.
+# Keep Wi-Fi off after rebooting recovery to install a ROM.
 qcom_remote_storage = true
-# The supplied boot and patched recovery both have QCA_CLD_WLAN=y and
-# ICNSS=y. Loading a vendor wlan.ko built for another kernel is unnecessary.
+# QCA_CLD_WLAN and ICNSS are built in; do not load an external wlan.ko.
 modules = []
-# This built-in driver's init only creates /dev/wlan; its write handler
-# reads exactly three bytes before it starts the driver. Include the NUL.
-# Match the vendor's DSP boot action, but defer it until Wi-Fi is enabled.
+# The driver init expects exactly three bytes ("ON\0") at /dev/wlan.
 writes = [
     { path = "/sys/kernel/boot_adsp/boot", value = "1" },
     { path = "/dev/wlan", value = "ON\u0000" },
@@ -196,16 +237,17 @@ firmware = [
 ]
 interface = "wlan0"
 supplicant = "/vendor/bin/hw/wpa_supplicant"
-# Match the installed Android runtime, not the Android 10 ramdisk linker.
+# Use the installed Android runtime and resolve HIDL/AIDL from the installed vendor.
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = [
     "/vendor/lib64",
     "/apex/com.android.runtime/lib64/bionic",
     "/apex/com.android.vndk.current/lib64",
+    # MIUI 12.5 (Android 10) ships the supplicant HIDL libraries here.
+    "/system_root/system/lib64/vndk-29",
     "/system_root/system/lib64",
     "/cust/lib64",
 ]
-# Resolve HIDL/AIDL from the installed vendor instead of assuming Android 16.
 service = "auto"
 probe = "http://connect.rom.miui.com/generate_204"
 
@@ -223,25 +265,21 @@ libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/c
 
 [[wlan.services]]
 path = "/vendor/bin/pd-mapper"
-args = []
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
 [[wlan.services]]
 path = "/vendor/bin/tftp_server"
-args = []
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
 [[wlan.services]]
 path = "/vendor/bin/rmt_storage"
-args = []
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
 [[wlan.services]]
 path = "/vendor/bin/pm-service"
-args = []
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
@@ -251,33 +289,23 @@ args = ["-n", "-l"]
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/vendor/lib64", "/apex/com.android.runtime/lib64/bionic", "/apex/com.android.vndk.current/lib64", "/system_root/system/lib64", "/cust/lib64"]
 
-# Chiron's /proc/touchpanel reset/suspend knobs have not been established
-# for this kernel. Do not write those paths merely because both devices
-# have a Synaptics driver. Touch and the display work after rebooting into the fixed recovery.
-
-# Verified live: the QPNP LED driver accepts duration/activate. The
-# kernel chooses motor voltage; only the short pulse length is adjusted.
+# Do not copy Chiron's /proc/touchpanel writes; touch works without them.
+# QPNP LED driver verified: short pulse length only.
 [haptics]
 timed = "/sys/class/leds/vibrator"
 drive = 40
 strength = { lightest = 0.5, strongest = 1.0 }
 
 [backup]
-# Only the boot/recovery images and filesystems named by recovery.fstab.
-# Vendor and cust are separate partitions on polaris. The supplied images
-# do not establish the GPT names of persist/modem/EFS; add them only after
-# checking the actual device's by-name links.
+# Only images/filesystems present in recovery.fstab; persist/modem/EFS are not GPT-verified here.
 partitions = ["boot", "recovery", "system", "vendor", "cust", "cache", "data"]
 
 [wipe]
-# No metadata line exists in the supplied tables. Do not alias oops or
-# another partition to metadata using Chiron's device-specific workaround.
+# No metadata partition; do not alias another partition to it.
 formats = ["data", "cache", "system", "vendor"]
+format_data_on_reset = true
 
-# The boot device trees name system and vendor on the UFS controller
-# 1d84000.ufshc; every Polaris variant in boot.img agrees on those entries.
-# Use the stock recovery's bootdevice aliases and preserve its options.
-# formattable is an explicit recovery permission for the four wipe targets.
+# Stock bootdevice aliases, with formattable granted only to the wipe targets.
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/system"
 mount_point = "/system"
@@ -292,8 +320,7 @@ filesystem = "ext4"
 options = "ro,barrier=1"
 extras = "wait,avb,formattable"
 
-# Legacy block-image ZIPs require skyward-install's script-cache preparation:
-# mount this partition AFTER detaching the installed system, then create /cache/recovery.
+# Legacy block-image ZIPs need this mounted after detaching /system, then /cache/recovery.
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/cache"
 mount_point = "/cache"
@@ -305,10 +332,10 @@ extras = "wait,check,formattable"
 device = "/dev/block/bootdevice/by-name/userdata"
 mount_point = "/data"
 filesystem = "ext4"
-# Safe initial inspection without inlinecrypt. legacy_fbe_auto selects the
-# authenticated DE storage before user keys, retaining it for writable mounts.
+# Initial inspection without inlinecrypt; legacy_fbe_auto selects the authenticated
+# DE storage before user keys. Keep the legacy footer area outside the filesystem.
 options = "noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc"
-extras = "wait,check,encryptable=footer,formattable"
+extras = "wait,check,encryptable=footer,formattable,length=-16384"
 
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/cust"
@@ -321,9 +348,7 @@ extras = "wait"
 device = "/dev/block/bootdevice/by-name/cust"
 mount_point = "/cust"
 filesystem = "ext4"
-# HydrogenOS carries ext4 without a journal here. Forcing data=ordered
-# rejects that filesystem and aborts bring_up before any key service starts.
-# Let ext4 select its own journal mode; keep Axion's EROFS fallback above.
+# HydrogenOS ext4 has no journal; do not force data=ordered. Keep EROFS first.
 options = "ro,nosuid,nodev,barrier=1"
 extras = "wait,check"
 
@@ -331,22 +356,16 @@ extras = "wait,check"
 device = "/dev/block/bootdevice/by-name/boot"
 mount_point = "/boot"
 filesystem = "emmc"
-options = "defaults"
-extras = "defaults"
 
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/recovery"
 mount_point = "/recovery"
 filesystem = "emmc"
-options = "defaults"
-extras = "defaults"
 
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/misc"
 mount_point = "/misc"
 filesystem = "emmc"
-options = "defaults"
-extras = "defaults"
 
 # Confirmed in the installed vendor fstab and by-name links on the phone.
 [[fstab]]
@@ -356,20 +375,6 @@ filesystem = "vfat"
 options = "ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0"
 extras = "wait"
 
-# The stock recovery's mmcblk0p1 /sdcard entry is not included: it does
-# not establish an external card on this UFS phone without a card slot.
-# The mount-list source fix must also filter the original ramdisk entry;
-# omitting it from this file alone does not remove the stock placeholder.
-# MTP requires this tree's FunctionFS init/packer fixes. A temporary USB
-# switching test still rebooted the phone; full-image validation is pending.
-#
-# Wi-Fi uses the installed vendor supplicant; its scan/connect/transfer
-# still need device validation. Legacy data unlock was
-# verified with SmartisanOS 8.5.3 / Android 11 without a screen credential;
-# Axion fscrypt v2 and credential unlock need their own validation. Haptics
-# above uses the verified LED-class driver.
-#
-# Stock properties identify V12.5.1.0.QDGCNXM / Android 10 (SDK 29).
-# There is no [stock] block until the matching full OTA URL and full
-# recovery-partition hash are verified. The supplied image has no AVBf
-# footer; this tree packs it through the legacy unsigned-image path.
+# Do not add the stock mmcblk0p1 /sdcard placeholder; the mount-list source
+# must filter it as well. MTP/FunctionFS and Wi-Fi need this tree's runtime.
+# No [stock] block until a matching full OTA URL and recovery hash are verified.

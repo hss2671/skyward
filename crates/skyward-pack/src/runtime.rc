@@ -1,0 +1,5 @@
+# Stock recovery can write tmpfs, while its ramdisk is read-only to the domain.
+# Set up only the volatile work directory, before init starts recovery.
+on init
+    mkdir /skyward/run 0755 root root
+    mount tmpfs tmpfs /skyward/run nosuid nodev noexec mode=0755,uid=0,gid=0

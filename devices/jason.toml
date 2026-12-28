@@ -19,6 +19,12 @@ soc = { hans = "骁龙®660移动平台", hant = "Snapdragon® 660 行動平台"
 os_version_prop = "ro.build.version.incremental"
 
 [recovery]
+# Keep the verified compact base ramdisk properties when packing.
+preserve_stock_properties = true
+# Jason has a physical cache partition and no metadata partition.
+settings_storage = "cache"
+# Omit the bundled NTFS userspace fallback to match the tested compact image.
+ntfs3g = false
 # Keep stdout/stderr in /skyward/run/recovery.log independently of logd.
 capture_stdio = true
 # Keep the v1-FBE fallback for custom ROMs. Plain MIUI data opens first
@@ -65,11 +71,10 @@ mounted = ["persist"]
 partition = "modem"
 
 [modules]
-# "vendor" is the supported module source for /vendor/lib/modules.
-# On this ROM that directory is on cust, mounted as /vendor by the fstab.
-sources = ["vendor"]
-# Synaptics DSX FORCE, ST touch, USB storage and both data filesystems
-# are built into the supplied kernel; no external modules are established.
+# Read the matching wlan.ko from the packed ramdisk first.
+# The vendor source points to /vendor/lib/modules (cust on this device).
+sources = ["vendor_boot", "vendor"]
+# The Wi-Fi module is loaded on demand by the [wlan] section.
 load = []
 
 [haptics]
@@ -87,6 +92,13 @@ partitions = ["boot", "recovery", "system", "cust", "cache", "data"]
 # "vendor" resolves through its /vendor mount entry to the cust partition.
 # No metadata partition is established by either supplied fstab.
 formats = ["data", "cache", "system", "vendor"]
+# MIUI 12's installed vendor fstab (/system_root/vendor/etc/fstab.qcom)
+# declares /data as ext4 with forceencrypt=footer but WITHOUT formattable.
+# Its init (stock AOSP 9 fs_mgr_mount_all) therefore cannot format a blank
+# userdata: wiped encryptable data only makes the system reboot into recovery
+# forever. Recreate ext4 here, leaving the last 16 KiB for the FDE footer
+# (length=-16384), exactly as MIUI's own recovery does on a wipe.
+format_data_on_reset = true
 
 # Entries below follow the supplied recovery.fstab and boot fstab.qcom.
 # formattable explicitly permits the four wipe targets above.
@@ -128,15 +140,15 @@ extras = "recoveryonly"
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/userdata"
 mount_point = "/data"
-filesystem = "f2fs"
-options = "nosuid,nodev,noatime,background_gc=off,fsync_mode=nobarrier"
-extras = "wait,check,quota,formattable"
+filesystem = "ext4"
+options = "nosuid,nodev,barrier=1,noauto_da_alloc,noatime,lazytime,errors=panic"
+extras = "wait,check,quota,formattable,length=-16384"
 
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/userdata"
 mount_point = "/data"
-filesystem = "ext4"
-options = "nosuid,nodev,barrier=1,noauto_da_alloc,noatime,lazytime,errors=panic"
+filesystem = "f2fs"
+options = "nosuid,nodev,noatime,background_gc=off,fsync_mode=nobarrier"
 extras = "wait,check,quota,formattable"
 
 [[fstab]]
@@ -167,18 +179,23 @@ filesystem = "ext4"
 options = "ro,nosuid,nodev,barrier=1"
 extras = "wait"
 
-[[fstab]]
-device = "/dev/block/bootdevice/by-name/cache"
-mount_point = "/cache"
-filesystem = "f2fs"
-options = "nosuid,nodev,noatime,background_gc=off,fsync_mode=nobarrier"
-extras = "wait,formattable"
-
+# ext4 first: Skyward remakes cache with the filesystem of its first entry.
+# MIUI 12's installed fstab mounts /cache as ext4 only and has no formattable;
+# leaving a fresh f2fs cache makes its mount_all return FAIL (error_count),
+# so ro.crypto.state is never set and zygote never starts. The f2fs row stays
+# as a fallback for custom ROMs whose cache is already f2fs.
 [[fstab]]
 device = "/dev/block/bootdevice/by-name/cache"
 mount_point = "/cache"
 filesystem = "ext4"
 options = "nosuid,nodev,noatime,barrier=1"
+extras = "wait,formattable"
+
+[[fstab]]
+device = "/dev/block/bootdevice/by-name/cache"
+mount_point = "/cache"
+filesystem = "f2fs"
+options = "nosuid,nodev,noatime,background_gc=off,fsync_mode=nobarrier"
 extras = "wait,formattable"
 
 [[fstab]]
@@ -374,3 +391,92 @@ libraries = ["/system_root/vendor/lib64", "/system_root/lib64/vndk-sp-28", "/sys
 user = "nobody"
 groups = ["drmrpc"]
 ready_hardware_service = "android.hardware.keymaster@3.0::IKeymasterDevice/default"
+
+# Wi-Fi for the compact 4.19 base and its matching wlan.ko.
+# Prefer Android 11 paths; MIUI Pie uses its system/vendor tree.
+# Remote storage writes are confined to RAM by wlan_qcom.
+[wlan]
+qcom_remote_storage = true
+qcom_remote_storage_zram = true
+jason_miui_pie = true
+modules = ["wlan"]
+writes = [{ path = "/sys/kernel/boot_adsp/boot", value = "1" }, { path = "/dev/wlan", value = "ON\u0000" }]
+firmware = [
+    # This kernel requests adsp.* even though the Jason device tree selects adsp_c8.
+    { name = "adsp.mdt", path = "/firmware/image/adsp_c8.mdt" },
+    { name = "adsp.b00", path = "/firmware/image/adsp_c8.b00" },
+    { name = "adsp.b01", path = "/firmware/image/adsp_c8.b01" },
+    { name = "adsp.b02", path = "/firmware/image/adsp_c8.b02" },
+    { name = "adsp.b03", path = "/firmware/image/adsp_c8.b03" },
+    { name = "adsp.b04", path = "/firmware/image/adsp_c8.b04" },
+    { name = "adsp.b05", path = "/firmware/image/adsp_c8.b05" },
+    { name = "adsp.b06", path = "/firmware/image/adsp_c8.b06" },
+    { name = "adsp.b07", path = "/firmware/image/adsp_c8.b07" },
+    { name = "adsp.b08", path = "/firmware/image/adsp_c8.b08" },
+    { name = "adsp.b09", path = "/firmware/image/adsp_c8.b09" },
+    { name = "adsp.b10", path = "/firmware/image/adsp_c8.b10" },
+    { name = "adsp.b11", path = "/firmware/image/adsp_c8.b11" },
+    { name = "adsp.b12", path = "/firmware/image/adsp_c8.b12" },
+    { name = "adsp.b13", path = "/firmware/image/adsp_c8.b13" },
+    { name = "adsp.b14", path = "/firmware/image/adsp_c8.b14" },
+    { name = "adsp.b15", path = "/firmware/image/adsp_c8.b15" },
+    { name = "adsp.b16", path = "/firmware/image/adsp_c8.b16" },
+    { name = "adsp.b17", path = "/firmware/image/adsp_c8.b17" },
+    { name = "adsp.b18", path = "/firmware/image/adsp_c8.b18" },
+    { name = "adsp.b19", path = "/firmware/image/adsp_c8.b19" },
+    { name = "adsp.b20", path = "/firmware/image/adsp_c8.b20" },
+    { name = "adsp.b21", path = "/firmware/image/adsp_c8.b21" },
+    { name = "adsp.b22", path = "/firmware/image/adsp_c8.b22" },
+    { name = "wlan/qca_cld/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/wlan_mac.bin", partition = "persist", path = "wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/skyward/jason-wpa-supplicant"
+service = ""
+probe = "http://connect.rom.miui.com/generate_204"
+
+[[wlan.services]]
+path = "/skyward/qrtr-ns"
+args = ["-f"]
+
+[[wlan.services]]
+path = "/vendor/bin/vndservicemanager"
+args = ["/dev/vndbinder"]
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pd-mapper"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/tftp_server"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/rmt_storage"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pm-service"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pm-proxy"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/cnss-daemon"
+args = ["-n", "-l"]
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]

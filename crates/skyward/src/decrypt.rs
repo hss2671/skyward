@@ -18,7 +18,11 @@ pub enum Job {
     Open,
     /// Open the own files of `user` with what they entered at their screen
     /// lock; `closed` are the users whose own files are still closed.
-    Unlock { closed: Vec<Closed>, user: u32, credential: Vec<u8> },
+    Unlock {
+        closed: Vec<Closed>,
+        user: u32,
+        credential: Vec<u8>,
+    },
 }
 
 /// How a job ended: what it opened, or why it did not.
@@ -26,7 +30,10 @@ pub enum Ended {
     Opened(Result<Opening, String>),
     /// The users whose own files are still closed once those of `user`
     /// opened, or why theirs did not.
-    Unlocked { user: u32, still: Result<Vec<Closed>, NotOpened> },
+    Unlocked {
+        user: u32,
+        still: Result<Vec<Closed>, NotOpened>,
+    },
 }
 
 /// Why what a user entered at their screen lock did not open their own
@@ -51,7 +58,14 @@ impl Decryptor {
         let worker = Worker::start("decrypt", move |tell| {
             tell.tell(match job {
                 Job::Open => Ended::Opened(open_data()),
-                Job::Unlock { closed, user, credential } => Ended::Unlocked { user, still: unlock(&closed, user, &credential) },
+                Job::Unlock {
+                    closed,
+                    user,
+                    credential,
+                } => Ended::Unlocked {
+                    user,
+                    still: unlock(&closed, user, &credential),
+                },
             });
         })?;
         Ok(Decryptor { worker })
@@ -72,7 +86,11 @@ impl Decryptor {
 /// their screen lock, with the phone's key service reached afresh for it;
 /// give the users of `closed` whose own files are still closed, or why
 /// those of `user` did not open.
-pub(crate) fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
+pub(crate) fn unlock(
+    closed: &[Closed],
+    user: u32,
+    credential: &[u8],
+) -> Result<Vec<Closed>, NotOpened> {
     let done = (|| {
         let cfg = skyward_config::DeviceConfig::load("/skyward/device.toml")?;
         if cfg.recovery.uses_legacy_fbe() {
@@ -83,7 +101,10 @@ pub(crate) fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<
         data::unlock(&service, closed, user, credential)
     })();
     done.map_err(|e| match Refused::told_by(&e) {
-        Some(how) => NotOpened::Refused { how, at: boottime_ms() },
+        Some(how) => NotOpened::Refused {
+            how,
+            at: boottime_ms(),
+        },
         None => NotOpened::Failed(format!("{e:#}")),
     })
 }
@@ -91,7 +112,10 @@ pub(crate) fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<
 /// Milliseconds on the clock that goes on while the phone sleeps, as the
 /// clocks of its secure hardware do.
 pub fn boottime_ms() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
     assert_eq!(rc, 0, "read the clock that goes on while the phone sleeps");
     ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
@@ -115,9 +139,14 @@ pub fn hold_off(user: u32, until: u64) -> Result<()> {
     fs::create_dir_all(HELD_OFF).with_context(|| format!("make {HELD_OFF}"))?;
     // Written beside the file and moved over it whole, so a recovery
     // service ended meanwhile leaves no file cut short.
-    let (file, writing) = (held_off_file(user), held_off_file(user).with_extension("new"));
-    fs::write(&writing, until.to_string()).with_context(|| format!("write {}", writing.display()))?;
-    fs::rename(&writing, &file).with_context(|| format!("move {} over {}", writing.display(), file.display()))
+    let (file, writing) = (
+        held_off_file(user),
+        held_off_file(user).with_extension("new"),
+    );
+    fs::write(&writing, until.to_string())
+        .with_context(|| format!("write {}", writing.display()))?;
+    fs::rename(&writing, &file)
+        .with_context(|| format!("move {} over {}", writing.display(), file.display()))
 }
 
 /// How many milliseconds the secure hardware still holds off tries at the
@@ -129,7 +158,9 @@ pub fn held_off(user: u32) -> Result<Option<u64>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
     };
-    let until: u64 = kept.parse().with_context(|| format!("{} holds {kept:?}, which is no time", file.display()))?;
+    let until: u64 = kept
+        .parse()
+        .with_context(|| format!("{} holds {kept:?}, which is no time", file.display()))?;
     Ok(until.checked_sub(boottime_ms()).filter(|left| *left > 0))
 }
 
@@ -139,9 +170,16 @@ pub fn open_data() -> Result<Opening, String> {
     let config = skyward_config::DeviceConfig::load("/skyward/device.toml");
     let operation = if config.as_ref().is_ok_and(|cfg| cfg.recovery.legacy_fde) {
         Some(skyward_crypto::fde::lock().map_err(|e| format!("{e:#}"))?)
-    } else { None };
-    if let Some(operation) = &operation && skyward_crypto::fde::active() {
-        return data::open_legacy_fde(operation).and_then(|opening| opening.ok_or_else(|| anyhow::anyhow!("active cryptfs has no footer")))
+    } else {
+        None
+    };
+    if let Some(operation) = &operation
+        && skyward_crypto::fde::active()
+    {
+        return data::open_legacy_fde(operation)
+            .and_then(|opening| {
+                opening.ok_or_else(|| anyhow::anyhow!("active cryptfs has no footer"))
+            })
             .map_err(|e| format!("{e:#}"));
     }
     match data::open_without_keys() {
@@ -150,16 +188,21 @@ pub fn open_data() -> Result<Opening, String> {
             if let Some(operation) = &operation {
                 match data::open_legacy_fde(operation) {
                     Ok(Some(opening)) => return Ok(opening),
-                    Ok(None) => {},
+                    Ok(None) => {}
                     Err(error) => return Err(format!("legacy FDE: {error:#}")),
                 }
             }
             // A damaged/unreplayed filesystem is not evidence that a key
             // service should be tried. Its later missing-key error would
             // obscure the directory I/O failure that actually needs fixing.
-            if plain.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
-                .is_some_and(|io| matches!(io.raw_os_error(), Some(libc::EUCLEAN | libc::EIO)))) {
-                return Err(format!("data filesystem could not be read; check its filesystem before retrying: {plain:#}"));
+            if plain.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| matches!(io.raw_os_error(), Some(libc::EUCLEAN | libc::EIO)))
+            }) {
+                return Err(format!(
+                    "data filesystem could not be read; check its filesystem before retrying: {plain:#}"
+                ));
             }
             let config = skyward_config::DeviceConfig::load("/skyward/device.toml");
             if let Ok(cfg) = config
@@ -170,7 +213,8 @@ pub fn open_data() -> Result<Opening, String> {
                 } else {
                     data::open_legacy_without_credential()
                 };
-                return opening.map_err(|error| format!("plain data: {plain:#}; legacy FBE: {error:#}"));
+                return opening
+                    .map_err(|error| format!("plain data: {plain:#}; legacy FBE: {error:#}"));
             }
             with_data_keys(data::open_without_credential)
                 .map_err(|hardware| format!("plain data: {plain:#}; encrypted data: {hardware}"))

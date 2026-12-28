@@ -1,6 +1,6 @@
 //! Inspect a directly mounted filesystem before writing shared storage.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::path::Path;
 
@@ -10,9 +10,11 @@ use std::path::Path;
 /// before replay can report EUCLEAN, and remounting that view writable
 /// leaves journaling disabled. Keep the table's security/driver options.
 pub(crate) fn mount_options(options: &[String], writable: bool) -> Vec<String> {
-    let mut out: Vec<String> = options.iter()
+    let mut out: Vec<String> = options
+        .iter()
         .filter(|o| !matches!(o.as_str(), "ro" | "rw" | "noload" | "norecovery"))
-        .cloned().collect();
+        .cloned()
+        .collect();
     out.push(if writable { "rw" } else { "ro" }.into());
     out
 }
@@ -22,7 +24,10 @@ pub(crate) fn mount_options(options: &[String], writable: bool) -> Vec<String> {
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn ensure_unencrypted_flags(flags: u32) -> Result<()> {
     const ENCRYPTED: u32 = 0x0000_0800;
-    ensure!(flags & ENCRYPTED == 0, "inode is marked encrypted despite its missing encryption policy; data is not decrypted");
+    ensure!(
+        flags & ENCRYPTED == 0,
+        "inode is marked encrypted despite its missing encryption policy; data is not decrypted"
+    );
     Ok(())
 }
 
@@ -30,11 +35,26 @@ pub(crate) fn ensure_unencrypted_flags(flags: u32) -> Result<()> {
 /// can request FBE for the next Android boot without a freshly made
 /// filesystem already having keys or policies. Never infer this merely
 /// from missing keys or missing media on a populated filesystem.
-pub(crate) fn inspect(root: &Path, file_encryption: bool, policy_free: impl Fn(&Path) -> Result<()>) -> Result<bool> {
+pub(crate) fn inspect(
+    root: &Path,
+    file_encryption: bool,
+    policy_free: impl Fn(&Path) -> Result<()>,
+) -> Result<bool> {
     for marker in ["unencrypted", "misc/vold/user_keys", "unencrypted_v2"] {
-        ensure!(!present(&root.join(marker))?, "{marker} indicates file encryption; data is not decrypted");
+        ensure!(
+            !present(&root.join(marker))?,
+            "{marker} indicates file encryption; data is not decrypted"
+        );
     }
-    for name in ["", "media", "media/0", "user", "user/0", "user_de/0", "system_de/0"] {
+    for name in [
+        "",
+        "media",
+        "media/0",
+        "user",
+        "user/0",
+        "user_de/0",
+        "system_de/0",
+    ] {
         let path = root.join(name);
         if present(&path)? {
             let metadata = fs::symlink_metadata(&path)?;
@@ -43,9 +63,18 @@ pub(crate) fn inspect(root: &Path, file_encryption: bool, policy_free: impl Fn(&
                 // Accept only this alias, and inspect the actual directory
                 // rather than allowing arbitrary links to bypass a policy.
                 let target = root.join("data");
-                ensure!(fs::symlink_metadata(&target)?.is_dir(), "{} is not a directory", target.display());
-                let resolved = fs::canonicalize(&path).with_context(|| format!("resolve {}", path.display()))?;
-                ensure!(resolved == fs::canonicalize(&target)?, "{} does not point to the owner app directory", path.display());
+                ensure!(
+                    fs::symlink_metadata(&target)?.is_dir(),
+                    "{} is not a directory",
+                    target.display()
+                );
+                let resolved = fs::canonicalize(&path)
+                    .with_context(|| format!("resolve {}", path.display()))?;
+                ensure!(
+                    resolved == fs::canonicalize(&target)?,
+                    "{} does not point to the owner app directory",
+                    path.display()
+                );
                 policy_free(&resolved)?;
             } else {
                 ensure!(metadata.is_dir(), "{} is not a directory", path.display());
@@ -61,12 +90,18 @@ pub(crate) fn inspect(root: &Path, file_encryption: bool, policy_free: impl Fn(&
         let entry = entry?;
         // A previously initialized fresh filesystem can contain files
         // copied into its policy-free media directory before Android boots.
-        if media && entry.file_name() == "media" { continue; }
-        ensure!(entry.file_name() == "lost+found" && entry.file_type()?.is_dir(),
-            "data has existing contents but no shared storage; refusing to create it");
+        if media && entry.file_name() == "media" {
+            continue;
+        }
+        ensure!(
+            entry.file_name() == "lost+found" && entry.file_type()?.is_dir(),
+            "data has existing contents but no shared storage; refusing to create it"
+        );
         policy_free(&entry.path())?;
-        ensure!(fs::read_dir(entry.path())?.next().transpose()?.is_none(),
-            "data contains recovered files; refusing to initialize shared storage");
+        ensure!(
+            fs::read_dir(entry.path())?.next().transpose()?.is_none(),
+            "data contains recovered files; refusing to initialize shared storage"
+        );
     }
     Ok(!media)
 }
@@ -92,17 +127,44 @@ mod tests {
         assert!(ensure_unencrypted_flags(0x0008_0800).is_err());
         let temp = Temp::new();
         fs::create_dir_all(temp.0.join("media/0")).unwrap();
-        assert!(inspect(&temp.0, false, |path| {
-            ensure_unencrypted_flags(if path == temp.0.join("media/0") { 0x800 } else { 0 })
-        }).is_err(), "an unencrypted root must not hide encrypted media");
+        assert!(
+            inspect(&temp.0, false, |path| {
+                ensure_unencrypted_flags(if path == temp.0.join("media/0") {
+                    0x800
+                } else {
+                    0
+                })
+            })
+            .is_err(),
+            "an unencrypted root must not hide encrypted media"
+        );
     }
 
     #[test]
     fn data_mounts_replay_the_journal_before_inspection_and_keep_security_options() {
-        let options: Vec<String> = ["ro", "noload", "nosuid", "nodev", "noatime", "norecovery", "rw", "data=ordered", "noauto_da_alloc"]
-            .into_iter().map(str::to_string).collect();
+        let options: Vec<String> = [
+            "ro",
+            "noload",
+            "nosuid",
+            "nodev",
+            "noatime",
+            "norecovery",
+            "rw",
+            "data=ordered",
+            "noauto_da_alloc",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
         for writable in [false, true] {
-            let expected = ["nosuid", "nodev", "noatime", "data=ordered", "noauto_da_alloc", if writable { "rw" } else { "ro" }];
+            let expected = [
+                "nosuid",
+                "nodev",
+                "noatime",
+                "data=ordered",
+                "noauto_da_alloc",
+                if writable { "rw" } else { "ro" },
+            ];
             assert_eq!(mount_options(&options, writable), expected);
         }
     }
@@ -111,14 +173,22 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!("skyward-plain-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!(
+                "skyward-plain-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
-        fn inspect(&self, encryption: bool) -> Result<bool> { inspect(&self.0, encryption, |_| Ok(())) }
+        fn inspect(&self, encryption: bool) -> Result<bool> {
+            inspect(&self.0, encryption, |_| Ok(()))
+        }
     }
     impl Drop for Temp {
-        fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
     }
 
     #[test]
@@ -154,10 +224,13 @@ mod tests {
         let temp = Temp::new();
         assert!(inspect(&temp.0, false, |_| anyhow::bail!("encrypted policy")).is_err());
         fs::create_dir_all(temp.0.join("media/0")).unwrap();
-        assert!(inspect(&temp.0, false, |path| {
-            ensure!(path != temp.0.join("media/0"), "encrypted media");
-            Ok(())
-        }).is_err());
+        assert!(
+            inspect(&temp.0, false, |path| {
+                ensure!(path != temp.0.join("media/0"), "encrypted media");
+                Ok(())
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -180,14 +253,21 @@ mod tests {
             fs::create_dir_all(temp.0.join("media/0")).unwrap();
             fs::create_dir(temp.0.join("data")).unwrap();
             fs::create_dir(temp.0.join("user")).unwrap();
-            let target = if absolute { temp.0.join("data") } else { "../data".into() };
+            let target = if absolute {
+                temp.0.join("data")
+            } else {
+                "../data".into()
+            };
             std::os::unix::fs::symlink(target, temp.0.join("user/0")).unwrap();
             assert!(!temp.inspect(false).unwrap());
             let actual = fs::canonicalize(temp.0.join("data")).unwrap();
-            assert!(inspect(&temp.0, false, |path| {
-                ensure!(path != actual, "encrypted owner app directory");
-                Ok(())
-            }).is_err());
+            assert!(
+                inspect(&temp.0, false, |path| {
+                    ensure!(path != actual, "encrypted owner app directory");
+                    Ok(())
+                })
+                .is_err()
+            );
         }
     }
 

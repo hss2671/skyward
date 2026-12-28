@@ -33,7 +33,11 @@ pub enum Data {
     Opening,
     /// Open, with this user's own files waiting on their screen lock,
     /// answered with `keys`; `checking` while what they entered is checked.
-    Locked { user: u32, keys: Keys, checking: bool },
+    Locked {
+        user: u32,
+        keys: Keys,
+        checking: bool,
+    },
     /// Open, every user's own files with it.
     Open,
     /// Not opened, and why.
@@ -89,7 +93,10 @@ pub enum TurnedDown {
 impl TurnedDown {
     /// No further try is taken for `left` milliseconds from `now`.
     fn wait(left: u64, now: u64) -> TurnedDown {
-        TurnedDown::Wait { until: now + left, left: left.div_ceil(1000) }
+        TurnedDown::Wait {
+            until: now + left,
+            left: left.div_ceil(1000),
+        }
     }
 }
 
@@ -103,7 +110,11 @@ impl App {
     /// answered with, still closed.
     pub fn data_waiting(&mut self, waiting: Option<(u32, Keys)>) {
         self.state.data = match waiting {
-            Some((user, keys)) => Data::Locked { user, keys, checking: false },
+            Some((user, keys)) => Data::Locked {
+                user,
+                keys,
+                checking: false,
+            },
             None => Data::Open,
         };
         self.state.code.clear();
@@ -170,14 +181,23 @@ impl App {
     /// a try is checked, nor while the secure hardware holds off further
     /// ones for a time the page counts down.
     pub(super) fn lock_takes(&self) -> bool {
-        matches!(self.state.data, Data::Locked { checking: false, .. }) && !matches!(self.state.turned_down, Some(TurnedDown::Wait { .. }))
+        matches!(
+            self.state.data,
+            Data::Locked {
+                checking: false,
+                ..
+            }
+        ) && !matches!(self.state.turned_down, Some(TurnedDown::Wait { .. }))
     }
 
     /// The user starts to enter their screen lock again: what the page
     /// said of the try before goes, and with it a pattern turned down that
     /// still shows.
     pub(super) fn entering(&mut self) {
-        if !matches!(self.state.turned_down, Some(TurnedDown::Wrong | TurnedDown::Later)) {
+        if !matches!(
+            self.state.turned_down,
+            Some(TurnedDown::Wrong | TurnedDown::Later)
+        ) {
             return;
         }
         self.state.turned_down = None;
@@ -206,7 +226,10 @@ impl App {
         if let Some(TurnedDown::Wait { until, left }) = self.state.turned_down {
             let now_left = until.saturating_sub(now).div_ceil(1000);
             if now_left != left {
-                self.state.turned_down = (now_left > 0).then_some(TurnedDown::Wait { until, left: now_left });
+                self.state.turned_down = (now_left > 0).then_some(TurnedDown::Wait {
+                    until,
+                    left: now_left,
+                });
                 self.redraw_lock();
             }
         }
@@ -217,7 +240,11 @@ impl App {
     /// shorter.
     pub(super) fn lock_deadline(&self) -> Option<u64> {
         let counted = match self.state.turned_down {
-            Some(TurnedDown::Wait { until, left }) if self.display_on && self.screen() == Screen::Decrypt => Some(until.saturating_sub((left - 1) * 1000)),
+            Some(TurnedDown::Wait { until, left })
+                if self.display_on && self.screen() == Screen::Decrypt =>
+            {
+                Some(until.saturating_sub((left - 1) * 1000))
+            }
             _ => None,
         };
         [self.pattern_wipe, counted].into_iter().flatten().min()
@@ -243,19 +270,30 @@ impl App {
     /// while it is checked; a pattern drawn stays on the grid meanwhile.
     /// Nothing more is entered until it has been checked.
     pub(super) fn unlock(&mut self, code: String) -> Vec<Effect> {
-        let Data::Locked { user, keys, .. } = self.state.data else { unreachable!("only a screen lock waiting takes what is entered") };
-        self.state.data = Data::Locked { user, keys, checking: true };
+        let Data::Locked { user, keys, .. } = self.state.data else {
+            unreachable!("only a screen lock waiting takes what is entered")
+        };
+        self.state.data = Data::Locked {
+            user,
+            keys,
+            checking: true,
+        };
         self.refresh();
         vec![Effect::Unlock { user, code }]
     }
 
     /// Add the dot under the finger to the pattern being drawn.
     pub(super) fn trace(&mut self, t: &Theme, x: f32, y: f32) {
-        let Some((cx, cy, span)) = self.frame.as_ref().and_then(|fr| fr.pattern) else { return };
+        let Some((cx, cy, span)) = self.frame.as_ref().and_then(|fr| fr.pattern) else {
+            return;
+        };
         self.entering();
         let reach = t.m.dp(widgets::PATTERN_REACH_DP);
         let dots = widgets::pattern_dots(cx, cy, span);
-        if let Some(i) = dots.iter().position(|&(dx, dy)| (dx - x).hypot(dy - y) < reach) {
+        if let Some(i) = dots
+            .iter()
+            .position(|&(dx, dy)| (dx - x).hypot(dy - y) < reach)
+        {
             self.join(t, i);
         }
     }
@@ -272,8 +310,16 @@ impl App {
             let (row, col) = ((last / 3) as i32, (last % 3) as i32);
             let (rows, cols) = ((i / 3) as i32 - row, (i % 3) as i32 - col);
             // Two rows or columns away, and not a knight's move.
-            let row = if rows.abs() == 2 && cols.abs() != 1 { row + rows.signum() } else { row };
-            let col = if cols.abs() == 2 && rows.abs() != 1 { col + cols.signum() } else { col };
+            let row = if rows.abs() == 2 && cols.abs() != 1 {
+                row + rows.signum()
+            } else {
+                row
+            };
+            let col = if cols.abs() == 2 && rows.abs() != 1 {
+                col + cols.signum()
+            } else {
+                col
+            };
             let over = (row * 3 + col) as usize;
             if !drawn.contains(&over) {
                 drawn.push(over);
@@ -284,11 +330,24 @@ impl App {
     }
 
     pub(super) fn repaint_pattern(&mut self, t: &Theme) {
-        let Some(fr) = self.frame.as_mut() else { return };
-        let Some((cx, cy, span)) = fr.pattern else { return };
+        let Some(fr) = self.frame.as_mut() else {
+            return;
+        };
+        let Some((cx, cy, span)) = fr.pattern else {
+            return;
+        };
         let r = widgets::pattern_reach(t, span);
-        fr.canvas.fill_rect(cx - r, cy - r, r * 2.0, r * 2.0, t.pal.bg);
-        widgets::pattern_lock(&mut fr.canvas, t, cx, cy, span, &self.state.pattern, self.state.turned_down.is_some());
+        fr.canvas
+            .fill_rect(cx - r, cy - r, r * 2.0, r * 2.0, t.pal.bg);
+        widgets::pattern_lock(
+            &mut fr.canvas,
+            t,
+            cx,
+            cy,
+            span,
+            &self.state.pattern,
+            self.state.turned_down.is_some(),
+        );
         self.layer = None;
         self.dirty = true;
     }
@@ -301,24 +360,44 @@ mod tests {
 
     /// Whether the page shows a key of the keypad or keyboard to tap.
     fn keys_shown(app: &mut App, f: &Fonts, i: &DeviceInfo) -> bool {
-        app.frame(f, i).hits.iter().any(|h| matches!(h.action, Action::Type(_)))
+        app.frame(f, i)
+            .hits
+            .iter()
+            .any(|h| matches!(h.action, Action::Type(_)))
     }
 
     #[test]
     fn the_decrypt_page_opens_the_partition_and_then_asks_with_the_users_own_control() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Decrypt)), vec![Effect::OpenData], "no swipe first");
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Open(Screen::Decrypt)),
+            vec![Effect::OpenData],
+            "no swipe first"
+        );
         assert_eq!(app.state.data, Data::Opening);
-        assert!(!keys_shown(&mut app, &f, &i) && app.frame(&f, &i).pattern.is_none(), "nothing to answer yet");
+        assert!(
+            !keys_shown(&mut app, &f, &i) && app.frame(&f, &i).pattern.is_none(),
+            "nothing to answer yet"
+        );
         app.data_waiting(Some((0, Keys::Pattern)));
-        assert!(app.frame(&f, &i).pattern.is_some(), "the owner set a pattern, so the grid shows");
+        assert!(
+            app.frame(&f, &i).pattern.is_some(),
+            "the owner set a pattern, so the grid shows"
+        );
         app.data_waiting(Some((0, Keys::Digits)));
         assert!(keys_shown(&mut app, &f, &i), "for a code, the keypad");
         app.key(Key::Back, 0);
-        assert!(tap(&mut app, &f, &i, Action::Open(Screen::Decrypt)).is_empty(), "open already, it is not opened again");
+        assert!(
+            tap(&mut app, &f, &i, Action::Open(Screen::Decrypt)).is_empty(),
+            "open already, it is not opened again"
+        );
         let mut first = App::new(Screen::Decrypt, W, H, PPD);
-        assert_eq!(first.arrive(), vec![Effect::OpenData], "a recovery that starts on the page opens it as well");
+        assert_eq!(
+            first.arrive(),
+            vec![Effect::OpenData],
+            "a recovery that starts on the page opens it as well"
+        );
     }
 
     #[test]
@@ -326,11 +405,19 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Decrypt, &f, &i);
         tap(&mut app, &f, &i, Action::Skip);
-        assert_eq!((app.screen(), app.stack.len()), (Screen::Home, 1), "back on the home page, with no other behind it");
+        assert_eq!(
+            (app.screen(), app.stack.len()),
+            (Screen::Home, 1),
+            "back on the home page, with no other behind it"
+        );
         let mut first = App::new(Screen::Decrypt, W, H, PPD);
         first.arrive();
         tap(&mut first, &f, &i, Action::Skip);
-        assert_eq!((first.screen(), first.stack.len()), (Screen::Home, 1), "a recovery that started on the page goes on to the home page");
+        assert_eq!(
+            (first.screen(), first.stack.len()),
+            (Screen::Home, 1),
+            "a recovery that started on the page goes on to the home page"
+        );
     }
 
     #[test]
@@ -345,21 +432,48 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
         assert_eq!(app.state.code, "123");
         let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        assert_eq!(fx, vec![Effect::Unlock { user: 0, code: "123".into() }]);
+        assert_eq!(
+            fx,
+            vec![Effect::Unlock {
+                user: 0,
+                code: "123".into()
+            }]
+        );
         assert_eq!(app.state.code, "", "what was typed is gone once it is sent");
-        assert_eq!(app.state.data, Data::Locked { user: 0, keys: Keys::Digits, checking: true });
-        assert!(!keys_shown(&mut app, &f, &i), "nothing more is taken while it is checked");
+        assert_eq!(
+            app.state.data,
+            Data::Locked {
+                user: 0,
+                keys: Keys::Digits,
+                checking: true
+            }
+        );
+        assert!(
+            !keys_shown(&mut app, &f, &i),
+            "nothing more is taken while it is checked"
+        );
         app.unlock_failed(NotUnlocked::Failed("KeyMint is not running".into()), 0);
-        assert!(keys_shown(&mut app, &f, &i), "not opened, it is asked for again");
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("KeyMint is not running"), "with why, as the failure says itself");
-        assert_eq!((app.deadline(0), app.state.turned_down), (Some(TOAST_MS), None));
+        assert!(
+            keys_shown(&mut app, &f, &i),
+            "not opened, it is asked for again"
+        );
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("KeyMint is not running"),
+            "with why, as the failure says itself"
+        );
+        assert_eq!(
+            (app.deadline(0), app.state.turned_down),
+            (Some(TOAST_MS), None)
+        );
         app.data_waiting(None);
         assert_eq!(app.state.data, Data::Open);
     }
 
     /// The colour of the page drawn at (`x`, `y`).
     fn ink(app: &mut App, f: &Fonts, i: &DeviceInfo, x: f32, y: f32) -> Rgba {
-        let px = &app.whole_frame(f, i).canvas.data[(y as usize * W as usize + x as usize) * 4..][..3];
+        let px =
+            &app.whole_frame(f, i).canvas.data[(y as usize * W as usize + x as usize) * 4..][..3];
         Rgba::rgb(px[0], px[1], px[2])
     }
 
@@ -368,7 +482,11 @@ mod tests {
         let (cx, cy, span) = app.frame(f, i).pattern.expect("the grid takes a pattern");
         let at = widgets::pattern_dots(cx, cy, span);
         let scroll = app.top().1;
-        app.touch(Touch::Down(0, at[dots[0]].0, at[dots[0]].1 - scroll), f, now);
+        app.touch(
+            Touch::Down(0, at[dots[0]].0, at[dots[0]].1 - scroll),
+            f,
+            now,
+        );
         for &k in &dots[1..] {
             app.touch(Touch::Move(0, at[k].0, at[k].1 - scroll), f, now);
         }
@@ -387,45 +505,90 @@ mod tests {
             // what went wrong.
             let said = |app: &mut App| {
                 let t = app.theme();
-                let rows = (t.m.dp(150.0) as usize * W as usize * 4)..(t.m.dp(182.0) as usize * W as usize * 4);
+                let rows = (t.m.dp(150.0) as usize * W as usize * 4)
+                    ..(t.m.dp(182.0) as usize * W as usize * 4);
                 let danger = [t.pal.danger.r, t.pal.danger.g, t.pal.danger.b, 255];
-                app.whole_frame(&f, &i).canvas.data[rows].as_chunks::<4>().0.contains(&danger)
+                app.whole_frame(&f, &i).canvas.data[rows]
+                    .as_chunks::<4>()
+                    .0
+                    .contains(&danger)
             };
             assert!(!said(&mut app));
             app.unlock_failed(NotUnlocked::Wrong, 1000);
             assert_eq!(app.state.turned_down, Some(TurnedDown::Wrong));
-            assert!(app.toast.is_none(), "the page says it, and no message over it");
-            assert!(said(&mut app), "under the title, in the colour of what went wrong");
+            assert!(
+                app.toast.is_none(),
+                "the page says it, and no message over it"
+            );
+            assert!(
+                said(&mut app),
+                "under the title, in the colour of what went wrong"
+            );
             app.tick(1000 + 60_000);
-            assert!(said(&mut app) && keys_shown(&mut app, &f, &i), "it stays, and the code is asked for again");
+            assert!(
+                said(&mut app) && keys_shown(&mut app, &f, &i),
+                "it stays, and the code is asked for again"
+            );
             tap_at(&mut app, &f, &i, Action::Type(Cap::Char(next)), 61_000);
-            assert_eq!((app.state.turned_down, app.state.code.clone()), (None, next.to_string()), "gone once another is begun");
+            assert_eq!(
+                (app.state.turned_down, app.state.code.clone()),
+                (None, next.to_string()),
+                "gone once another is begun"
+            );
             assert!(!said(&mut app));
         }
     }
 
     #[test]
-    fn a_pattern_stays_on_the_grid_while_it_is_checked_and_shows_wrong_for_a_moment_once_turned_down() {
+    fn a_pattern_stays_on_the_grid_while_it_is_checked_and_shows_wrong_for_a_moment_once_turned_down()
+     {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.data_waiting(Some((0, Keys::Pattern)));
         let (cx, cy, span) = app.frame(&f, &i).pattern.expect("the grid is on the page");
         let first = widgets::pattern_dots(cx, cy, span)[0];
         let t = app.theme();
-        assert_eq!(draw(&mut app, &f, &i, &[0, 1, 4, 7], 0), vec![Effect::Unlock { user: 0, code: "1258".into() }]);
+        assert_eq!(
+            draw(&mut app, &f, &i, &[0, 1, 4, 7], 0),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "1258".into()
+            }]
+        );
         assert_eq!(app.state.pattern, [0, 1, 4, 7]);
-        assert_eq!(ink(&mut app, &f, &i, first.0, first.1), t.pal.accent, "as it was drawn, while it is checked");
+        assert_eq!(
+            ink(&mut app, &f, &i, first.0, first.1),
+            t.pal.accent,
+            "as it was drawn, while it is checked"
+        );
         app.unlock_failed(NotUnlocked::Wrong, 1000);
-        assert_eq!((app.state.turned_down, app.state.pattern.as_slice()), (Some(TurnedDown::Wrong), &[0, 1, 4, 7][..]));
-        assert_eq!(ink(&mut app, &f, &i, first.0, first.1), t.pal.danger, "turned down, in the colour of what went wrong");
+        assert_eq!(
+            (app.state.turned_down, app.state.pattern.as_slice()),
+            (Some(TurnedDown::Wrong), &[0, 1, 4, 7][..])
+        );
+        assert_eq!(
+            ink(&mut app, &f, &i, first.0, first.1),
+            t.pal.danger,
+            "turned down, in the colour of what went wrong"
+        );
         assert_eq!(app.deadline(1000), Some(1000 + WRONG_PATTERN_MS));
         app.tick(1000 + WRONG_PATTERN_MS - 1);
         assert_eq!(app.state.pattern, [0, 1, 4, 7]);
         app.tick(1000 + WRONG_PATTERN_MS);
         assert!(app.state.pattern.is_empty(), "then the grid is wiped");
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wrong), "and the page goes on saying so");
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wrong),
+            "and the page goes on saying so"
+        );
         assert_eq!(ink(&mut app, &f, &i, first.0, first.1), t.pal.value);
-        assert_eq!(draw(&mut app, &f, &i, &[2, 5, 8, 7], 5000), vec![Effect::Unlock { user: 0, code: "3698".into() }]);
+        assert_eq!(
+            draw(&mut app, &f, &i, &[2, 5, 8, 7], 5000),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "3698".into()
+            }]
+        );
         assert_eq!(app.state.turned_down, None, "until another is begun");
     }
 
@@ -436,16 +599,34 @@ mod tests {
         app.data_waiting(Some((0, Keys::Pattern)));
         draw(&mut app, &f, &i, &[0, 1, 4, 7], 0);
         app.unlock_failed(NotUnlocked::Wrong, 1000);
-        let (cx, cy, span) = app.frame(&f, &i).pattern.expect("the grid takes another at once");
+        let (cx, cy, span) = app
+            .frame(&f, &i)
+            .pattern
+            .expect("the grid takes another at once");
         let dots = widgets::pattern_dots(cx, cy, span);
         let t = app.theme();
         app.touch(Touch::Down(0, dots[8].0, dots[8].1), &f, 1100);
-        assert_eq!((app.state.turned_down, app.state.pattern.as_slice(), app.pattern_wipe), (None, &[8][..], None));
+        assert_eq!(
+            (
+                app.state.turned_down,
+                app.state.pattern.as_slice(),
+                app.pattern_wipe
+            ),
+            (None, &[8][..], None)
+        );
         assert_eq!(ink(&mut app, &f, &i, dots[8].0, dots[8].1), t.pal.accent);
-        assert_eq!(ink(&mut app, &f, &i, dots[0].0, dots[0].1), t.pal.value, "the one turned down is off the grid");
+        assert_eq!(
+            ink(&mut app, &f, &i, dots[0].0, dots[0].1),
+            t.pal.value,
+            "the one turned down is off the grid"
+        );
         app.touch(Touch::Move(0, dots[5].0, dots[5].1), &f, 1200);
         app.tick(1000 + WRONG_PATTERN_MS);
-        assert_eq!(app.state.pattern, [8, 5], "and the wipe it waited for leaves the new one alone");
+        assert_eq!(
+            app.state.pattern,
+            [8, 5],
+            "and the wipe it waited for leaves the new one alone"
+        );
     }
 
     #[test]
@@ -457,8 +638,14 @@ mod tests {
         app.unlock_failed(NotUnlocked::Wrong, 1000);
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Dot(5));
-        assert!(press(&mut app, Key::Power, 1100).is_empty(), "the last dot of the one turned down does not send it again");
-        assert_eq!((app.state.turned_down, app.state.pattern.as_slice()), (None, &[5][..]));
+        assert!(
+            press(&mut app, Key::Power, 1100).is_empty(),
+            "the last dot of the one turned down does not send it again"
+        );
+        assert_eq!(
+            (app.state.turned_down, app.state.pattern.as_slice()),
+            (None, &[5][..])
+        );
     }
 
     #[test]
@@ -469,18 +656,46 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Char('1')));
         tap(&mut app, &f, &i, Action::Type(Cap::Enter));
         app.unlock_failed(NotUnlocked::HeldOff(Some(29_001)), 1000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 30_001, left: 30 }));
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 30_001,
+                left: 30
+            })
+        );
         assert!(!keys_shown(&mut app, &f, &i), "the keypad takes nothing");
-        assert!(app.act(Action::Type(Cap::Char('5')), 1500).is_empty() && app.state.code.is_empty(), "nor does a key let go late");
-        assert_eq!(app.deadline(1000), Some(1001), "the count next changes as a whole second is left");
+        assert!(
+            app.act(Action::Type(Cap::Char('5')), 1500).is_empty() && app.state.code.is_empty(),
+            "nor does a key let go late"
+        );
+        assert_eq!(
+            app.deadline(1000),
+            Some(1001),
+            "the count next changes as a whole second is left"
+        );
         app.tick(1001);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 30_001, left: 29 }));
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 30_001,
+                left: 29
+            })
+        );
         assert_eq!(app.deadline(1001), Some(2001));
         app.tick(30_000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 30_001, left: 1 }));
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 30_001,
+                left: 1
+            })
+        );
         assert!(!keys_shown(&mut app, &f, &i));
         app.tick(30_001);
-        assert_eq!(app.state.turned_down, None, "the wait over, the page asks as before");
+        assert_eq!(
+            app.state.turned_down, None,
+            "the wait over, the page asks as before"
+        );
         assert!(keys_shown(&mut app, &f, &i));
         tap_at(&mut app, &f, &i, Action::Type(Cap::Char('5')), 30_100);
         assert_eq!(app.state.code, "5");
@@ -495,19 +710,32 @@ mod tests {
         app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 1000);
         let fr = app.frame(&f, &i);
         assert!(fr.pattern.is_none() && fr.hits.iter().all(|h| h.action != Action::Pattern));
-        assert_eq!(app.state.pattern, [0, 1, 4, 7], "the pattern turned down shows for its moment");
+        assert_eq!(
+            app.state.pattern,
+            [0, 1, 4, 7],
+            "the pattern turned down shows for its moment"
+        );
         app.tick(1000 + WRONG_PATTERN_MS);
         assert!(app.state.pattern.is_empty());
         app.frame(&f, &i);
         for k in 0..4 {
             press(&mut app, Key::VolumeDown, 3000 + k * 100);
             let on = lit(&mut app, &f, &i);
-            assert!(matches!(on, Some(Stop::Hit(Action::Skip) | Stop::Back)), "the keys find only the ways off the page, and are on {on:?}");
+            assert!(
+                matches!(on, Some(Stop::Hit(Action::Skip) | Stop::Back)),
+                "the keys find only the ways off the page, and are on {on:?}"
+            );
         }
         app.tick(31_000);
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Dot(8));
-        assert_eq!(draw(&mut app, &f, &i, &[2, 5, 8, 7], 32_000), vec![Effect::Unlock { user: 0, code: "3698".into() }]);
+        assert_eq!(
+            draw(&mut app, &f, &i, &[2, 5, 8, 7], 32_000),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "3698".into()
+            }]
+        );
     }
 
     #[test]
@@ -520,16 +748,28 @@ mod tests {
         app.unlock_failed(NotUnlocked::HeldOff(Some(30_000)), 1000);
         tap_at(&mut app, &f, &i, Action::Skip, 2000);
         assert_eq!(app.screen(), Screen::Home);
-        assert!(app.deadline(2000).is_none_or(|at| at > 3000), "off the page, nothing is drawn again for the count");
+        assert!(
+            app.deadline(2000).is_none_or(|at| at > 3000),
+            "off the page, nothing is drawn again for the count"
+        );
         app.tick(11_000);
         tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 11_000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 31_000, left: 20 }));
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 31_000,
+                left: 20
+            })
+        );
         assert!(!keys_shown(&mut app, &f, &i));
         tap_at(&mut app, &f, &i, Action::Skip, 12_000);
         app.tick(40_000);
         tap_at(&mut app, &f, &i, Action::Open(Screen::Decrypt), 40_000);
         assert_eq!(app.state.turned_down, None);
-        assert!(keys_shown(&mut app, &f, &i), "over while away, the page asks as before");
+        assert!(
+            keys_shown(&mut app, &f, &i),
+            "over while away, the page asks as before"
+        );
     }
 
     #[test]
@@ -537,22 +777,46 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.held_off(20_000, 0);
-        assert_eq!(app.state.turned_down, None, "no screen lock is asked for yet");
+        assert_eq!(
+            app.state.turned_down, None,
+            "no screen lock is asked for yet"
+        );
         app.data_waiting(Some((0, Keys::Letters)));
         app.held_off(20_000, 5000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 25_000, left: 20 }), "a recovery started again");
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 25_000,
+                left: 20
+            }),
+            "a recovery started again"
+        );
         assert!(!keys_shown(&mut app, &f, &i));
         app.held_off(4500, 6000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wait { until: 10_500, left: 5 }), "a phone that slept through part of it");
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wait {
+                until: 10_500,
+                left: 5
+            }),
+            "a phone that slept through part of it"
+        );
         app.held_off(0, 7000);
         assert_eq!(app.state.turned_down, None, "or through the rest of it");
         assert!(keys_shown(&mut app, &f, &i));
         app.state.turned_down = Some(TurnedDown::Wrong);
         app.held_off(0, 8000);
-        assert_eq!(app.state.turned_down, Some(TurnedDown::Wrong), "which leaves what else the page says");
+        assert_eq!(
+            app.state.turned_down,
+            Some(TurnedDown::Wrong),
+            "which leaves what else the page says"
+        );
         app.held_off(3000, 8000);
         app.data_waiting(Some((10, Keys::Digits)));
-        assert_eq!(app.state.turned_down, None, "the next user's screen lock is asked for afresh");
+        assert_eq!(
+            app.state.turned_down, None,
+            "the next user's screen lock is asked for afresh"
+        );
     }
 
     #[test]
@@ -564,7 +828,10 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Enter));
         app.unlock_failed(NotUnlocked::HeldOff(None), 1000);
         assert_eq!(app.state.turned_down, Some(TurnedDown::Later));
-        assert!(keys_shown(&mut app, &f, &i), "with no end to count to, the keypad stays");
+        assert!(
+            keys_shown(&mut app, &f, &i),
+            "with no end to count to, the keypad stays"
+        );
         tap_at(&mut app, &f, &i, Action::Type(Cap::Char('2')), 2000);
         assert_eq!(app.state.turned_down, None);
     }
@@ -575,7 +842,11 @@ mod tests {
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.data_waiting(Some((0, Keys::Digits)));
         assert!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says to type one first");
+        assert_eq!(
+            app.deadline(0),
+            Some(TOAST_MS),
+            "the page says to type one first"
+        );
     }
 
     #[test]
@@ -591,11 +862,31 @@ mod tests {
             app.touch(Touch::Move(0, dots[which].0, dots[which].1 - scroll), &f, 0);
         }
         let fx = app.touch(Touch::Up(0), &f, 0);
-        assert_eq!(fx, vec![Effect::Unlock { user: 0, code: "1258".into() }], "the dots counted from one across the rows");
-        assert_eq!(app.state.pattern, [0, 1, 4, 7], "it stays on the grid while it is checked");
-        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::Pattern), "nothing more is drawn meanwhile");
+        assert_eq!(
+            fx,
+            vec![Effect::Unlock {
+                user: 0,
+                code: "1258".into()
+            }],
+            "the dots counted from one across the rows"
+        );
+        assert_eq!(
+            app.state.pattern,
+            [0, 1, 4, 7],
+            "it stays on the grid while it is checked"
+        );
+        assert!(
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .all(|h| h.action != Action::Pattern),
+            "nothing more is drawn meanwhile"
+        );
         app.data_waiting(None);
-        assert!(app.state.pattern.is_empty(), "and goes once it opened the files");
+        assert!(
+            app.state.pattern.is_empty(),
+            "and goes once it opened the files"
+        );
     }
 
     #[test]
@@ -610,7 +901,11 @@ mod tests {
         app.touch(Touch::Move(0, dots[1].0, dots[1].1 - scroll), &f, 0);
         let fx = app.touch(Touch::Up(0), &f, 0);
         assert!(fx.is_empty());
-        assert_eq!(app.deadline(0), Some(TOAST_MS), "the page says how many dots it takes");
+        assert_eq!(
+            app.deadline(0),
+            Some(TOAST_MS),
+            "the page says how many dots it takes"
+        );
     }
 
     #[test]
@@ -619,7 +914,10 @@ mod tests {
         let mut app = App::new(Screen::Decrypt, W, H, PPD);
         app.arrive();
         app.data_failed("KeyMint is not running".into());
-        assert_eq!(tap(&mut app, &f, &i, Action::OpenData), vec![Effect::OpenData]);
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::OpenData),
+            vec![Effect::OpenData]
+        );
         assert_eq!(app.state.data, Data::Opening);
     }
 }

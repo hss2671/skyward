@@ -9,7 +9,10 @@ use super::*;
 /// Whether `action` is a key of the on-screen keyboard or of the rows above
 /// it, the terminal's or the editor's.
 pub(super) fn is_key(action: Action) -> bool {
-    matches!(action, Action::Type(_) | Action::TermKey(_) | Action::Edit(EditPart::Key(_)))
+    matches!(
+        action,
+        Action::Type(_) | Action::TermKey(_) | Action::Edit(EditPart::Key(_))
+    )
 }
 
 /// Whether a key held down types again and again: those that erase, those
@@ -20,7 +23,9 @@ fn repeats(action: Action) -> bool {
         action,
         Action::Type(Cap::Backspace)
             | Action::TermKey(TermKey::Left | TermKey::Up | TermKey::Down | TermKey::Right)
-            | Action::Edit(EditPart::Key(Left | Up | Down | Right | Delete | PageUp | PageDown | Undo | Redo))
+            | Action::Edit(EditPart::Key(
+                Left | Up | Down | Right | Delete | PageUp | PageDown | Undo | Redo
+            ))
     )
 }
 
@@ -80,7 +85,16 @@ impl App {
     /// their fingers came down, and one repeating stops. Shift and Ctrl go
     /// on at once, for the keys other fingers type while they are held.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn key_touched(&mut self, finger: u32, action: Action, rect: Rect, x: f32, y: f32, edge: Option<bool>, now: u64) -> Vec<Effect> {
+    pub(super) fn key_touched(
+        &mut self,
+        finger: u32,
+        action: Action,
+        rect: Rect,
+        x: f32,
+        y: f32,
+        edge: Option<bool>,
+        now: u64,
+    ) -> Vec<Effect> {
         let screen = self.screen();
         let mut waiting = Vec::new();
         for hold in &mut self.key_holds {
@@ -106,11 +120,25 @@ impl App {
         let stage = match self.modifier_on(action) {
             Some(was) => {
                 fx.extend(self.set_modifier(action, true, now));
-                KeyStage::Modifier { was, chorded: false }
+                KeyStage::Modifier {
+                    was,
+                    chorded: false,
+                }
             }
-            None => KeyStage::Waiting { repeat: repeats(action).then_some(now + REPEAT_DELAY_MS) },
+            None => KeyStage::Waiting {
+                repeat: repeats(action).then_some(now + REPEAT_DELAY_MS),
+            },
         };
-        self.key_holds.push(KeyHold { finger, action, rect, screen, x, y, edge, stage });
+        self.key_holds.push(KeyHold {
+            finger,
+            action,
+            rect,
+            screen,
+            x,
+            y,
+            edge,
+            stage,
+        });
         fx
     }
 
@@ -120,7 +148,10 @@ impl App {
     /// with it.
     pub(super) fn key_left(&mut self, k: usize, now: u64) -> Vec<Effect> {
         let hold = &mut self.key_holds[k];
-        let (action, stage) = (hold.action, std::mem::replace(&mut hold.stage, KeyStage::Spent));
+        let (action, stage) = (
+            hold.action,
+            std::mem::replace(&mut hold.stage, KeyStage::Spent),
+        );
         hold.edge = None;
         match stage {
             KeyStage::Modifier { was, chorded } => self.set_modifier(action, was && !chorded, now),
@@ -135,7 +166,9 @@ impl App {
         let hold = self.key_holds.remove(k);
         match hold.stage {
             KeyStage::Waiting { .. } => self.strike(hold.action, now),
-            KeyStage::Modifier { was, chorded } => self.set_modifier(hold.action, !was && !chorded, now),
+            KeyStage::Modifier { was, chorded } => {
+                self.set_modifier(hold.action, !was && !chorded, now)
+            }
             KeyStage::Repeating { .. } | KeyStage::Spent => Vec::new(),
         }
     }
@@ -163,7 +196,9 @@ impl App {
         });
         let Some(k) = due else { return Vec::new() };
         let hold = &mut self.key_holds[k];
-        hold.stage = KeyStage::Repeating { next: now + REPEAT_MS };
+        hold.stage = KeyStage::Repeating {
+            next: now + REPEAT_MS,
+        };
         // A key that has typed no longer gives way to a swipe in from the
         // edge.
         hold.edge = None;
@@ -175,7 +210,10 @@ impl App {
     /// drawn shows it.
     pub(super) fn field_of(&self, action: Action) -> Option<widgets::TextBox> {
         let fields = &self.frame.as_ref()?.fields;
-        fields.iter().find(|(of, _)| *of == action).map(|(_, field)| field.clone())
+        fields
+            .iter()
+            .find(|(of, _)| *of == action)
+            .map(|(_, field)| field.clone())
     }
 
     /// The line the keyboard types into, where `field` was drawn holding
@@ -189,7 +227,10 @@ impl App {
     fn caret_moved(&mut self) {
         self.edits += 1;
         let t = self.theme();
-        self.refresh_rows(0, (t.m.h as f32 - widgets::keyboard_height(&t)).floor() as u32);
+        self.refresh_rows(
+            0,
+            (t.m.h as f32 - widgets::keyboard_height(&t)).floor() as u32,
+        );
     }
 
     /// A finger tapped `field`, which the keyboard types into, at page
@@ -205,24 +246,44 @@ impl App {
     /// follows it, and past an end of the field with text out of sight
     /// there it moves on at `next`.
     pub(super) fn drag_caret(&mut self, field: widgets::TextBox, x: f32, next: u64) -> Drag {
-        let Some(line) = self.line_of(&field) else { return Drag::Held };
+        let Some(line) = self.line_of(&field) else {
+            return Drag::Held;
+        };
         field.put(line, x);
         let past = field.past(line, x);
         self.caret_moved();
-        Drag::Caret { field, x, past, next }
+        Drag::Caret {
+            field,
+            x,
+            past,
+            next,
+        }
     }
 
     /// The cursor a finger holds past an end of its field moves on a
     /// character through the text out of sight there.
     pub(super) fn creep_caret(&mut self, now: u64) {
-        let Drag::Caret { field, x, past: Some(back), .. } = std::mem::replace(&mut self.drag, Drag::Held) else {
+        let Drag::Caret {
+            field,
+            x,
+            past: Some(back),
+            ..
+        } = std::mem::replace(&mut self.drag, Drag::Held)
+        else {
             unreachable!("only a cursor held past its field's end moves on")
         };
-        let Some(line) = self.line_of(&field) else { return };
+        let Some(line) = self.line_of(&field) else {
+            return;
+        };
         field.creep(line, back);
         let past = field.past(line, x);
         self.caret_moved();
-        self.drag = Drag::Caret { field, x, past, next: now + CARET_CREEP_MS };
+        self.drag = Drag::Caret {
+            field,
+            x,
+            past,
+            next: now + CARET_CREEP_MS,
+        };
     }
 
     /// The fingers on keys let them go, with nothing more coming of them:
@@ -237,12 +298,23 @@ impl App {
     /// held down: what is newly held or let go is drawn again.
     pub(super) fn show_held(&mut self) {
         self.keep_keys_of_page();
-        let shown = |action: Action| matches!(action, Action::Type(_) | Action::Edit(EditPart::Key(_)));
-        let typing = self.key_holds.iter().filter(|hold| hold.stage != KeyStage::Spent && shown(hold.action));
+        let shown =
+            |action: Action| matches!(action, Action::Type(_) | Action::Edit(EditPart::Key(_)));
+        let typing = self
+            .key_holds
+            .iter()
+            .filter(|hold| hold.stage != KeyStage::Spent && shown(hold.action));
         let mut held: Vec<Action> = typing.map(|hold| hold.action).collect();
         match self.drag {
             Drag::Press {
-                action: Some(choice @ (Action::PickSecurity(_) | Action::TickEntries | Action::NewFolder | Action::NewFile | Action::Edit(EditPart::Do(_)))),
+                action:
+                    Some(
+                        choice @ (Action::PickSecurity(_)
+                        | Action::TickEntries
+                        | Action::NewFolder
+                        | Action::NewFile
+                        | Action::Edit(EditPart::Do(_))),
+                    ),
                 ..
             } => held.push(choice),
             Drag::Thumb { .. } => held.push(Action::Edit(EditPart::Thumb)),
@@ -257,14 +329,29 @@ impl App {
         // with the rows of the page under its choice.
         let scroll = self.top().1;
         let held = &self.state.held;
-        let changed = was.iter().filter(|a| !held.contains(a)).chain(held.iter().filter(|a| !was.contains(a)));
+        let changed = was
+            .iter()
+            .filter(|a| !held.contains(a))
+            .chain(held.iter().filter(|a| !was.contains(a)));
         let rects: Option<Vec<Rect>> = self.frame.as_ref().and_then(|fr| {
             let of_page = |a: &Action| fr.hits.iter().find(|h| h.action == *a).map(|h| h.rect);
-            let of_list = |a: &Action| fr.menu.as_ref()?.hits.iter().find(|h| h.action == *a).map(|h| Rect { y: h.rect.y + scroll, ..h.rect });
+            let of_list = |a: &Action| {
+                fr.menu
+                    .as_ref()?
+                    .hits
+                    .iter()
+                    .find(|h| h.action == *a)
+                    .map(|h| Rect {
+                        y: h.rect.y + scroll,
+                        ..h.rect
+                    })
+            };
             changed.map(|a| of_list(a).or_else(|| of_page(a))).collect()
         });
         match rects {
-            Some(rects) => rects.into_iter().for_each(|r| self.refresh_rows(r.y.floor() as u32, (r.y + r.h).ceil() as u32)),
+            Some(rects) => rects
+                .into_iter()
+                .for_each(|r| self.refresh_rows(r.y.floor() as u32, (r.y + r.h).ceil() as u32)),
             None => self.refresh(),
         }
     }
@@ -276,13 +363,27 @@ mod tests {
     use crate::app::testing::*;
 
     /// `finger` comes down on the control doing `action`.
-    fn down(app: &mut App, f: &Fonts, i: &DeviceInfo, finger: u32, action: Action, now: u64) -> Vec<Effect> {
+    fn down(
+        app: &mut App,
+        f: &Fonts,
+        i: &DeviceInfo,
+        finger: u32,
+        action: Action,
+        now: u64,
+    ) -> Vec<Effect> {
         let (x, y) = spot(app, f, i, action);
         app.touch(Touch::Down(finger, x, y), f, now)
     }
 
     /// `finger` taps the control doing `action`.
-    fn tap_with(app: &mut App, f: &Fonts, i: &DeviceInfo, finger: u32, action: Action, now: u64) -> Vec<Effect> {
+    fn tap_with(
+        app: &mut App,
+        f: &Fonts,
+        i: &DeviceInfo,
+        finger: u32,
+        action: Action,
+        now: u64,
+    ) -> Vec<Effect> {
         let mut fx = down(app, f, i, finger, action, now);
         fx.extend(app.touch(Touch::Up(finger), f, now));
         fx
@@ -305,7 +406,11 @@ mod tests {
     /// is there, and the keyboard is up.
     fn editing(f: &Fonts, i: &DeviceInfo, text: &[u8]) -> App {
         let mut app = App::new(Screen::Files, W, H, PPD);
-        app.set_files("/tmp".into(), Ok(vec![entry("a.txt", FileKind::File)]), LISTED);
+        app.set_files(
+            "/tmp".into(),
+            Ok(vec![entry("a.txt", FileKind::File)]),
+            LISTED,
+        );
         app.text_opened(f, "/tmp/a.txt".into(), Ok(Some(text.to_vec())), 0);
         tap_text(&mut app, f, i, 0, 0.0, 0);
         app
@@ -328,11 +433,18 @@ mod tests {
         assert_eq!(app.state.keys_held(), [Cap::Char('a')]);
         down(&mut app, &f, &i, 1, key('b'), 10);
         assert_eq!(app.state.search, "a", "or as the next finger comes down");
-        assert_eq!(app.state.keys_held(), [Cap::Char('b')], "typed, the first key no longer shows held");
+        assert_eq!(
+            app.state.keys_held(),
+            [Cap::Char('b')],
+            "typed, the first key no longer shows held"
+        );
         app.touch(Touch::Up(1), &f, 20);
         assert_eq!(app.state.search, "ab");
         app.touch(Touch::Up(0), &f, 30);
-        assert_eq!(app.state.search, "ab", "the first finger lifting types nothing again");
+        assert_eq!(
+            app.state.search, "ab",
+            "the first finger lifting types nothing again"
+        );
         assert_eq!(app.state.held, []);
 
         // Each finger comes down before the other lifts.
@@ -354,7 +466,13 @@ mod tests {
         let mut app = opened(Screen::Search, &f, &i);
         let mut c = Canvas::new(W, H);
         let grey = |app: &mut App, c: &mut Canvas, ch: char, now: u64| {
-            let rect = app.frame(&f, &i).hits.iter().find(|h| h.action == key(ch)).expect("the key is on the page").rect;
+            let rect = app
+                .frame(&f, &i)
+                .hits
+                .iter()
+                .find(|h| h.action == key(ch))
+                .expect("the key is on the page")
+                .rect;
             app.compose(c, &f, &i, "12:00", now);
             // Clear of the letter, in the key's corner.
             grey_at(c, rect.x + rect.w * 0.2, rect.y + rect.h * 0.2)
@@ -365,10 +483,21 @@ mod tests {
         app.touch(Touch::Up(1), &f, 1280);
         down(&mut app, &f, &i, 1, key('a'), 1300);
         assert_eq!(app.state.keys_held(), [Cap::Shift, Cap::Char('a')]);
-        assert!(grey(&mut app, &mut c, 'a', 1400) < rest, "the letter under the second finger");
-        assert_eq!(grey(&mut app, &mut c, 's', 1400), rest, "and not the one beside it");
+        assert!(
+            grey(&mut app, &mut c, 'a', 1400) < rest,
+            "the letter under the second finger"
+        );
+        assert_eq!(
+            grey(&mut app, &mut c, 's', 1400),
+            rest,
+            "and not the one beside it"
+        );
         app.touch(Touch::Up(1), &f, 1500);
-        assert_eq!(grey(&mut app, &mut c, 'a', 1600), rest, "let go, it is as it was");
+        assert_eq!(
+            grey(&mut app, &mut c, 'a', 1600),
+            rest,
+            "let go, it is as it was"
+        );
         assert_eq!(app.state.keys_held(), [Cap::Shift]);
     }
 
@@ -392,7 +521,11 @@ mod tests {
         let mut app = opened(Screen::Search, &f, &i);
         let shift = Action::Type(Cap::Shift);
         down(&mut app, &f, &i, 0, shift, 0);
-        assert_eq!(app.state.layer, Layer::Shifted, "on as the finger comes down");
+        assert_eq!(
+            app.state.layer,
+            Layer::Shifted,
+            "on as the finger comes down"
+        );
         tap_with(&mut app, &f, &i, 1, key('a'), 10);
         assert_eq!(app.state.layer, Layer::Shifted, "and on after a key");
         tap_with(&mut app, &f, &i, 1, key('b'), 20);
@@ -442,17 +575,35 @@ mod tests {
         let mut app = terminal(&f, &i);
         let ctrl = Action::TermKey(TermKey::Ctrl);
         assert!(down(&mut app, &f, &i, 0, ctrl, 0).is_empty());
-        assert!(app.term.as_ref().unwrap().ctrl, "on as the finger comes down");
-        assert_eq!(tap_with(&mut app, &f, &i, 1, key('c'), 10), vec![Effect::TermInput(vec![0x03])]);
-        assert_eq!(tap_with(&mut app, &f, &i, 1, key('d'), 20), vec![Effect::TermInput(vec![0x04])]);
+        assert!(
+            app.term.as_ref().unwrap().ctrl,
+            "on as the finger comes down"
+        );
+        assert_eq!(
+            tap_with(&mut app, &f, &i, 1, key('c'), 10),
+            vec![Effect::TermInput(vec![0x03])]
+        );
+        assert_eq!(
+            tap_with(&mut app, &f, &i, 1, key('d'), 20),
+            vec![Effect::TermInput(vec![0x04])]
+        );
         assert!(app.touch(Touch::Up(0), &f, 30).is_empty());
         assert!(!app.term.as_ref().unwrap().ctrl, "off once let go");
-        assert_eq!(tap(&mut app, &f, &i, key('l')), vec![Effect::TermInput(b"l".to_vec())]);
+        assert_eq!(
+            tap(&mut app, &f, &i, key('l')),
+            vec![Effect::TermInput(b"l".to_vec())]
+        );
 
         // Tapped, it goes with one key.
         assert!(tap(&mut app, &f, &i, ctrl).is_empty());
-        assert_eq!(tap(&mut app, &f, &i, key('c')), vec![Effect::TermInput(vec![0x03])]);
-        assert_eq!(tap(&mut app, &f, &i, key('c')), vec![Effect::TermInput(b"c".to_vec())]);
+        assert_eq!(
+            tap(&mut app, &f, &i, key('c')),
+            vec![Effect::TermInput(vec![0x03])]
+        );
+        assert_eq!(
+            tap(&mut app, &f, &i, key('c')),
+            vec![Effect::TermInput(b"c".to_vec())]
+        );
     }
 
     #[test]
@@ -466,20 +617,40 @@ mod tests {
         app.compose(&mut Canvas::new(W, H), &f, &i, "12:00", 900);
         let backspace = Action::Type(Cap::Backspace);
         down(&mut app, &f, &i, 0, backspace, 1000);
-        assert_eq!(app.state.search, "abcdefgh", "nothing goes as the finger comes down");
-        assert_eq!(app.deadline(1000), Some(1000 + REPEAT_DELAY_MS), "time passes again when it is to erase");
+        assert_eq!(
+            app.state.search, "abcdefgh",
+            "nothing goes as the finger comes down"
+        );
+        assert_eq!(
+            app.deadline(1000),
+            Some(1000 + REPEAT_DELAY_MS),
+            "time passes again when it is to erase"
+        );
         assert!(app.tick(1000 + REPEAT_DELAY_MS - 1).is_empty());
         assert_eq!(app.state.search, "abcdefgh");
-        assert!(app.tick(1000 + REPEAT_DELAY_MS).is_empty(), "the motor stays still");
+        assert!(
+            app.tick(1000 + REPEAT_DELAY_MS).is_empty(),
+            "the motor stays still"
+        );
         assert_eq!(app.state.search, "abcdefg", "held long enough, it erases");
-        assert_eq!(app.deadline(1000 + REPEAT_DELAY_MS), Some(1000 + REPEAT_DELAY_MS + REPEAT_MS));
+        assert_eq!(
+            app.deadline(1000 + REPEAT_DELAY_MS),
+            Some(1000 + REPEAT_DELAY_MS + REPEAT_MS)
+        );
         app.tick(1000 + REPEAT_DELAY_MS + REPEAT_MS - 1);
         assert_eq!(app.state.search, "abcdefg");
         app.tick(1000 + REPEAT_DELAY_MS + REPEAT_MS);
         app.tick(1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS);
         assert_eq!(app.state.search, "abcde", "and again every {REPEAT_MS} ms");
-        app.touch(Touch::Up(0), &f, 1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10);
-        assert_eq!(app.state.search, "abcde", "let go, it has erased all it will");
+        app.touch(
+            Touch::Up(0),
+            &f,
+            1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10,
+        );
+        assert_eq!(
+            app.state.search, "abcde",
+            "let go, it has erased all it will"
+        );
         app.tick(5000);
         assert_eq!(app.state.search, "abcde");
         assert_eq!(app.key_repeat_due(), None);
@@ -502,10 +673,24 @@ mod tests {
         assert_eq!(app.tick(1000 + REPEAT_DELAY_MS), left);
         assert_eq!(app.tick(1000 + REPEAT_DELAY_MS + REPEAT_MS), left);
         // The finger wavers on the key, and keeps it.
-        assert!(app.touch(Touch::Move(0, x + 4.0, y - 4.0), &f, 1000 + REPEAT_DELAY_MS + REPEAT_MS + 10).is_empty());
+        assert!(
+            app.touch(
+                Touch::Move(0, x + 4.0, y - 4.0),
+                &f,
+                1000 + REPEAT_DELAY_MS + REPEAT_MS + 10
+            )
+            .is_empty()
+        );
         assert_eq!(app.tick(1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS), left);
         // Off the key, it stops, and coming back does not start it again.
-        assert!(app.touch(Touch::Move(0, x, y - 400.0), &f, 1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10).is_empty());
+        assert!(
+            app.touch(
+                Touch::Move(0, x, y - 400.0),
+                &f,
+                1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10
+            )
+            .is_empty()
+        );
         assert_eq!(app.key_repeat_due(), None);
         assert!(app.tick(3000).is_empty());
         assert!(app.touch(Touch::Move(0, x, y), &f, 3010).is_empty());
@@ -524,8 +709,16 @@ mod tests {
         app.tick(1000 + REPEAT_DELAY_MS + REPEAT_MS);
         app.tick(1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS);
         assert_eq!(cursor(&app), (0, 3));
-        app.touch(Touch::Up(0), &f, 1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10);
-        assert_eq!(cursor(&app), (0, 3), "let go after repeating, it moves no further");
+        app.touch(
+            Touch::Up(0),
+            &f,
+            1000 + REPEAT_DELAY_MS + 2 * REPEAT_MS + 10,
+        );
+        assert_eq!(
+            cursor(&app),
+            (0, 3),
+            "let go after repeating, it moves no further"
+        );
         tap_at(&mut app, &f, &i, edit_key(EditKey::Down), 3000);
         assert_eq!(cursor(&app), (1, 3), "tapped, an arrow moves once");
         down(&mut app, &f, &i, 0, edit_key(EditKey::Left), 4000);
@@ -553,7 +746,11 @@ mod tests {
         app.tick(8000 + REPEAT_DELAY_MS);
         app.tick(8000 + REPEAT_DELAY_MS + REPEAT_MS);
         app.touch(Touch::Up(0), &f, 8000 + REPEAT_DELAY_MS + REPEAT_MS + 10);
-        assert_eq!(ed(&app).text(), "echo hi\necho ho\n", "what was deleted and what was erased are both back");
+        assert_eq!(
+            ed(&app).text(),
+            "echo hi\necho ho\n",
+            "what was deleted and what was erased are both back"
+        );
         assert_eq!(app.state.held, [], "and no key shows held once let go");
     }
 
@@ -562,8 +759,16 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = editing(&f, &i, b"ab\ncd\n");
         down(&mut app, &f, &i, 0, edit_key(EditKey::Down), 1000);
-        assert_eq!(app.state.held, [edit_key(EditKey::Down)], "a key of the editor's rows shows held like the keyboard's");
-        assert_eq!(cursor(&app), (0, 0), "and does its work as the finger lifts");
+        assert_eq!(
+            app.state.held,
+            [edit_key(EditKey::Down)],
+            "a key of the editor's rows shows held like the keyboard's"
+        );
+        assert_eq!(
+            cursor(&app),
+            (0, 0),
+            "and does its work as the finger lifts"
+        );
         down(&mut app, &f, &i, 1, key('x'), 1010);
         assert_eq!(cursor(&app), (1, 0), "or as the next finger comes down");
         app.touch(Touch::Up(0), &f, 1020);
@@ -603,14 +808,21 @@ mod tests {
         down(&mut app, &f, &i, 0, Action::TermKey(TermKey::Left), 1000);
         app.key(Key::Back, 1100);
         assert_ne!(app.screen(), Screen::Terminal);
-        assert!(app.tick(1000 + REPEAT_DELAY_MS).is_empty(), "nothing is sent from another page");
+        assert!(
+            app.tick(1000 + REPEAT_DELAY_MS).is_empty(),
+            "nothing is sent from another page"
+        );
         assert_eq!(app.key_repeat_due(), None);
         assert!(app.touch(Touch::Up(0), &f, 2000).is_empty());
 
         let mut app = opened(Screen::Search, &f, &i);
         down(&mut app, &f, &i, 0, key('a'), 1000);
         app.sleep(1100);
-        assert_eq!(app.state.held, [], "no key shows held on the page lit again");
+        assert_eq!(
+            app.state.held,
+            [],
+            "no key shows held on the page lit again"
+        );
         app.wake(5000);
         app.touch(Touch::Up(0), &f, 9000);
         assert_eq!(app.state.search, "");
@@ -621,7 +833,13 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Search, &f, &i);
         // The first finger rests above the keyboard, clear of any control.
-        let top = app.frame(&f, &i).hits.iter().filter(|h| is_key(h.action)).map(|h| h.rect.y).fold(f32::MAX, f32::min);
+        let top = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .filter(|h| is_key(h.action))
+            .map(|h| h.rect.y)
+            .fold(f32::MAX, f32::min);
         let (x, y) = (W as f32 / 2.0, top - 200.0);
         assert!(app.frame(&f, &i).hit(x, y).is_none());
         app.touch(Touch::Down(0, x, y), &f, 0);
@@ -629,7 +847,10 @@ mod tests {
         tap_with(&mut app, &f, &i, 1, key('h'), 10);
         tap_with(&mut app, &f, &i, 2, key('i'), 20);
         assert_eq!(app.state.search, "hi");
-        assert!(matches!(app.drag, Drag::Press { .. }), "and is still followed");
+        assert!(
+            matches!(app.drag, Drag::Press { .. }),
+            "and is still followed"
+        );
         app.touch(Touch::Up(0), &f, 30);
         assert_eq!(app.state.search, "hi");
     }
@@ -645,7 +866,10 @@ mod tests {
         assert!(app.key_holds.is_empty() && matches!(app.drag, Drag::Edge { .. }));
         app.touch(Touch::Move(0, 320.0, y + 10.0), &f, 16);
         let fx = app.touch(Touch::Up(0), &f, 24);
-        assert!(fx.iter().all(|e| !matches!(e, Effect::TermInput(_))), "the key was not typed: {fx:?}");
+        assert!(
+            fx.iter().all(|e| !matches!(e, Effect::TermInput(_))),
+            "the key was not typed: {fx:?}"
+        );
         assert_eq!(app.screen(), Screen::Settings);
 
         // Shift at the edge, which went on under the finger, goes back off.
@@ -663,12 +887,28 @@ mod tests {
         let mut app = terminal(&f, &i);
         let (x, y) = spot(&mut app, &f, &i, Action::TermKey(TermKey::Right));
         let edge = W as f32 - 50.0;
-        assert!(app.frame(&f, &i).hit(edge, y).is_some_and(|h| h.action == Action::TermKey(TermKey::Right)), "the key reaches the edge: {x}");
+        assert!(
+            app.frame(&f, &i)
+                .hit(edge, y)
+                .is_some_and(|h| h.action == Action::TermKey(TermKey::Right)),
+            "the key reaches the edge: {x}"
+        );
         app.touch(Touch::Down(0, edge, y), &f, 1000);
-        assert_eq!(app.tick(1000 + REPEAT_DELAY_MS), vec![Effect::TermInput(b"\x1b[C".to_vec())]);
-        app.touch(Touch::Move(0, edge - 90.0, y), &f, 1000 + REPEAT_DELAY_MS + 10);
+        assert_eq!(
+            app.tick(1000 + REPEAT_DELAY_MS),
+            vec![Effect::TermInput(b"\x1b[C".to_vec())]
+        );
+        app.touch(
+            Touch::Move(0, edge - 90.0, y),
+            &f,
+            1000 + REPEAT_DELAY_MS + 10,
+        );
         assert!(!matches!(app.drag, Drag::Edge { .. }));
-        app.touch(Touch::Move(0, edge - 600.0, y), &f, 1000 + REPEAT_DELAY_MS + 20);
+        app.touch(
+            Touch::Move(0, edge - 600.0, y),
+            &f,
+            1000 + REPEAT_DELAY_MS + 20,
+        );
         app.touch(Touch::Up(0), &f, 1000 + REPEAT_DELAY_MS + 30);
         assert_eq!(app.screen(), Screen::Terminal);
     }
@@ -688,7 +928,10 @@ mod tests {
         assert_eq!(app.top().1, 100.0);
         assert!(app.touch(Touch::Up(1), &f, 40).is_empty());
         assert!(app.state.vibrate, "it works no control");
-        assert!(matches!(app.drag, Drag::Scroll { .. }), "the first finger still scrolls");
+        assert!(
+            matches!(app.drag, Drag::Scroll { .. }),
+            "the first finger still scrolls"
+        );
         app.touch(Touch::Move(0, x, y - 300.0), &f, 50);
         assert_eq!(app.top().1, 300.0);
         app.touch(Touch::Up(0), &f, 500);
@@ -700,21 +943,36 @@ mod tests {
     fn a_second_finger_does_not_move_a_slider_or_a_knob_held_by_the_first() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
-        let track = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(Slider::Brightness)).unwrap().rect;
+        let track = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Slider(Slider::Brightness))
+            .unwrap()
+            .rect;
         let y = track.centre().1 - app.top().1;
         let at = |part: f32| track.x + track.h / 2.0 + (track.w - track.h) * part;
         app.touch(Touch::Down(0, at(0.25), y), &f, 0);
         app.touch(Touch::Down(1, at(0.9), y), &f, 10);
         app.touch(Touch::Move(1, at(0.6), y), &f, 20);
         app.touch(Touch::Up(1), &f, 30);
-        assert!((app.panel(30).unwrap() - brightness_at(0.25)).abs() < 1e-5, "the slider stays under the first finger");
+        assert!(
+            (app.panel(30).unwrap() - brightness_at(0.25)).abs() < 1e-5,
+            "the slider stays under the first finger"
+        );
         app.touch(Touch::Move(0, at(0.75), y), &f, 40);
         app.touch(Touch::Up(0), &f, 50);
         assert_eq!(app.state.brightness, brightness_at(0.75));
 
         let mut app = App::new(Screen::Reboot, W, H, PPD);
         tap(&mut app, &f, &i, Action::RebootTarget(3));
-        let track = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Confirm(Confirm::Reboot)).unwrap().rect;
+        let track = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Confirm(Confirm::Reboot))
+            .unwrap()
+            .rect;
         let y = track.centre().1;
         app.touch(Touch::Down(0, track.x + track.h / 2.0, y), &f, 0);
         app.touch(Touch::Move(0, track.x + track.w / 2.0, y), &f, 10);
@@ -722,9 +980,15 @@ mod tests {
         app.touch(Touch::Down(1, track.x + track.h / 2.0, y), &f, 20);
         app.touch(Touch::Move(1, track.x + track.h, y), &f, 30);
         assert!(app.touch(Touch::Up(1), &f, 40).is_empty());
-        assert_eq!(app.state.confirm, half, "the knob stays under the first finger");
+        assert_eq!(
+            app.state.confirm, half,
+            "the knob stays under the first finger"
+        );
         app.touch(Touch::Move(0, track.x + track.w, y), &f, 50);
-        assert_eq!(app.touch(Touch::Up(0), &f, 60), vec![Effect::Reboot(Target::Bootloader)]);
+        assert_eq!(
+            app.touch(Touch::Up(0), &f, 60),
+            vec![Effect::Reboot(Target::Bootloader)]
+        );
     }
 
     #[test]
@@ -734,7 +998,10 @@ mod tests {
         app.touch(Touch::Down(0, 10.0, 1600.0), &f, 0);
         app.touch(Touch::Move(0, 90.0, 1605.0), &f, 8);
         tap_with(&mut app, &f, &i, 1, Action::RebootTarget(3), 12);
-        assert_eq!(app.state.reboot, 0, "the row under the second finger is not chosen");
+        assert_eq!(
+            app.state.reboot, 0,
+            "the row under the second finger is not chosen"
+        );
         assert!(matches!(app.drag, Drag::Edge { .. }));
         app.touch(Touch::Move(0, 320.0, 1610.0), &f, 16);
         app.touch(Touch::Up(0), &f, 24);
@@ -761,10 +1028,19 @@ mod tests {
         app.touch(Touch::Move(0, dots[1].0, dots[1].1 - scroll), &f, 0);
         app.touch(Touch::Down(1, dots[8].0, dots[8].1 - scroll), &f, 0);
         app.touch(Touch::Move(1, dots[6].0, dots[6].1 - scroll), &f, 0);
-        assert!(app.touch(Touch::Up(1), &f, 0).is_empty(), "the pattern is not sent as the second finger lifts");
+        assert!(
+            app.touch(Touch::Up(1), &f, 0).is_empty(),
+            "the pattern is not sent as the second finger lifts"
+        );
         app.touch(Touch::Move(0, dots[4].0, dots[4].1 - scroll), &f, 0);
         app.touch(Touch::Move(0, dots[7].0, dots[7].1 - scroll), &f, 0);
-        assert_eq!(app.touch(Touch::Up(0), &f, 0), vec![Effect::Unlock { user: 0, code: "1258".into() }]);
+        assert_eq!(
+            app.touch(Touch::Up(0), &f, 0),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "1258".into()
+            }]
+        );
     }
 
     #[test]
@@ -773,20 +1049,38 @@ mod tests {
         let mut app = in_sdcard(&f, &i);
         hold_entry(&mut app, &f, &i, 1);
         tap(&mut app, &f, &i, Action::RenameEntry);
-        assert_eq!((app.state.new_name.as_str(), app.state.new_name.caret()), ("a.zip", 5), "the cursor starts after the name");
+        assert_eq!(
+            (app.state.new_name.as_str(), app.state.new_name.caret()),
+            ("a.zip", 5),
+            "the cursor starts after the name"
+        );
         let name = app.state.new_name.clone();
         let (x, y) = place(&mut app, &f, &i, Action::Caret, &name, 1);
         let blinks = app.edits;
         app.touch(Touch::Down(0, x + 2.0, y), &f, 1000);
-        assert_eq!(app.state.new_name.caret(), 5, "a finger down moves nothing yet");
+        assert_eq!(
+            app.state.new_name.caret(),
+            5,
+            "a finger down moves nothing yet"
+        );
         app.touch(Touch::Up(0), &f, 1050);
-        assert_eq!(app.state.new_name.caret(), 1, "lifted, the cursor stands where it was");
+        assert_eq!(
+            app.state.new_name.caret(),
+            1,
+            "lifted, the cursor stands where it was"
+        );
         assert!(app.edits > blinks, "and shows at once");
         check_drawn(&mut app, &f, &i, 1100);
         type_text(&mut app, &f, &i, "bc");
-        assert_eq!((app.state.new_name.as_str(), app.state.new_name.caret()), ("abc.zip", 3));
+        assert_eq!(
+            (app.state.new_name.as_str(), app.state.new_name.caret()),
+            ("abc.zip", 3)
+        );
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
-        assert_eq!((app.state.new_name.as_str(), app.state.new_name.caret()), ("ab.zip", 2));
+        assert_eq!(
+            (app.state.new_name.as_str(), app.state.new_name.caret()),
+            ("ab.zip", 2)
+        );
         check_drawn(&mut app, &f, &i, 1200);
         // Left of the text is its start, where nothing is before the
         // cursor to erase; right of it is its end.
@@ -795,12 +1089,21 @@ mod tests {
         app.touch(Touch::Down(0, left, y), &f, 2000);
         app.touch(Touch::Up(0), &f, 2050);
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
-        assert_eq!((app.state.new_name.as_str(), app.state.new_name.caret()), ("ab.zip", 0));
+        assert_eq!(
+            (app.state.new_name.as_str(), app.state.new_name.caret()),
+            ("ab.zip", 0)
+        );
         app.touch(Touch::Down(0, right, y), &f, 3000);
         app.touch(Touch::Up(0), &f, 3050);
         assert_eq!(app.state.new_name.caret(), 6);
-        let rename = Effect::Rename { path: "/sdcard/a.zip".into(), name: "ab.zip".into() };
-        assert_eq!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)), vec![rename]);
+        let rename = Effect::Rename {
+            path: "/sdcard/a.zip".into(),
+            name: "ab.zip".into(),
+        };
+        assert_eq!(
+            tap(&mut app, &f, &i, Action::Type(Cap::Enter)),
+            vec![rename]
+        );
     }
 
     #[test]
@@ -813,36 +1116,68 @@ mod tests {
         let field = app.frame(&f, &i).fields[0].1.clone();
         let line = app.state.search.clone();
         let (x, y) = place(&mut app, &f, &i, Action::Caret, &line, 70);
-        let first = (0..=80).find(|&k| place_shows(&field, &line, k)).expect("the line shows its end");
-        assert!(first > 10, "the field is too narrow for the line: it shows from character {first}");
+        let first = (0..=80)
+            .find(|&k| place_shows(&field, &line, k))
+            .expect("the line shows its end");
+        assert!(
+            first > 10,
+            "the field is too narrow for the line: it shows from character {first}"
+        );
         // Sliding inside the field, the cursor follows and the line stays.
         app.touch(Touch::Down(0, x, y), &f, 1000);
         let to = field.at(&line, first + 5);
         app.touch(Touch::Move(0, to, y), &f, 1020);
-        assert_eq!((app.state.search.caret(), app.state.search.first()), (first + 5, first));
-        assert!(matches!(app.drag, Drag::Caret { past: None, .. }), "within the field nothing is timed");
+        assert_eq!(
+            (app.state.search.caret(), app.state.search.first()),
+            (first + 5, first)
+        );
+        assert!(
+            matches!(app.drag, Drag::Caret { past: None, .. }),
+            "within the field nothing is timed"
+        );
         check_drawn(&mut app, &f, &i, 1030);
         // Held left of the field, it moves back a character every so often.
         app.touch(Touch::Move(0, field.x - 30.0, y), &f, 1040);
-        assert_eq!(app.state.search.caret(), first, "at the first character shown");
+        assert_eq!(
+            app.state.search.caret(),
+            first,
+            "at the first character shown"
+        );
         // The first is due a while after the finger began to slide.
         let due = 1020 + CARET_CREEP_MS;
-        assert!(matches!(app.drag, Drag::Caret { past: Some(true), next, .. } if next == due), "with more before it, it is timed");
-        assert!(app.deadline(1040).is_some_and(|at| at <= due), "and the app asks to be woken by then");
+        assert!(
+            matches!(app.drag, Drag::Caret { past: Some(true), next, .. } if next == due),
+            "with more before it, it is timed"
+        );
+        assert!(
+            app.deadline(1040).is_some_and(|at| at <= due),
+            "and the app asks to be woken by then"
+        );
         app.tick(due - 1);
         assert_eq!(app.state.search.caret(), first, "not before it is due");
         app.tick(due);
         app.tick(due + CARET_CREEP_MS);
         app.tick(due + 2 * CARET_CREEP_MS);
-        assert_eq!((app.state.search.caret(), app.state.search.first()), (first - 3, first - 3), "the line comes back under the finger");
+        assert_eq!(
+            (app.state.search.caret(), app.state.search.first()),
+            (first - 3, first - 3),
+            "the line comes back under the finger"
+        );
         check_drawn(&mut app, &f, &i, due + 2 * CARET_CREEP_MS);
         // Held right of it, it moves on through what follows.
         let shown = app.frame(&f, &i).fields[0].1.clone();
         let line = app.state.search.clone();
-        let last = (first - 3..=80).rev().find(|&k| place_shows(&shown, &line, k)).expect("the field shows the cursor");
+        let last = (first - 3..=80)
+            .rev()
+            .find(|&k| place_shows(&shown, &line, k))
+            .expect("the field shows the cursor");
         assert!(last < 80, "the line's end is out of sight again");
         app.touch(Touch::Move(0, field.x + field.room + 30.0, y), &f, 2000);
-        assert_eq!(app.state.search.caret(), last, "at the last character shown");
+        assert_eq!(
+            app.state.search.caret(),
+            last,
+            "at the last character shown"
+        );
         app.tick(2000 + CARET_CREEP_MS);
         app.tick(2000 + 2 * CARET_CREEP_MS);
         assert_eq!(app.state.search.caret(), last + 2);
@@ -850,7 +1185,11 @@ mod tests {
         // Let go, it stays, and the keys type there.
         app.touch(Touch::Up(0), &f, 3000);
         app.tick(4000);
-        assert_eq!(app.state.search.caret(), last + 2, "let go, it moves no further");
+        assert_eq!(
+            app.state.search.caret(),
+            last + 2,
+            "let go, it moves no further"
+        );
         tap(&mut app, &f, &i, key('x'));
         assert_eq!(app.state.search.chars().nth(last + 2), Some('x'));
         assert_eq!(app.state.search.count(), 81);
@@ -877,20 +1216,35 @@ mod tests {
         app.touch(Touch::Move(0, to, y), &f, 10);
         assert_eq!(app.state.search.caret(), 4);
         tap_with(&mut app, &f, &i, 1, key('s'), 20);
-        assert_eq!((app.state.search.as_str(), app.state.search.caret()), ("partsition", 5), "the key types where the cursor was taken");
+        assert_eq!(
+            (app.state.search.as_str(), app.state.search.caret()),
+            ("partsition", 5),
+            "the key types where the cursor was taken"
+        );
         app.touch(Touch::Move(0, x, y), &f, 30);
         app.touch(Touch::Up(0), &f, 40);
-        assert_eq!(app.state.search.caret(), 5, "the finger still down moves it no more");
+        assert_eq!(
+            app.state.search.caret(),
+            5,
+            "the finger still down moves it no more"
+        );
         // The button that clears the field still answers over the text.
         tap(&mut app, &f, &i, Action::ClearSearch);
-        assert_eq!((app.state.search.as_str(), app.state.search.caret()), ("", 0));
+        assert_eq!(
+            (app.state.search.as_str(), app.state.search.caret()),
+            ("", 0)
+        );
     }
 
     #[test]
     fn a_tap_on_one_of_two_fields_types_into_it_from_where_the_finger_was() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None });
+        app.state.wlan = Some(Wlan {
+            power: Power::On,
+            networks: Vec::new(),
+            joined: None,
+        });
         app.act(Action::Open(Screen::Wlan), 0);
         tap(&mut app, &f, &i, Action::AddNetwork);
         type_text(&mut app, &f, &i, "home");
@@ -902,27 +1256,73 @@ mod tests {
         assert_eq!(adding(&app).field, Field::Password);
         type_text(&mut app, &f, &i, "abcdefgh");
         let password = app.state.password.clone();
-        tap_place(&mut app, &f, &i, Action::TypeInto(Field::Password), &password.masked(), 3, 1000);
-        assert_eq!((adding(&app).field, app.state.password.caret()), (Field::Password, 3));
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeInto(Field::Password),
+            &password.masked(),
+            3,
+            1000,
+        );
+        assert_eq!(
+            (adding(&app).field, app.state.password.caret()),
+            (Field::Password, 3)
+        );
         type_text(&mut app, &f, &i, "z");
         assert_eq!(app.state.password, "abczdefgh");
         check_drawn(&mut app, &f, &i, 1100);
         // A tap on the other field types into that one, at the finger.
         let name = adding(&app).name;
-        tap_place(&mut app, &f, &i, Action::TypeInto(Field::Name), &name, 2, 2000);
-        assert_eq!((adding(&app).field, adding(&app).name.caret()), (Field::Name, 2));
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeInto(Field::Name),
+            &name,
+            2,
+            2000,
+        );
+        assert_eq!(
+            (adding(&app).field, adding(&app).name.caret()),
+            (Field::Name, 2)
+        );
         type_text(&mut app, &f, &i, "x");
-        assert_eq!((adding(&app).name.as_str(), app.state.password.as_str()), ("hoxme", "abczdefgh"));
-        assert_eq!(app.state.password.caret(), 4, "the field left keeps its cursor");
+        assert_eq!(
+            (adding(&app).name.as_str(), app.state.password.as_str()),
+            ("hoxme", "abczdefgh")
+        );
+        assert_eq!(
+            app.state.password.caret(),
+            4,
+            "the field left keeps its cursor"
+        );
         check_drawn(&mut app, &f, &i, 2100);
         // Sliding along the field not typed into takes the keyboard to it.
         let password = app.state.password.clone();
-        let (x, y) = place(&mut app, &f, &i, Action::TypeInto(Field::Password), &password.masked(), 8);
-        let (to, _) = place(&mut app, &f, &i, Action::TypeInto(Field::Password), &password.masked(), 1);
+        let (x, y) = place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeInto(Field::Password),
+            &password.masked(),
+            8,
+        );
+        let (to, _) = place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeInto(Field::Password),
+            &password.masked(),
+            1,
+        );
         app.touch(Touch::Down(0, x, y), &f, 3000);
         app.touch(Touch::Move(0, to, y), &f, 3020);
         app.touch(Touch::Up(0), &f, 3040);
-        assert_eq!((adding(&app).field, app.state.password.caret()), (Field::Password, 1));
+        assert_eq!(
+            (adding(&app).field, app.state.password.caret()),
+            (Field::Password, 1)
+        );
         check_drawn(&mut app, &f, &i, 3100);
     }
 
@@ -937,17 +1337,49 @@ mod tests {
         type_text(&mut app, &f, &i, "rooted");
         let naming = |app: &App| app.state.naming.clone().expect("the page names a backup");
         let name = naming(&app).name;
-        tap_place(&mut app, &f, &i, Action::TypeIntoBackup(BackupField::Name), &name, 0, 1000);
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeIntoBackup(BackupField::Name),
+            &name,
+            0,
+            1000,
+        );
         type_text(&mut app, &f, &i, "my");
         tap(&mut app, &f, &i, Action::Type(Cap::Space));
-        assert_eq!((naming(&app).field, naming(&app).name.as_str(), naming(&app).name.caret()), (BackupField::Name, "my stock", 3));
+        assert_eq!(
+            (
+                naming(&app).field,
+                naming(&app).name.as_str(),
+                naming(&app).name.caret()
+            ),
+            (BackupField::Name, "my stock", 3)
+        );
         let note = naming(&app).note;
-        tap_place(&mut app, &f, &i, Action::TypeIntoBackup(BackupField::Note), &note, 4, 2000);
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            Action::TypeIntoBackup(BackupField::Note),
+            &note,
+            4,
+            2000,
+        );
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
-        assert_eq!((naming(&app).field, naming(&app).note.as_str()), (BackupField::Note, "rooed"));
+        assert_eq!(
+            (naming(&app).field, naming(&app).note.as_str()),
+            (BackupField::Note, "rooed")
+        );
         check_drawn(&mut app, &f, &i, 2100);
         assert!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty());
-        assert_eq!((app.state.backup_name.as_deref(), app.state.backup_note.as_deref()), (Some("my stock"), Some("rooed")));
+        assert_eq!(
+            (
+                app.state.backup_name.as_deref(),
+                app.state.backup_note.as_deref()
+            ),
+            (Some("my stock"), Some("rooed"))
+        );
     }
 
     #[test]
@@ -957,7 +1389,10 @@ mod tests {
         down(&mut app, &f, &i, 0, key('a'), 0);
         down(&mut app, &f, &i, 0, key('b'), 10);
         app.touch(Touch::Up(0), &f, 20);
-        assert_eq!(app.state.search, "b", "the key of the finger that vanished is not typed");
+        assert_eq!(
+            app.state.search, "b",
+            "the key of the finger that vanished is not typed"
+        );
         assert!(app.key_holds.is_empty());
     }
 }

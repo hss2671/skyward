@@ -1,15 +1,17 @@
-//! SDM845 WLAN firmware support, opted into by the device configuration.
+//! Qualcomm WLAN firmware support, opted into by the device configuration.
 //! The modem asks rmt_storage for writable storage even for Wi-Fi. Give it
-//! private tmpfs copies and a mount namespace with no physical block paths.
-//! Keep firmware services across WLAN toggles; stop power clients before
-//! storage, and refuse installation if the modem cannot be shut down.
+//! private copies in RAM and a mount namespace with no physical block paths.
+//! Keep firmware services across WLAN toggles. A ROM install needs a recovery
+//! session in which the firmware stack has not been started.
 
 use anyhow::{Context, Result, ensure};
 use skyward_block::{loopdev, mount};
 use skyward_programs::secure::Started;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,96 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const HOME: &str = "/skyward/run/wlan-qcom";
+const MIUI_VENDOR: &str = "/system_root/vendor";
+const MIUI_LINKER: &str = "/system_root/bin/linker64";
+const COMPACT_MODULE: &str = "/skyward/jason-wlan.ko.lzma";
+const COMPACT_MODULE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The compact boot image stores only a compressed module. Decompress it to
+/// a bounded anonymous file when Wi-Fi is first requested, before modem power.
+pub fn load_compact_jason_module() -> Result<bool> {
+    let input = match File::open(COMPACT_MODULE) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err).context("open compact Jason WLAN module"),
+    };
+    if Path::new("/sys/module/wlan").is_dir() {
+        return Ok(true);
+    }
+    let fd = unsafe { libc::memfd_create(c"jason-wlan.ko".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error()).context("allocate RAM file for Jason WLAN module");
+    }
+    let mut output = io::BufWriter::new(unsafe { File::from_raw_fd(fd) });
+    let options = lzma_rs::decompress::Options {
+        memlimit: Some(COMPACT_MODULE_LIMIT),
+        ..Default::default()
+    };
+    let mut bounded = LimitedWriter {
+        inner: &mut output,
+        remaining: COMPACT_MODULE_LIMIT,
+    };
+    lzma_rs::lzma_decompress_with_options(&mut BufReader::new(input), &mut bounded, &options)
+        .context("decompress Jason WLAN module")?;
+    output.flush()?;
+    // The kernel denies writes while reading a module. Hand it a read-only
+    // descriptor and close the writer so finit_module does not hit ETXTBSY.
+    let module = File::open(format!("/proc/self/fd/{}", output.get_ref().as_raw_fd()))
+        .context("reopen the Jason WLAN module read-only")?;
+    drop(output);
+    skyward_modules::insmod_file(&module, "").context("load compact Jason WLAN module")?;
+    skyward_sys::kmsg("loaded the compact Jason WLAN module into the matching kernel")?;
+    Ok(true)
+}
+
+struct LimitedWriter<W> {
+    inner: W,
+    remaining: usize,
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.remaining {
+            return Err(io::Error::other("decompressed WLAN module is too large"));
+        }
+        let written = self.inner.write(data)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Android 9 MIUI ships its vendor binaries and matching libraries inside system.
+/// Its linker must be used as the ELF interpreter, not as a command wrapper.
+pub fn jason_miui_runtime(cfg: &skyward_config::Wlan) -> skyward_config::Wlan {
+    let mut cfg = cfg.clone();
+    for service in &mut cfg.services {
+        if let Some(path) = service.path.strip_prefix("/vendor/") {
+            service.path = format!("{MIUI_VENDOR}/{path}");
+            service.loader = None;
+            service.interpreter = Some(MIUI_LINKER.into());
+            service.libraries = [
+                "/system_root/vendor/lib64",
+                "/system_root/lib64/vndk-sp-28",
+                "/system_root/lib64",
+            ]
+            .map(String::from)
+            .into();
+        }
+    }
+    for file in &mut cfg.firmware {
+        if file.partition.is_none()
+            && let Some(path) = file.path.strip_prefix("/vendor/")
+        {
+            file.path = format!("{MIUI_VENDOR}/{path}");
+        }
+    }
+    cfg
+}
+
 const PARTITIONS: [&str; 4] = ["modemst1", "modemst2", "fsc", "fsg"];
 const MAX_PARTITION: u64 = 12 * 1024 * 1024;
 const MAX_TOTAL: u64 = 40 * 1024 * 1024;
@@ -32,7 +124,12 @@ struct Runtime {
 
 /// Start once per recovery. Switching the network interface off does not
 /// remove services that a running modem still depends on.
-pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
+pub fn start(
+    programs: &[Started],
+    libraries: Option<&Path>,
+    zram: bool,
+    miui_pie: bool,
+) -> Result<()> {
     let mut runtime = RUNTIME.lock().expect("WLAN firmware state poisoned");
     ensure!(
         !crate::services::installing(),
@@ -58,7 +155,19 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
             program.service.path
         );
     }
-    let storage = Storage::prepare()?;
+    if miui_pie {
+        for path in [
+            "/system_root/vendor/rfs",
+            "/system_root/vendor/firmware_mnt",
+            "/vendor/firmware_mnt/image",
+        ] {
+            ensure!(
+                Path::new(path).is_dir(),
+                "MIUI WLAN runtime is missing {path}"
+            );
+        }
+    }
+    let storage = Storage::prepare(zram, miui_pie)?;
     *runtime = Some(Runtime {
         power: Default::default(),
         infrastructure: Default::default(),
@@ -67,23 +176,38 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
     });
     let current = runtime.as_mut().expect("WLAN storage prepared");
     let result = (|| {
+        let vendor = if miui_pie { MIUI_VENDOR } else { "/vendor" };
         let split = programs
             .iter()
-            .position(|p| p.service.path == "/vendor/bin/pm-service")
+            .position(|p| p.service.path == format!("{vendor}/bin/pm-service"))
             .context("WLAN modem power service is not configured")?;
-        let block_view = current.storage.isolation(false)?;
-        let rfs_view = current.storage.isolation(true)?;
+        let rmt = format!("{vendor}/bin/rmt_storage");
+        let tftp = format!("{vendor}/bin/tftp_server");
+        let mapper = format!("{vendor}/bin/pd-mapper");
+        let block_view = current.storage.isolation(false, false)?;
+        let rfs_view = current.storage.isolation(true, miui_pie)?;
+        let vendor_view: Arc<dyn crate::services::Isolation> = Arc::new(Isolated {
+            nodes: Vec::new(),
+            persist: None,
+            miui_vendor: true,
+        });
         current.infrastructure =
             crate::services::start_group_with(&programs[..split], libraries, |s| {
-                match s.path.as_str() {
-                    "/vendor/bin/rmt_storage" => Some(block_view.clone()),
-                    "/vendor/bin/tftp_server" => Some(rfs_view.clone()),
-                    _ => None,
+                if s.path == rmt {
+                    Some(block_view.clone())
+                } else if s.path == tftp {
+                    Some(rfs_view.clone())
+                } else if miui_pie && s.path == mapper {
+                    Some(vendor_view.clone())
+                } else {
+                    None
                 }
             })?;
         // rmt_storage must have opened its private block devices before
         // pm-service can power the modem, whose requests arrive immediately.
-        current.storage.wait_for_remote_storage()?;
+        current
+            .storage
+            .wait_for_remote_storage(&current.infrastructure, &rmt)?;
         current.power = crate::services::start_group(&programs[split..], libraries)?;
         current.ready = true;
         skyward_sys::kmsg("WLAN firmware dependencies started with isolated RAM remote storage")
@@ -102,12 +226,21 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
     result
 }
 
-pub fn stop_for_install() -> Result<()> {
-    let mut runtime = RUNTIME.lock().expect("WLAN firmware state poisoned");
-    if let Some(current) = runtime.as_mut() {
-        current.stop()?;
-        runtime.take();
+/// Dropping the modem's power clients at install time can reset the device
+/// before the updater runs. Leave the active stack alone and require a fresh
+/// session instead. Set the install flag under the same lock as `start` so
+/// that a pending WLAN request cannot power the modem after this check.
+pub fn begin_install(mark_installing: impl FnOnce()) -> Result<()> {
+    let runtime = RUNTIME.lock().expect("WLAN firmware state poisoned");
+    if runtime.is_some() {
+        let _ = skyward_sys::kmsg(
+            "install: Qualcomm WLAN firmware is active; reboot recovery and leave Wi-Fi off before installing",
+        );
+        anyhow::bail!(
+            "Restart recovery and leave Wi-Fi off before installing a ROM (重启 Recovery，保持 Wi-Fi 关闭后再刷入 ROM)"
+        );
     }
+    mark_installing();
     Ok(())
 }
 
@@ -166,13 +299,53 @@ fn modem_has_users() -> Result<bool> {
 }
 
 struct Storage {
-    loops: Vec<PathBuf>,
+    backings: Vec<Backing>,
     modem: PathBuf,
     restart: String,
     permissions: Vec<(PathBuf, u32, u32, u32)>,
     mounted: bool,
     owned: bool,
     policy_set: bool,
+}
+
+enum Backing {
+    Loop(PathBuf),
+    Zram { id: u32, node: PathBuf },
+}
+
+impl Backing {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Loop(path) => path,
+            Self::Zram { node, .. } => node,
+        }
+    }
+
+    fn is_expected_device(&self, device: libc::dev_t) -> bool {
+        match self {
+            Self::Loop(_) => libc::major(device) == 7,
+            Self::Zram { id, .. } => zram_device(*id).is_ok_and(|expected| expected == device),
+        }
+    }
+
+    fn release(&self) -> Result<()> {
+        match self {
+            Self::Loop(path) => loopdev::detach(path),
+            Self::Zram { id, .. } => remove_zram(*id),
+        }
+    }
+}
+
+fn zram_device(id: u32) -> Result<libc::dev_t> {
+    let attr = fs::read_to_string(format!("/sys/block/zram{id}/dev"))?;
+    let (major, minor) = attr.trim().split_once(':').context("invalid zram dev")?;
+    Ok(libc::makedev(major.parse()?, minor.parse()?))
+}
+
+fn remove_zram(id: u32) -> Result<()> {
+    // hot_remove resets and frees only the device hot_add allocated for us.
+    fs::write("/sys/class/zram-control/hot_remove", id.to_string())
+        .with_context(|| format!("remove private WLAN zram{id}"))
 }
 
 // Legacy SELinux policies may deny kernel -> recovery:fd use. Match the
@@ -217,19 +390,19 @@ fn attach_ram(file: &Path) -> Result<PathBuf> {
 }
 
 impl Storage {
-    fn prepare() -> Result<Self> {
+    fn prepare(zram: bool, miui_pie: bool) -> Result<Self> {
         let modem = fs::read_dir("/sys/bus/msm_subsys/devices")?
             .flatten()
             .map(|e| e.path())
             .find(|p| fs::read_to_string(p.join("name")).is_ok_and(|n| n.trim() == "modem"))
-            .context("no SDM845 modem subsystem")?;
+            .context("no Qualcomm modem subsystem")?;
         ensure!(
             fs::read_to_string(modem.join("state"))?.trim() != "ONLINE",
             "modem is already online outside the WLAN session; restart recovery"
         );
         let restart = fs::read_to_string(modem.join("restart_level"))?;
         let mut storage = Self {
-            loops: Vec::new(),
+            backings: Vec::new(),
             modem,
             restart,
             permissions: Vec::new(),
@@ -241,18 +414,16 @@ impl Storage {
             .context("make private WLAN RAM workspace; restart recovery if a stale one remains")?;
         storage.owned = true;
         fs::set_permissions(HOME, fs::Permissions::from_mode(0o700))?;
-        mount::mount(
-            Path::new("tmpfs"),
-            Path::new(HOME),
-            "tmpfs",
-            &[
-                "size=48m".into(),
-                "mode=700".into(),
-                "nosuid".into(),
-                "nodev".into(),
-                "noexec".into(),
-            ],
-        )?;
+        let mut options = vec![
+            "size=48m".into(),
+            "mode=700".into(),
+            "nosuid".into(),
+            "noexec".into(),
+        ];
+        if !zram {
+            options.push("nodev".into());
+        }
+        mount::mount(Path::new("tmpfs"), Path::new(HOME), "tmpfs", &options)?;
         storage.mounted = true;
         let mut total = 0;
         for name in PARTITIONS {
@@ -264,28 +435,35 @@ impl Storage {
                 "{name} is not a physical partition"
             );
             let destination = Path::new(HOME).join(name);
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&destination)?;
-            let length = io::copy(
-                &mut Read::by_ref(&mut input).take(MAX_PARTITION + 1),
-                &mut output,
-            )?;
+            let length = skyward_block::size_bytes(&source)?;
             total += length;
             ensure!(
                 length > 0 && length <= MAX_PARTITION && total <= MAX_TOTAL,
                 "remote-storage copy exceeds its RAM limit"
             );
-            drop(output);
-            storage.loops.push(attach_ram(&destination)?);
-            // Prove the loop worker can read its backing descriptor before
-            // allowing any service to power the modem.
+            if zram {
+                storage.add_zram(&destination, length)?;
+                let mut output = OpenOptions::new().write(true).open(&destination)?;
+                let size = io::copy(&mut Read::by_ref(&mut input).take(length), &mut output)?;
+                ensure!(size == length, "short copy for {name}");
+            } else {
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&destination)?;
+                let size = io::copy(&mut Read::by_ref(&mut input).take(length), &mut output)?;
+                ensure!(size == length, "short copy for {name}");
+                drop(output);
+                storage
+                    .backings
+                    .push(Backing::Loop(attach_ram(&destination)?));
+            }
+            // Prove the private RAM device is readable before starting firmware.
             let mut probe = [0_u8; 512];
-            File::open(storage.loops.last().expect("RAM loop attached"))?
+            File::open(storage.backings.last().expect("RAM device prepared").path())?
                 .read_exact(&mut probe)
-                .context("read WLAN RAM loop before powering modem")?;
+                .with_context(|| format!("read WLAN RAM copy of {name} before powering modem"))?;
         }
         // tftp_server drops to vendor_rfs and follows /vendor/rfs links.
         // Its private persist view is RAM, even if the real persist is mounted.
@@ -302,7 +480,10 @@ impl Storage {
             "rfs/shared",
             "hlos_rfs",
             "hlos_rfs/shared",
-        ] {
+        ]
+        .into_iter()
+        .chain(miui_pie.then_some("rfs/msm/adsp"))
+        {
             let path = persist.join(name);
             fs::create_dir_all(&path)?;
             fs::set_permissions(
@@ -333,13 +514,40 @@ impl Storage {
         Ok(storage)
     }
 
-    fn isolation(&self, rfs: bool) -> Result<Arc<dyn crate::services::Isolation>> {
+    fn add_zram(&mut self, node: &Path, length: u64) -> Result<()> {
+        let id: u32 = fs::read_to_string("/sys/class/zram-control/hot_add")?
+            .trim()
+            .parse()
+            .context("allocate a private WLAN zram device")?;
+        self.backings.push(Backing::Zram {
+            id,
+            node: node.to_owned(),
+        });
+        fs::write(format!("/sys/block/zram{id}/disksize"), length.to_string())?;
+        let mount_node = CString::new(node.as_os_str().as_bytes())?;
+        let device = zram_device(id)?;
+        if unsafe { libc::mknod(mount_node.as_ptr(), libc::S_IFBLK | 0o600, device) } != 0 {
+            return Err(io::Error::last_os_error()).context("create private WLAN zram node");
+        }
+        ensure!(
+            skyward_block::size_bytes(node)? == length,
+            "zram rounded the size of {}",
+            node.display()
+        );
+        Ok(())
+    }
+
+    fn isolation(
+        &self,
+        rfs: bool,
+        miui_vendor: bool,
+    ) -> Result<Arc<dyn crate::services::Isolation>> {
         let mut nodes = Vec::new();
-        for (name, path) in PARTITIONS.iter().zip(&self.loops) {
-            let meta = fs::metadata(path)?;
+        for (name, backing) in PARTITIONS.iter().zip(&self.backings) {
+            let meta = fs::metadata(backing.path())?;
             ensure!(
-                meta.file_type().is_block_device() && libc::major(meta.rdev()) == 7,
-                "WLAN remote storage must use loop devices only"
+                meta.file_type().is_block_device() && backing.is_expected_device(meta.rdev()),
+                "WLAN remote storage must use only its private RAM block devices"
             );
             nodes.push((
                 CString::new(format!("/dev/block/bootdevice/by-name/{name}"))?,
@@ -348,6 +556,7 @@ impl Storage {
         }
         Ok(Arc::new(Isolated {
             nodes,
+            miui_vendor,
             persist: if rfs {
                 Some(CString::new(format!("{HOME}/persist"))?)
             } else {
@@ -356,20 +565,21 @@ impl Storage {
         }))
     }
 
-    fn wait_for_remote_storage(&self) -> Result<()> {
+    fn wait_for_remote_storage(&self, group: &crate::services::Group, path: &str) -> Result<()> {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(pid) = crate::services::running("/vendor/bin/rmt_storage")
-                && let Ok(files) = fs::read_dir(format!("/proc/{pid}/fd"))
-                && files.flatten().any(|fd| {
-                    fs::metadata(fd.path()).is_ok_and(|m| {
-                        m.file_type().is_block_device()
-                            && self
-                                .loops
-                                .iter()
-                                .any(|p| fs::metadata(p).is_ok_and(|l| l.rdev() == m.rdev()))
+            if group.with_pid(path, |pid| {
+                fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|files| {
+                    files.flatten().any(|fd| {
+                        fs::metadata(fd.path()).is_ok_and(|m| {
+                            m.file_type().is_block_device()
+                                && self.backings.iter().any(|p| {
+                                    fs::metadata(p.path()).is_ok_and(|l| l.rdev() == m.rdev())
+                                })
+                        })
                     })
                 })
+            }) == Some(true)
             {
                 return Ok(());
             }
@@ -385,9 +595,9 @@ impl Storage {
         if !self.owned {
             return Ok(());
         }
-        while let Some(path) = self.loops.last() {
-            loopdev::detach(path)?;
-            self.loops.pop();
+        while let Some(backing) = self.backings.last() {
+            backing.release()?;
+            self.backings.pop();
         }
         if self.mounted {
             mount::umount(Path::new(HOME))?;
@@ -428,6 +638,7 @@ impl Drop for Storage {
 struct Isolated {
     nodes: Vec<(CString, libc::dev_t)>,
     persist: Option<CString>,
+    miui_vendor: bool,
 }
 
 impl crate::services::Isolation for Isolated {
@@ -449,20 +660,41 @@ impl crate::services::Isolation for Isolated {
                 libc::MS_REC | libc::MS_PRIVATE,
                 null.cast(),
             ))?;
-            done(libc::mount(
-                c"tmpfs".as_ptr(),
-                c"/dev/block".as_ptr(),
-                c"tmpfs".as_ptr(),
-                libc::MS_NOSUID,
-                c"size=1m,mode=755".as_ptr().cast(),
-            ))?;
-            done(libc::mkdir(c"/dev/block/bootdevice".as_ptr(), 0o755))?;
-            done(libc::mkdir(
-                c"/dev/block/bootdevice/by-name".as_ptr(),
-                0o755,
-            ))?;
-            for (path, device) in &self.nodes {
-                done(libc::mknod(path.as_ptr(), libc::S_IFBLK | 0o600, *device))?;
+            if self.miui_vendor {
+                // /firmware can point to /vendor/firmware_mnt. Carry the real
+                // modem mount into the MIUI vendor tree before hiding /vendor,
+                // then include that child mount in the private vendor view.
+                done(libc::mount(
+                    c"/vendor/firmware_mnt".as_ptr(),
+                    c"/system_root/vendor/firmware_mnt".as_ptr(),
+                    null,
+                    libc::MS_BIND,
+                    null.cast(),
+                ))?;
+                done(libc::mount(
+                    c"/system_root/vendor".as_ptr(),
+                    c"/vendor".as_ptr(),
+                    null,
+                    libc::MS_BIND | libc::MS_REC,
+                    null.cast(),
+                ))?;
+            }
+            if !self.nodes.is_empty() {
+                done(libc::mount(
+                    c"tmpfs".as_ptr(),
+                    c"/dev/block".as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    libc::MS_NOSUID,
+                    c"size=1m,mode=755".as_ptr().cast(),
+                ))?;
+                done(libc::mkdir(c"/dev/block/bootdevice".as_ptr(), 0o755))?;
+                done(libc::mkdir(
+                    c"/dev/block/bootdevice/by-name".as_ptr(),
+                    0o755,
+                ))?;
+                for (path, device) in &self.nodes {
+                    done(libc::mknod(path.as_ptr(), libc::S_IFBLK | 0o600, *device))?;
+                }
             }
             if let Some(source) = &self.persist {
                 done(libc::mount(

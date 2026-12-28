@@ -15,7 +15,7 @@
 
 use crate::refused::Refused;
 use crate::token::Token;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use skyward_binder::hidl::{Answer, Message};
 use skyward_binder::parcel::{Parcel, Reader};
 use skyward_binder::status;
@@ -70,12 +70,18 @@ fn note(read: &mut Reader) -> Result<Token> {
             None => e.context("have the secure world check the credential"),
         });
     }
-    let end = read.structure().context("read what the secure world said about the credential")?;
+    let end = read
+        .structure()
+        .context("read what the secure world said about the credential")?;
     // How it took the credential: right, where nothing is below zero, with
     // whether it is to be enrolled again; then how long to wait, which a
     // right answer leaves at nothing.
-    let said = read.i32().context("read how the secure world took the credential")?;
-    let wait = read.i32().context("read how long the secure world asks to wait")?;
+    let said = read
+        .i32()
+        .context("read how the secure world took the credential")?;
+    let wait = read
+        .i32()
+        .context("read how long the secure world asks to wait")?;
     match said {
         0.. => {}
         RETRY_TIMEOUT => bail!(Refused::holding_off(wait.into())),
@@ -102,7 +108,14 @@ fn written(read: &mut Reader) -> Result<Token> {
     if mac.is_empty() {
         bail!("the secure world took the credential but wrote no note for the key service");
     }
-    Ok(Token { challenge, user, authenticator, kind, when, mac })
+    Ok(Token {
+        challenge,
+        user,
+        authenticator,
+        kind,
+        when,
+        mac,
+    })
 }
 
 /// The call that has the older kind check `password` against `slot`.
@@ -117,9 +130,15 @@ fn ask_hardware(slot: u32, enrolled: &[u8], password: &[u8]) -> Message {
 
 /// What the older kind answered: the note it wrote for a right answer.
 fn hardware_note(read: &mut Answer) -> Result<Token> {
-    read.status().context("have the secure world check the credential")?;
-    took(read.pointed().context("read what the secure world said about the credential")?)?;
-    let note = read.pointed().context("read the note the secure world wrote")?;
+    read.status()
+        .context("have the secure world check the credential")?;
+    took(
+        read.pointed()
+            .context("read what the secure world said about the credential")?,
+    )?;
+    let note = read
+        .pointed()
+        .context("read the note the secure world wrote")?;
     Token::of(note)
 }
 
@@ -127,7 +146,10 @@ fn hardware_note(read: &mut Answer) -> Result<Token> {
 /// for it. A credential it turned down fails as the [`Refused`] it is.
 fn took(answer: &[u8]) -> Result<()> {
     if answer.len() < ANSWER_BYTES {
-        bail!("the secure world answered {} bytes about the credential", answer.len());
+        bail!(
+            "the secure world answered {} bytes about the credential",
+            answer.len()
+        );
     }
     let said = i32::from_le_bytes(answer[0..4].try_into().expect("four bytes"));
     let wait = i32::from_le_bytes(answer[4..8].try_into().expect("four bytes"));
@@ -155,12 +177,18 @@ impl<'a> Gatekeeper<'a> {
     /// Reach the running credential service: the newer kind through
     /// `binder` where the phone describes one, the older kind through
     /// `hardware` otherwise. Say so where it is not running.
-    pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
+    pub fn open(
+        binder: &'a skyward_binder::driver::Binder,
+        hardware: &'a skyward_binder::driver::Binder,
+    ) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
-        let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
+        let not_running = |name: &str| {
+            format!("{name} is not running; the phone's credential service has to be started first")
+        };
         match service::declared(binder, SERVICE) {
             Ok(true) => {
-                let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
+                let device =
+                    service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
                 return Ok(Gatekeeper::Newer(device));
             }
             Ok(false) => {}
@@ -171,12 +199,17 @@ impl<'a> Gatekeeper<'a> {
             Err(aidl_error) => {
                 return match hidl::find(hardware, HARDWARE_SERVICE, INSTANCE) {
                     Ok(Some(device)) => Ok(Gatekeeper::Older(device)),
-                    Ok(None) => Err(aidl_error.context(format!("{HARDWARE_SERVICE} is not running either"))),
-                    Err(hidl_error) => Err(aidl_error.context(format!("could not check the HIDL service either: {hidl_error:#}"))),
+                    Ok(None) => {
+                        Err(aidl_error.context(format!("{HARDWARE_SERVICE} is not running either")))
+                    }
+                    Err(hidl_error) => Err(aidl_error.context(format!(
+                        "could not check the HIDL service either: {hidl_error:#}"
+                    ))),
                 };
             }
         }
-        let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
+        let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?
+            .with_context(|| not_running(HARDWARE_SERVICE))?;
         Ok(Gatekeeper::Older(device))
     }
 
@@ -195,7 +228,9 @@ impl<'a> Gatekeeper<'a> {
     /// answer.
     pub fn version(&self) -> Result<Option<i32>> {
         match self {
-            Gatekeeper::Newer(device) => skyward_binder::service::version(device, INTERFACE).map(Some),
+            Gatekeeper::Newer(device) => {
+                skyward_binder::service::version(device, INTERFACE).map(Some)
+            }
             Gatekeeper::Older(_) => Ok(None),
         }
     }
@@ -212,11 +247,15 @@ impl<'a> Gatekeeper<'a> {
         let what = "have the secure world check the credential";
         match self {
             Gatekeeper::Newer(device) => {
-                let reply = device.transact(VERIFY, &ask(slot, enrolled, password)).context(what)?;
+                let reply = device
+                    .transact(VERIFY, &ask(slot, enrolled, password))
+                    .context(what)?;
                 note(&mut reply.read())
             }
             Gatekeeper::Older(device) => {
-                let reply = device.transact(HARDWARE_VERIFY, &ask_hardware(slot, enrolled, password)).context(what)?;
+                let reply = device
+                    .transact(HARDWARE_VERIFY, &ask_hardware(slot, enrolled, password))
+                    .context(what)?;
                 hardware_note(&mut Answer::new(reply.bytes()))
             }
         }
@@ -294,7 +333,14 @@ mod tests {
         let token = note(&mut Reader::new(&reply)).unwrap();
         assert_eq!(
             token,
-            Token { challenge: 0, user: 0x253c_22c3_acbb_a741, authenticator: 9, kind: 1, when: 1_700_000_000, mac: vec![0xAB; 32] }
+            Token {
+                challenge: 0,
+                user: 0x253c_22c3_acbb_a741,
+                authenticator: 9,
+                kind: 1,
+                when: 1_700_000_000,
+                mac: vec![0xAB; 32]
+            }
         );
     }
 
@@ -302,11 +348,26 @@ mod tests {
     fn the_newer_kinds_refusals_are_told_apart() {
         let told = |reply: &[u8]| Refused::told_by(&note(&mut Reader::new(reply)).unwrap_err());
         assert_eq!(told(&refused(-1)), Some(Refused::Wrong));
-        assert_eq!(told(&refused(RETRY_TIMEOUT)), Some(Refused::HoldingOff(None)), "its own error tells no length of time");
-        assert_eq!(told(&said(RETRY_TIMEOUT, 30_000, &[])), Some(Refused::HoldingOff(Some(Duration::from_secs(30)))), "its answer does");
+        assert_eq!(
+            told(&refused(RETRY_TIMEOUT)),
+            Some(Refused::HoldingOff(None)),
+            "its own error tells no length of time"
+        );
+        assert_eq!(
+            told(&said(RETRY_TIMEOUT, 30_000, &[])),
+            Some(Refused::HoldingOff(Some(Duration::from_secs(30)))),
+            "its answer does"
+        );
         assert_eq!(told(&said(-1, 0, &[])), Some(Refused::Wrong));
-        assert_eq!(told(&answered(&[])), None, "a right answer with no note is no refusal");
-        assert!(note(&mut Reader::new(&said(1, 0, &[0xAB; 32]))).is_ok(), "right, and to be enrolled again");
+        assert_eq!(
+            told(&answered(&[])),
+            None,
+            "a right answer with no note is no refusal"
+        );
+        assert!(
+            note(&mut Reader::new(&said(1, 0, &[0xAB; 32]))).is_ok(),
+            "right, and to be enrolled again"
+        );
     }
 
     /// What the older kind says about a credential: how it took it, how
@@ -324,9 +385,16 @@ mod tests {
         let told = |answer: &[u8]| Refused::told_by(&took(answer).unwrap_err());
         assert!(took(&hardware_said(RIGHT, 0, 69)).is_ok());
         assert!(took(&hardware_said(RIGHT_BUT_RENEW, 0, 69)).is_ok());
-        assert_eq!(told(&hardware_said(HOLDING_OFF, 29_001, 0)), Some(Refused::HoldingOff(Some(Duration::from_millis(29_001)))));
+        assert_eq!(
+            told(&hardware_said(HOLDING_OFF, 29_001, 0)),
+            Some(Refused::HoldingOff(Some(Duration::from_millis(29_001))))
+        );
         assert_eq!(told(&hardware_said(-1, 0, 0)), Some(Refused::Wrong));
-        assert_eq!(told(&hardware_said(RIGHT, 0, 0)), None, "a right answer with no note is no refusal");
+        assert_eq!(
+            told(&hardware_said(RIGHT, 0, 0)),
+            None,
+            "a right answer with no note is no refusal"
+        );
         assert_eq!(told(&[0; 8]), None, "nor is an answer cut short");
     }
 }

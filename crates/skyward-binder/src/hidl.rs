@@ -7,7 +7,7 @@
 //! the bytes themselves pointing back at that frame.
 
 use crate::parcel::Payload;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// An address a call hands over, as the driver carries it.
 const ADDRESS: u32 = u32::from_be_bytes([b'p', b't', b'*', 0x85]);
@@ -83,17 +83,37 @@ impl Message {
     /// A vector of fixed-size structures containing byte-vector frames.
     /// Each child names the byte offset of its frame in the structures.
     /// Binder needs a fixup even for an empty embedded byte vector.
-    pub fn structures(&mut self, raw: &[u8], stride: usize, children: &[(usize, &[u8])]) -> Result<()> {
-        anyhow::ensure!(stride != 0 && raw.len().is_multiple_of(stride), "invalid HIDL structure vector size");
+    pub fn structures(
+        &mut self,
+        raw: &[u8],
+        stride: usize,
+        children: &[(usize, &[u8])],
+    ) -> Result<()> {
+        anyhow::ensure!(
+            stride != 0 && raw.len().is_multiple_of(stride),
+            "invalid HIDL structure vector size"
+        );
         let count = raw.len() / stride;
         anyhow::ensure!(u32::try_from(count).is_ok(), "too many HIDL structures");
         let mut raw = raw.to_vec();
         let mut nested = Vec::new();
         let mut previous = None;
         for &(offset, bytes) in children {
-            anyhow::ensure!(offset.is_multiple_of(8) && offset.checked_add(FRAME_BYTES).is_some_and(|end| end <= raw.len()), "embedded frame outside HIDL structures");
-            anyhow::ensure!(previous.is_none_or(|end| offset >= end), "embedded frames overlap or are out of order");
-            anyhow::ensure!(u32::try_from(bytes.len()).is_ok(), "HIDL byte vector too long");
+            anyhow::ensure!(
+                offset.is_multiple_of(8)
+                    && offset
+                        .checked_add(FRAME_BYTES)
+                        .is_some_and(|end| end <= raw.len()),
+                "embedded frame outside HIDL structures"
+            );
+            anyhow::ensure!(
+                previous.is_none_or(|end| offset >= end),
+                "embedded frames overlap or are out of order"
+            );
+            anyhow::ensure!(
+                u32::try_from(bytes.len()).is_ok(),
+                "HIDL byte vector too long"
+            );
             previous = Some(offset + FRAME_BYTES);
             let at = self.keep(bytes.to_vec());
             raw[offset..offset + 8].copy_from_slice(&at.to_le_bytes());
@@ -138,12 +158,15 @@ impl Message {
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
-        self.data.extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
+        self.data
+            .extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data.extend_from_slice(&(inside.map_or(0, |(parent, _)| parent) as u64).to_le_bytes());
+        self.data
+            .extend_from_slice(&(inside.map_or(0, |(parent, _)| parent) as u64).to_le_bytes());
         // The address inside the frame is the frame's first field.
-        self.data.extend_from_slice(&(inside.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
+        self.data
+            .extend_from_slice(&(inside.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
         which
     }
@@ -177,7 +200,9 @@ impl<'a> Answer<'a> {
     /// Whether the call went through. A service that refused says so first,
     /// and says why in the text that follows.
     pub fn status(&mut self) -> Result<()> {
-        let code = self.i32().context("read whether the service took the call")?;
+        let code = self
+            .i32()
+            .context("read whether the service took the call")?;
         if code == 0 {
             return Ok(());
         }
@@ -188,11 +213,15 @@ impl<'a> Answer<'a> {
     }
 
     pub fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+        Ok(i32::from_le_bytes(
+            self.take(4)?.try_into().expect("four bytes"),
+        ))
     }
 
     pub fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("eight bytes"),
+        ))
     }
 
     /// Read a framed byte vector, including an empty one.
@@ -201,7 +230,10 @@ impl<'a> Answer<'a> {
         anyhow::ensure!(frame.len() == FRAME_BYTES, "invalid HIDL byte vector frame");
         let count = u32::from_le_bytes(frame[8..12].try_into().expect("four bytes")) as usize;
         let bytes = self.pointed()?;
-        anyhow::ensure!(bytes.len() == count, "HIDL byte vector count differs from its buffer");
+        anyhow::ensure!(
+            bytes.len() == count,
+            "HIDL byte vector count differs from its buffer"
+        );
         Ok(bytes)
     }
 
@@ -221,7 +253,9 @@ impl<'a> Answer<'a> {
         }
         let at = u64::from_le_bytes(raw[8..16].try_into().expect("eight bytes"));
         let length = u64::from_le_bytes(raw[16..24].try_into().expect("eight bytes"));
-        if length == 0 { return Ok(&[]); }
+        if length == 0 {
+            return Ok(&[]);
+        }
         if at == 0 {
             bail!("the service left out something the call asked for");
         }
@@ -238,7 +272,12 @@ impl<'a> Answer<'a> {
         while !self.at.is_multiple_of(4) && self.at < self.data.len() {
             self.at += 1;
         }
-        let utf16: Vec<u16> = raw[..units as usize * 2].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let utf16: Vec<u16> = raw[..units as usize * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
         Ok(String::from_utf16_lossy(&utf16))
     }
 
@@ -253,7 +292,11 @@ impl<'a> Answer<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self.at + n;
         if end > self.data.len() {
-            bail!("the reply holds {} bytes, {n} more were read at {}", self.data.len(), self.at);
+            bail!(
+                "the reply holds {} bytes, {n} more were read at {}",
+                self.data.len(),
+                self.at
+            );
         }
         let out = &self.data[self.at..end];
         self.at = end;
@@ -264,7 +307,11 @@ impl<'a> Answer<'a> {
 /// The hardware service serving `interface` as `instance`, or `None` while
 /// nothing has registered it.
 #[cfg(target_os = "android")]
-pub fn find<'a>(binder: &'a crate::driver::Binder, interface: &str, instance: &str) -> Result<Option<crate::driver::Handle<'a>>> {
+pub fn find<'a>(
+    binder: &'a crate::driver::Binder,
+    interface: &str,
+    instance: &str,
+) -> Result<Option<crate::driver::Handle<'a>>> {
     use crate::driver::Handle;
     // The directory the phone's hardware services register with, which is
     // a second one beside the directory the rest of the phone uses, and
@@ -275,10 +322,16 @@ pub fn find<'a>(binder: &'a crate::driver::Binder, interface: &str, instance: &s
     let mut call = Message::call(DIRECTORY);
     call.text(interface);
     call.text(instance);
-    let reply = directory.transact(GET, &call).with_context(|| format!("look up {interface}/{instance}"))?;
+    let reply = directory
+        .transact(GET, &call)
+        .with_context(|| format!("look up {interface}/{instance}"))?;
     let mut read = Answer::new(reply.bytes());
-    read.status().with_context(|| format!("look up {interface}/{instance}"))?;
-    match read.object().with_context(|| format!("read what the directory answered for {interface}"))? {
+    read.status()
+        .with_context(|| format!("look up {interface}/{instance}"))?;
+    match read
+        .object()
+        .with_context(|| format!("read what the directory answered for {interface}"))?
+    {
         Some(handle) => Ok(Some(Handle::hold(reply.binder(), handle)?)),
         None => Ok(None),
     }
@@ -292,14 +345,20 @@ pub fn describes(service: &crate::driver::Handle) -> Result<String> {
     // call on it is named as being on it whatever else the service serves.
     const BASE: &str = "android.hidl.base@1.0::IBase";
     const DESCRIBE: u32 = 256_136_003;
-    let reply = service.transact(DESCRIBE, &Message::call(BASE)).context("ask the service what it serves")?;
+    let reply = service
+        .transact(DESCRIBE, &Message::call(BASE))
+        .context("ask the service what it serves")?;
     let mut read = Answer::new(reply.bytes());
     read.status().context("ask the service what it serves")?;
-    let frame = read.pointed().context("read the frame of what the service serves")?;
+    let frame = read
+        .pointed()
+        .context("read the frame of what the service serves")?;
     if frame.len() < FRAME_BYTES {
         bail!("the service answered a frame of {} bytes", frame.len());
     }
-    let name = read.pointed().context("read the name of what the service serves")?;
+    let name = read
+        .pointed()
+        .context("read the name of what the service serves")?;
     Ok(String::from_utf8_lossy(name.trim_suffix(&[0])).into_owned())
 }
 
@@ -318,7 +377,8 @@ mod tests {
                 let points = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 let length = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
-                let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
                 assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
                 (flags, inside, bytes)
@@ -329,17 +389,28 @@ mod tests {
     #[test]
     fn nested_frames_point_to_the_structure_buffer_and_their_actual_offsets() {
         let mut m = Message::default();
-        m.structures(&[0; 64], 32, &[(16, b"binding"), (48, b"")]).unwrap();
+        m.structures(&[0; 64], 32, &[(16, b"binding"), (48, b"")])
+            .unwrap();
         assert_eq!(m.addresses.len(), 4);
-        let object = |i: usize| &m.data[m.addresses[i] as usize..m.addresses[i] as usize + ADDRESS_BYTES];
+        let object =
+            |i: usize| &m.data[m.addresses[i] as usize..m.addresses[i] as usize + ADDRESS_BYTES];
         for (i, offset) in [(2, 16), (3, 48)] {
             assert_eq!(u64::from_le_bytes(object(i)[24..32].try_into().unwrap()), 1);
-            assert_eq!(u64::from_le_bytes(object(i)[32..40].try_into().unwrap()), offset);
+            assert_eq!(
+                u64::from_le_bytes(object(i)[32..40].try_into().unwrap()),
+                offset
+            );
         }
         let pointer = u64::from_le_bytes(object(1)[8..16].try_into().unwrap());
         let structures = unsafe { std::slice::from_raw_parts(pointer as *const u8, 64) };
-        assert_eq!(u32::from_le_bytes(structures[24..28].try_into().unwrap()), 7);
-        assert_eq!(u32::from_le_bytes(structures[56..60].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(structures[24..28].try_into().unwrap()),
+            7
+        );
+        assert_eq!(
+            u32::from_le_bytes(structures[56..60].try_into().unwrap()),
+            0
+        );
         assert!(m.structures(&[0; 32], 32, &[(24, b"x")]).is_err());
         assert!(m.structures(&[0; 32], 0, &[]).is_err());
     }
@@ -348,7 +419,11 @@ mod tests {
     fn a_call_opens_with_the_interface_name_and_a_terminator() {
         let m = Message::call("a.b@1.0::IC");
         assert_eq!(&m.data[..11], b"a.b@1.0::IC");
-        assert_eq!(m.data.len(), 12, "the name, its terminator, and padding to four");
+        assert_eq!(
+            m.data.len(),
+            12,
+            "the name, its terminator, and padding to four"
+        );
         assert_eq!(m.data[11], 0);
         assert!(m.addresses.is_empty());
     }
@@ -358,9 +433,16 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.u32(7);
         m.u64(1 << 40);
-        assert_eq!(m.data.len(), 12 + 4 + 8, "a word is not moved to a boundary of its own");
+        assert_eq!(
+            m.data.len(),
+            12 + 4 + 8,
+            "a word is not moved to a boundary of its own"
+        );
         assert_eq!(u32::from_le_bytes(m.data[12..16].try_into().unwrap()), 7);
-        assert_eq!(u64::from_le_bytes(m.data[16..24].try_into().unwrap()), 1 << 40);
+        assert_eq!(
+            u64::from_le_bytes(m.data[16..24].try_into().unwrap()),
+            1 << 40
+        );
     }
 
     #[test]
@@ -371,11 +453,19 @@ mod tests {
         assert_eq!(parts.len(), 2, "the frame, then the bytes");
         assert_eq!(parts[0].0, 0, "the frame points inside nothing");
         assert_eq!(parts[0].2.len(), FRAME_BYTES);
-        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 3, "how many bytes there are");
+        assert_eq!(
+            u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()),
+            3,
+            "how many bytes there are"
+        );
         assert_eq!(parts[1].0, INSIDE_ANOTHER, "the bytes sit inside the frame");
         assert_eq!(parts[1].1, 0, "inside the first address of the call");
         assert_eq!(parts[1].2, vec![1, 2, 3]);
-        assert_eq!(m.pointed, FRAME_BYTES as u64 + WORD, "both rounded up to a word");
+        assert_eq!(
+            m.pointed,
+            FRAME_BYTES as u64 + WORD,
+            "both rounded up to a word"
+        );
     }
 
     #[test]
@@ -383,7 +473,11 @@ mod tests {
         let mut m = Message::call("a.b@1.0::IC");
         m.text("default");
         let parts = written(&m);
-        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 7, "the terminator is not counted");
+        assert_eq!(
+            u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()),
+            7,
+            "the terminator is not counted"
+        );
         assert_eq!(parts[1].2, b"default\0", "but it is carried");
     }
 
@@ -416,7 +510,11 @@ mod tests {
         let mut read = Answer::new(&[1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0]);
         assert!(read.bool().unwrap());
         assert!(!read.bool().unwrap());
-        assert_eq!(read.i32().unwrap(), 7, "what follows it starts four bytes on");
+        assert_eq!(
+            read.i32().unwrap(),
+            7,
+            "what follows it starts four bytes on"
+        );
         assert!(Answer::new(&[1, 0]).bool().is_err());
     }
 }

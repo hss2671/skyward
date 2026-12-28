@@ -20,11 +20,17 @@ enum EnterDoes {
 
 impl App {
     fn ed(&self) -> &Editor {
-        self.state.editor.as_ref().expect("the editor page shows a file")
+        self.state
+            .editor
+            .as_ref()
+            .expect("the editor page shows a file")
     }
 
     fn ed_mut(&mut self) -> &mut Editor {
-        self.state.editor.as_mut().expect("the editor page shows a file")
+        self.state
+            .editor
+            .as_mut()
+            .expect("the editor page shows a file")
     }
 
     /// Where the editor's card and what is under it sit, as the editor
@@ -35,8 +41,14 @@ impl App {
 
     fn keyboard_look(&self) -> KeyboardLook {
         let enter = self.ed().bar.as_ref().map(|bar| match bar {
-            EditBar::Find { field: editor::Field::Query, .. } => EnterDoes::Next,
-            EditBar::Find { field: editor::Field::With, .. } => EnterDoes::Replace,
+            EditBar::Find {
+                field: editor::Field::Query,
+                ..
+            } => EnterDoes::Next,
+            EditBar::Find {
+                field: editor::Field::With,
+                ..
+            } => EnterDoes::Replace,
             EditBar::Goto { .. } => EnterDoes::Go,
         });
         (self.ed().under(), self.state.layer, enter)
@@ -66,7 +78,11 @@ impl App {
     /// keyboard, which stays as it was.
     pub(super) fn refresh_text(&mut self) {
         let t = self.theme();
-        let keyboard = if self.ed().under() == Under::Nothing { 0.0 } else { widgets::keyboard_height(&t) };
+        let keyboard = if self.ed().under() == Under::Nothing {
+            0.0
+        } else {
+            widgets::keyboard_height(&t)
+        };
         self.refresh_rows(0, (t.m.h as f32 - keyboard).floor() as u32);
     }
 
@@ -94,7 +110,11 @@ impl App {
     pub(super) fn edit_typed(&mut self, cap: Cap) {
         let before = self.keyboard_look();
         let shifted = self.state.layer == Layer::Shifted;
-        let ed = self.state.editor.as_mut().expect("the editor page shows a file");
+        let ed = self
+            .state
+            .editor
+            .as_mut()
+            .expect("the editor page shows a file");
         let in_bar = ed.bar.is_some();
         let typed = match cap {
             Cap::Char(ch) if shifted => Some(Some(ch.to_ascii_uppercase())),
@@ -117,7 +137,13 @@ impl App {
                 }
                 Some(EnterDoes::Go) => self.go_to_line(),
             },
-            (None, Cap::Shift) => self.state.layer = if shifted { Layer::Letters } else { Layer::Shifted },
+            (None, Cap::Shift) => {
+                self.state.layer = if shifted {
+                    Layer::Letters
+                } else {
+                    Layer::Shifted
+                }
+            }
             (None, Cap::Show(shown)) => self.state.layer = shown,
             (None, _) => unreachable!("{cap:?} types a character"),
         }
@@ -136,7 +162,11 @@ impl App {
         self.close_menu();
         let before = self.keyboard_look();
         let mut said = None;
-        let ed = self.state.editor.as_mut().expect("the editor page shows a file");
+        let ed = self
+            .state
+            .editor
+            .as_mut()
+            .expect("the editor page shows a file");
         match part {
             EditPart::Key(key) => {
                 ed.bubble = false;
@@ -239,7 +269,9 @@ impl App {
         }
         let before = self.keyboard_look();
         let near = self.theme().m.dp(DOUBLE_TAP_DP);
-        let again = self.last_tap.filter(|&(at, tx, ty, ..)| now <= at + DOUBLE_TAP_MS && (x - tx).abs() <= near && (y - ty).abs() <= near);
+        let again = self.last_tap.filter(|&(at, tx, ty, ..)| {
+            now <= at + DOUBLE_TAP_MS && (x - tx).abs() <= near && (y - ty).abs() <= near
+        });
         let (row, col) = self.text_at(x, y);
         self.close_bar();
         let ed = self.ed_mut();
@@ -280,14 +312,23 @@ impl App {
         let before = self.keyboard_look();
         let l = self.editor_layout();
         let ed = self.ed_mut();
-        let (from, to) = ed.selection_spots().expect("a handle shows at an end of a selection");
+        let (from, to) = ed
+            .selection_spots()
+            .expect("a handle shows at an end of a selection");
         let (row, col) = if end { to } else { from };
         ed.grab(end);
         // The finger keeps as far from the middle of the row's end as it
         // came down, so the end does not jump under it.
-        let held = (l.text_x(ed) + col as f32 * l.cell, l.y0 + (row.saturating_sub(ed.top()) as f32 + 0.5) * l.pitch);
+        let held = (
+            l.text_x(ed) + col as f32 * l.cell,
+            l.y0 + (row.saturating_sub(ed.top()) as f32 + 0.5) * l.pitch,
+        );
         self.redraw_editor(before);
-        Drag::Handle { off: (x - held.0, y - held.1), at: (x, y), next: now + HANDLE_SCROLL_MS }
+        Drag::Handle {
+            off: (x - held.0, y - held.1),
+            at: (x, y),
+            next: now + HANDLE_SCROLL_MS,
+        }
     }
 
     /// The finger holding an end of the selection is at `at`: the end goes
@@ -334,7 +375,9 @@ impl App {
     /// page height `y` is, for a finger to drag the mark from there.
     pub(super) fn thumb_grab(&self, y: f32) -> f32 {
         let l = self.editor_layout();
-        let thumb = l.thumb(&self.theme(), self.ed()).expect("the mark is dragged while it shows");
+        let thumb = l
+            .thumb(&self.theme(), self.ed())
+            .expect("the mark is dragged while it shows");
         (y - thumb.y).clamp(0.0, thumb.h)
     }
 
@@ -364,19 +407,35 @@ mod tests {
     /// The editor on /tmp/a.txt holding `text`, as it opens: to be read.
     fn reading(f: &Fonts, text: &str) -> App {
         let mut app = App::new(Screen::Files, W, H, PPD);
-        app.set_files("/tmp".into(), Ok(vec![entry("a.txt", FileKind::File)]), LISTED);
-        app.text_opened(f, "/tmp/a.txt".into(), Ok(Some(text.as_bytes().to_vec())), 0);
+        app.set_files(
+            "/tmp".into(),
+            Ok(vec![entry("a.txt", FileKind::File)]),
+            LISTED,
+        );
+        app.text_opened(
+            f,
+            "/tmp/a.txt".into(),
+            Ok(Some(text.as_bytes().to_vec())),
+            0,
+        );
         app
     }
 
     /// Two hundred numbered lines.
     fn long() -> String {
-        (0..200).map(|n| format!("line {n} of the file\n")).collect()
+        (0..200)
+            .map(|n| format!("line {n} of the file\n"))
+            .collect()
     }
 
     /// What the page offers beside the selection or the cursor.
     fn offered(app: &mut App, f: &Fonts, i: &DeviceInfo) -> Vec<EditAct> {
-        let beside = [EditAct::Cut, EditAct::Copy, EditAct::Paste, EditAct::SelectAll];
+        let beside = [
+            EditAct::Cut,
+            EditAct::Copy,
+            EditAct::Paste,
+            EditAct::SelectAll,
+        ];
         let choice = |h: &Hit| match h.action {
             Action::Edit(EditPart::Do(act)) if beside.contains(&act) => Some(act),
             _ => None,
@@ -386,7 +445,9 @@ mod tests {
 
     /// The choices of the list open under the round button.
     fn listed(app: &mut App, f: &Fonts, i: &DeviceInfo) -> Vec<Action> {
-        app.frame(f, i).menu.as_ref().map_or_else(Vec::new, |menu| menu.hits.iter().map(|h| h.action).collect())
+        app.frame(f, i).menu.as_ref().map_or_else(Vec::new, |menu| {
+            menu.hits.iter().map(|h| h.action).collect()
+        })
     }
 
     fn selected(app: &App) -> Option<String> {
@@ -395,7 +456,14 @@ mod tests {
 
     /// Hold the text at column `col` of row `row` of the view from `now`
     /// until the word there is selected, and let go.
-    fn hold_text(app: &mut App, f: &Fonts, i: &DeviceInfo, row: usize, col: f32, now: u64) -> Vec<Effect> {
+    fn hold_text(
+        app: &mut App,
+        f: &Fonts,
+        i: &DeviceInfo,
+        row: usize,
+        col: f32,
+        now: u64,
+    ) -> Vec<Effect> {
         app.frame(f, i);
         let (x, y) = text_spot(app, row, col);
         app.touch(Touch::Down(0, x, y), f, now);
@@ -409,25 +477,56 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = reading(&f, "echo hello world\n");
         tap_text(&mut app, &f, &i, 0, 6.2, 5000);
-        assert_eq!((ed(&app).cursor(), selected(&app), ed(&app).keys), ((0, 6), None, true), "a tap puts the cursor down and brings the keyboard");
+        assert_eq!(
+            (ed(&app).cursor(), selected(&app), ed(&app).keys),
+            ((0, 6), None, true),
+            "a tap puts the cursor down and brings the keyboard"
+        );
         check_drawn(&mut app, &f, &i, 5100);
         tap_text(&mut app, &f, &i, 0, 6.2, 5200);
-        assert_eq!(selected(&app).as_deref(), Some("hello"), "a second tap soon after selects the word");
-        assert_eq!(offered(&mut app, &f, &i), [EditAct::Cut, EditAct::Copy, EditAct::SelectAll]);
+        assert_eq!(
+            selected(&app).as_deref(),
+            Some("hello"),
+            "a second tap soon after selects the word"
+        );
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [EditAct::Cut, EditAct::Copy, EditAct::SelectAll]
+        );
         let frame = app.frame(&f, &i);
         assert!(frame.caret.is_none(), "no cursor blinks in a selection");
-        let handles = frame.hits.iter().filter(|h| matches!(h.action, Action::Edit(EditPart::Handle(_)))).count();
+        let handles = frame
+            .hits
+            .iter()
+            .filter(|h| matches!(h.action, Action::Edit(EditPart::Handle(_))))
+            .count();
         assert_eq!(handles, 2, "each end has its handle");
         check_drawn(&mut app, &f, &i, 5300);
         tap_at(&mut app, &f, &i, act(EditAct::Copy), 6000);
         assert_eq!(app.state.text_clip.as_deref(), Some("hello"));
-        assert_eq!(offered(&mut app, &f, &i), [], "the choices go once one is taken");
-        assert_eq!((selected(&app).as_deref(), ed(&app).changed()), (Some("hello"), false), "what was copied stays selected, and the text is as it was");
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [],
+            "the choices go once one is taken"
+        );
+        assert_eq!(
+            (selected(&app).as_deref(), ed(&app).changed()),
+            (Some("hello"), false),
+            "what was copied stays selected, and the text is as it was"
+        );
         check_drawn(&mut app, &f, &i, 6100);
         tap_text(&mut app, &f, &i, 0, 40.0, 7000);
-        assert_eq!((ed(&app).cursor(), selected(&app)), ((0, 16), None), "a tap past the end of a line goes to its end");
+        assert_eq!(
+            (ed(&app).cursor(), selected(&app)),
+            ((0, 16), None),
+            "a tap past the end of a line goes to its end"
+        );
         tap_text(&mut app, &f, &i, 0, 40.0, 7200);
-        assert_eq!(offered(&mut app, &f, &i), [EditAct::Paste, EditAct::SelectAll], "a second tap where no word is offers what was copied");
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [EditAct::Paste, EditAct::SelectAll],
+            "a second tap where no word is offers what was copied"
+        );
         tap_at(&mut app, &f, &i, act(EditAct::Paste), 8000);
         assert_eq!(ed(&app).text(), "echo hello worldhello\n");
         check_drawn(&mut app, &f, &i, 8100);
@@ -453,18 +552,47 @@ mod tests {
         app.frame(&f, &i);
         let (x, y) = text_spot(&app, 0, 12.5);
         app.touch(Touch::Down(0, x, y), &f, 5000);
-        assert!(app.deadline(5000).is_some_and(|due| due <= 5000 + LONG_PRESS_MS), "the page wakes to see the finger still there");
+        assert!(
+            app.deadline(5000)
+                .is_some_and(|due| due <= 5000 + LONG_PRESS_MS),
+            "the page wakes to see the finger still there"
+        );
         assert!(app.tick(5000 + LONG_PRESS_MS - 1).is_empty());
         assert_eq!(selected(&app), None);
-        assert_eq!(app.tick(5000 + LONG_PRESS_MS), vec![Effect::Haptic], "the motor taps as the word is taken");
-        assert_eq!((selected(&app).as_deref(), ed(&app).keys), (Some("world"), false));
+        assert_eq!(
+            app.tick(5000 + LONG_PRESS_MS),
+            vec![Effect::Haptic],
+            "the motor taps as the word is taken"
+        );
+        assert_eq!(
+            (selected(&app).as_deref(), ed(&app).keys),
+            (Some("world"), false)
+        );
         app.touch(Touch::Up(0), &f, 5600);
-        assert_eq!((selected(&app).as_deref(), ed(&app).keys), (Some("world"), false), "lifting leaves it selected and the page as it was");
-        assert_eq!(offered(&mut app, &f, &i), [EditAct::Cut, EditAct::Copy, EditAct::SelectAll]);
+        assert_eq!(
+            (selected(&app).as_deref(), ed(&app).keys),
+            (Some("world"), false),
+            "lifting leaves it selected and the page as it was"
+        );
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [EditAct::Cut, EditAct::Copy, EditAct::SelectAll]
+        );
         check_drawn(&mut app, &f, &i, 5700);
         tap_at(&mut app, &f, &i, act(EditAct::Cut), 6000);
-        assert_eq!((ed(&app).text().as_str(), app.state.text_clip.as_deref(), selected(&app)), ("echo hello \n", Some("world"), None));
-        assert_eq!(app.frame(&f, &i).second, Some((widgets::Glyph::Done, Action::SaveText)), "cut, there is something to save");
+        assert_eq!(
+            (
+                ed(&app).text().as_str(),
+                app.state.text_clip.as_deref(),
+                selected(&app)
+            ),
+            ("echo hello \n", Some("world"), None)
+        );
+        assert_eq!(
+            app.frame(&f, &i).second,
+            Some((widgets::Glyph::Done, Action::SaveText)),
+            "cut, there is something to save"
+        );
         check_drawn(&mut app, &f, &i, 6100);
         // A finger that moves before then scrolls, and selects nothing.
         let mut app = reading(&f, &long());
@@ -492,22 +620,54 @@ mod tests {
         let l = app.editor_layout();
         let (x, y) = spot(&mut app, &f, &i, Action::Edit(EditPart::Handle(true)));
         app.touch(Touch::Down(0, x, y), &f, 2000);
-        assert_eq!(offered(&mut app, &f, &i), [], "a handle held, the choices stand aside");
-        app.touch(Touch::Move(0, x + 3.0 * l.cell, y + 2.0 * l.pitch), &f, 2020);
-        assert_eq!(ed(&app).selection(), Some(((2, 0), (4, 7))), "the end goes where the finger takes it");
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [],
+            "a handle held, the choices stand aside"
+        );
+        app.touch(
+            Touch::Move(0, x + 3.0 * l.cell, y + 2.0 * l.pitch),
+            &f,
+            2020,
+        );
+        assert_eq!(
+            ed(&app).selection(),
+            Some(((2, 0), (4, 7))),
+            "the end goes where the finger takes it"
+        );
         check_drawn(&mut app, &f, &i, 2030);
         assert!(app.tick(2500).is_empty());
-        assert_eq!(selected(&app).map(|text| text.len()), Some(19 + 19 + 7), "and held within the card it stays");
+        assert_eq!(
+            selected(&app).map(|text| text.len()),
+            Some(19 + 19 + 7),
+            "and held within the card it stays"
+        );
         app.touch(Touch::Up(0), &f, 2600);
-        assert_eq!(offered(&mut app, &f, &i), [EditAct::Cut, EditAct::Copy, EditAct::SelectAll], "let go, the choices come back");
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [EditAct::Cut, EditAct::Copy, EditAct::SelectAll],
+            "let go, the choices come back"
+        );
         // The start does not go onto the end: it stops beside it.
         let (x, y) = spot(&mut app, &f, &i, Action::Edit(EditPart::Handle(false)));
         app.touch(Touch::Down(0, x, y), &f, 3000);
-        app.touch(Touch::Move(0, x + 7.0 * l.cell, y + 2.0 * l.pitch), &f, 3020);
+        app.touch(
+            Touch::Move(0, x + 7.0 * l.cell, y + 2.0 * l.pitch),
+            &f,
+            3020,
+        );
         app.touch(Touch::Up(0), &f, 3100);
-        assert_eq!(ed(&app).selection(), Some(((2, 0), (4, 7))), "a place that would leave nothing selected is not taken");
+        assert_eq!(
+            ed(&app).selection(),
+            Some(((2, 0), (4, 7))),
+            "a place that would leave nothing selected is not taken"
+        );
         app.touch(Touch::Down(0, x, y), &f, 3200);
-        app.touch(Touch::Move(0, x + 5.0 * l.cell, y + 2.0 * l.pitch), &f, 3220);
+        app.touch(
+            Touch::Move(0, x + 5.0 * l.cell, y + 2.0 * l.pitch),
+            &f,
+            3220,
+        );
         app.touch(Touch::Up(0), &f, 3300);
         assert_eq!(ed(&app).selection(), Some(((4, 5), (4, 7))));
         // Held under the last row, the end takes a row more every so often.
@@ -524,7 +684,11 @@ mod tests {
         assert_eq!(ed(&app).top(), 3, "the text scrolls under the finger");
         let (from, to) = ed(&app).selection().expect("it stays selected");
         assert_eq!(from, (4, 5));
-        assert!((l.rows + 1..l.rows + 3).contains(&to.0), "and the end stays over the finger, on the last rows in view: line {}", to.0);
+        assert!(
+            (l.rows + 1..l.rows + 3).contains(&to.0),
+            "and the end stays over the finger, on the last rows in view: line {}",
+            to.0
+        );
         check_drawn(&mut app, &f, &i, 4000 + 3 * HANDLE_SCROLL_MS);
         app.touch(Touch::Up(0), &f, 5000);
         assert!(app.tick(6000).is_empty());
@@ -535,16 +699,29 @@ mod tests {
     fn the_mark_at_the_cards_edge_is_dragged_through_a_long_file() {
         let (f, i) = (fonts(), info());
         let mut app = reading(&f, "short\n");
-        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Edit(EditPart::Thumb)), "a file all in view has no mark to drag");
+        assert!(
+            !app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|h| h.action == Action::Edit(EditPart::Thumb)),
+            "a file all in view has no mark to drag"
+        );
         let mut app = reading(&f, &long());
         let l = app.editor_layout();
         let last = ed(&app).total() - ed(&app).view();
         let (x, y) = spot(&mut app, &f, &i, Action::Edit(EditPart::Thumb));
         app.touch(Touch::Down(0, x, y), &f, 1000);
         app.touch(Touch::Move(0, x, y + l.card.h / 2.0), &f, 1020);
-        assert_eq!(app.state.held, [Action::Edit(EditPart::Thumb)], "the mark shows held");
+        assert_eq!(
+            app.state.held,
+            [Action::Edit(EditPart::Thumb)],
+            "the mark shows held"
+        );
         let half = ed(&app).top();
-        assert!(half > last / 3 && half < last, "half way down the card is far into the file: {half} of {last}");
+        assert!(
+            half > last / 3 && half < last,
+            "half way down the card is far into the file: {half} of {last}"
+        );
         check_drawn(&mut app, &f, &i, 1030);
         app.touch(Touch::Move(0, x, H as f32 - 1.0), &f, 1040);
         assert_eq!(ed(&app).top(), last, "at the bottom, the end of the file");
@@ -552,7 +729,11 @@ mod tests {
         assert_eq!(ed(&app).top(), 0, "and at the top its start");
         app.touch(Touch::Move(0, x, y + l.card.h / 2.0), &f, 1080);
         app.touch(Touch::Up(0), &f, 1100);
-        assert_eq!((ed(&app).top(), ed(&app).cursor(), ed(&app).keys), (half, (0, 0), false), "let go, the view stays and no cursor is put down");
+        assert_eq!(
+            (ed(&app).top(), ed(&app).cursor(), ed(&app).keys),
+            (half, (0, 0), false),
+            "let go, the view stays and no cursor is put down"
+        );
         assert_eq!(app.state.held, []);
         assert!(app.tick(3000).is_empty());
         assert_eq!(ed(&app).top(), half, "the view does not glide on");
@@ -563,22 +744,55 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = reading(&f, "a\nb\n");
         assert!(tap(&mut app, &f, &i, act(EditAct::Menu)).is_empty());
-        assert_eq!(listed(&mut app, &f, &i), [EditAct::Find, EditAct::Goto, EditAct::SelectAll].map(act));
+        assert_eq!(
+            listed(&mut app, &f, &i),
+            [EditAct::Find, EditAct::Goto, EditAct::SelectAll].map(act)
+        );
         assert!(press(&mut app, Key::Back, 1000).is_empty());
-        assert_eq!((app.screen(), listed(&mut app, &f, &i)), (Screen::Editor, Vec::new()), "back closes the list and leaves nothing");
+        assert_eq!(
+            (app.screen(), listed(&mut app, &f, &i)),
+            (Screen::Editor, Vec::new()),
+            "back closes the list and leaves nothing"
+        );
         tap(&mut app, &f, &i, act(EditAct::Menu));
         tap_text(&mut app, &f, &i, 1, 0.5, 2000);
-        assert_eq!((listed(&mut app, &f, &i), ed(&app).keys, ed(&app).cursor()), (Vec::new(), false, (0, 0)), "a finger elsewhere closes it and does nothing more");
+        assert_eq!(
+            (listed(&mut app, &f, &i), ed(&app).keys, ed(&app).cursor()),
+            (Vec::new(), false, (0, 0)),
+            "a finger elsewhere closes it and does nothing more"
+        );
         tap(&mut app, &f, &i, act(EditAct::Menu));
         tap_at(&mut app, &f, &i, act(EditAct::SelectAll), 3000);
-        assert_eq!((selected(&app).as_deref(), listed(&mut app, &f, &i)), (Some("a\nb\n"), Vec::new()), "a choice taken closes it");
-        assert_eq!(offered(&mut app, &f, &i), [EditAct::Cut, EditAct::Copy], "with all of it selected there is no more to select");
+        assert_eq!(
+            (selected(&app).as_deref(), listed(&mut app, &f, &i)),
+            (Some("a\nb\n"), Vec::new()),
+            "a choice taken closes it"
+        );
+        assert_eq!(
+            offered(&mut app, &f, &i),
+            [EditAct::Cut, EditAct::Copy],
+            "with all of it selected there is no more to select"
+        );
         check_drawn(&mut app, &f, &i, 3100);
         tap_at(&mut app, &f, &i, act(EditAct::Copy), 4000);
         tap_at(&mut app, &f, &i, act(EditAct::Menu), 5000);
-        assert_eq!(listed(&mut app, &f, &i), [EditAct::Find, EditAct::Goto, EditAct::SelectAll, EditAct::Paste].map(act), "what was copied can be put in");
+        assert_eq!(
+            listed(&mut app, &f, &i),
+            [
+                EditAct::Find,
+                EditAct::Goto,
+                EditAct::SelectAll,
+                EditAct::Paste
+            ]
+            .map(act),
+            "what was copied can be put in"
+        );
         tap_at(&mut app, &f, &i, act(EditAct::Paste), 6000);
-        assert_eq!(ed(&app).text(), "a\nb\n", "over all of the text, the text itself");
+        assert_eq!(
+            ed(&app).text(),
+            "a\nb\n",
+            "over all of the text, the text itself"
+        );
         // What was copied is kept for the next file.
         tap_back(&mut app, &f, &i, 7000);
         tap(&mut app, &f, &i, Action::LeaveEditor { save: false });
@@ -596,42 +810,95 @@ mod tests {
         let reading_rows = app.editor_layout().rows;
         tap(&mut app, &f, &i, act(EditAct::Menu));
         tap_at(&mut app, &f, &i, act(EditAct::Find), 1000);
-        assert_eq!(ed(&app).under(), Under::Keys, "the bar stands over the keyboard");
+        assert_eq!(
+            ed(&app).under(),
+            Under::Keys,
+            "the bar stands over the keyboard"
+        );
         assert!(app.editor_layout().rows < reading_rows);
-        assert!(app.frame(&f, &i).caret.is_some(), "the cursor is in the bar");
-        assert!(!app.frame(&f, &i).hits.iter().any(|h| matches!(h.action, Action::Edit(EditPart::Key(_)))), "in place of the editor's keys");
+        assert!(
+            app.frame(&f, &i).caret.is_some(),
+            "the cursor is in the bar"
+        );
+        assert!(
+            !app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|h| matches!(h.action, Action::Edit(EditPart::Key(_)))),
+            "in place of the editor's keys"
+        );
         check_drawn(&mut app, &f, &i, 1100);
         type_text(&mut app, &f, &i, "two");
-        assert_eq!(ed(&app).hits(), [(0, 4, 7), (1, 0, 3), (2, 0, 3)], "small letters find capitals too");
-        assert_eq!((ed(&app).hit_selected(), ed(&app).changed()), (Some(0), false), "the first match is selected as it is typed");
+        assert_eq!(
+            ed(&app).hits(),
+            [(0, 4, 7), (1, 0, 3), (2, 0, 3)],
+            "small letters find capitals too"
+        );
+        assert_eq!(
+            (ed(&app).hit_selected(), ed(&app).changed()),
+            (Some(0), false),
+            "the first match is selected as it is typed"
+        );
         check_drawn(&mut app, &f, &i, 1200);
         tap_at(&mut app, &f, &i, Action::Type(Cap::Enter), 2000);
         assert_eq!(ed(&app).hit_selected(), Some(1), "Enter goes to the next");
         tap_at(&mut app, &f, &i, act(EditAct::Next), 2100);
         tap_at(&mut app, &f, &i, act(EditAct::Next), 2200);
-        assert_eq!(ed(&app).hit_selected(), Some(0), "and round from the last to the first");
+        assert_eq!(
+            ed(&app).hit_selected(),
+            Some(0),
+            "and round from the last to the first"
+        );
         tap_at(&mut app, &f, &i, act(EditAct::Prev), 2300);
         assert_eq!(ed(&app).hit_selected(), Some(2));
         tap_at(&mut app, &f, &i, act(EditAct::Next), 2400);
-        tap_at(&mut app, &f, &i, act(EditAct::Into(editor::Field::With)), 3000);
+        tap_at(
+            &mut app,
+            &f,
+            &i,
+            act(EditAct::Into(editor::Field::With)),
+            3000,
+        );
         type_text(&mut app, &f, &i, "x");
-        assert_eq!((ed(&app).hits().len(), ed(&app).text().as_str()), (3, "one two\ntwo three\nTWO\n"), "what to put in place is typed without looking again");
+        assert_eq!(
+            (ed(&app).hits().len(), ed(&app).text().as_str()),
+            (3, "one two\ntwo three\nTWO\n"),
+            "what to put in place is typed without looking again"
+        );
         tap_at(&mut app, &f, &i, Action::Type(Cap::Enter), 4000);
-        assert_eq!((ed(&app).text().as_str(), ed(&app).hit_selected()), ("one x\ntwo three\nTWO\n", Some(0)), "Enter there replaces the match and goes on");
+        assert_eq!(
+            (ed(&app).text().as_str(), ed(&app).hit_selected()),
+            ("one x\ntwo three\nTWO\n", Some(0)),
+            "Enter there replaces the match and goes on"
+        );
         check_drawn(&mut app, &f, &i, 4100);
         tap_at(&mut app, &f, &i, act(EditAct::ReplaceAll), 5000);
-        assert_eq!((ed(&app).text().as_str(), toast(&app)), ("one x\nx three\nx\n", Some("已替换 2 处")));
+        assert_eq!(
+            (ed(&app).text().as_str(), toast(&app)),
+            ("one x\nx three\nx\n", Some("已替换 2 处"))
+        );
         assert_eq!(ed(&app).hits(), []);
         app.toast = None;
         tap_at(&mut app, &f, &i, act(EditAct::ReplaceAll), 5500);
         assert_eq!(toast(&app), None, "with nothing found, nothing is said");
         tap_at(&mut app, &f, &i, act(EditAct::CloseBar), 6000);
-        assert_eq!((ed(&app).bar.is_none(), ed(&app).keys), (true, true), "closed, the editor's keys stand there again");
+        assert_eq!(
+            (ed(&app).bar.is_none(), ed(&app).keys),
+            (true, true),
+            "closed, the editor's keys stand there again"
+        );
         check_drawn(&mut app, &f, &i, 6100);
         tap_at(&mut app, &f, &i, key(EditKey::Undo), 7000);
-        assert_eq!(ed(&app).text(), "one x\ntwo three\nTWO\n", "all that was replaced at once comes back at once");
+        assert_eq!(
+            ed(&app).text(),
+            "one x\ntwo three\nTWO\n",
+            "all that was replaced at once comes back at once"
+        );
         tap_at(&mut app, &f, &i, key(EditKey::Undo), 7100);
-        assert_eq!((ed(&app).text().as_str(), ed(&app).changed()), ("one two\ntwo three\nTWO\n", false));
+        assert_eq!(
+            (ed(&app).text().as_str(), ed(&app).changed()),
+            ("one two\ntwo three\nTWO\n", false)
+        );
         tap_at(&mut app, &f, &i, key(EditKey::Redo), 7200);
         assert_eq!(ed(&app).text(), "one x\ntwo three\nTWO\n");
         // The key of the editor's rows opens the bar on the word selected.
@@ -639,10 +906,16 @@ mod tests {
         tap_text(&mut app, &f, &i, 1, 5.5, 8100);
         assert_eq!(selected(&app).as_deref(), Some("three"));
         tap_at(&mut app, &f, &i, key(EditKey::Find), 9000);
-        assert_eq!((ed(&app).hits(), ed(&app).hit_selected()), ([(1, 4, 9)].as_slice(), Some(0)));
+        assert_eq!(
+            (ed(&app).hits(), ed(&app).hit_selected()),
+            ([(1, 4, 9)].as_slice(), Some(0))
+        );
         // A tap on the text closes it and puts the cursor down.
         tap_text(&mut app, &f, &i, 0, 0.2, 10000);
-        assert_eq!((ed(&app).bar.is_none(), ed(&app).cursor(), selected(&app)), (true, (0, 0), None));
+        assert_eq!(
+            (ed(&app).bar.is_none(), ed(&app).cursor(), selected(&app)),
+            (true, (0, 0), None)
+        );
     }
 
     #[test]
@@ -651,27 +924,46 @@ mod tests {
         let mut app = reading(&f, &long());
         tap(&mut app, &f, &i, act(EditAct::Menu));
         tap_at(&mut app, &f, &i, act(EditAct::Goto), 1000);
-        assert_eq!((ed(&app).under(), app.state.layer), (Under::Line, Layer::Digits), "the keyboard comes up on its digits under the bar");
+        assert_eq!(
+            (ed(&app).under(), app.state.layer),
+            (Under::Line, Layer::Digits),
+            "the keyboard comes up on its digits under the bar"
+        );
         check_drawn(&mut app, &f, &i, 1100);
         tap_at(&mut app, &f, &i, Action::Type(Cap::Enter), 1200);
         assert!(ed(&app).bar.is_some(), "with no number typed the bar stays");
         type_text(&mut app, &f, &i, "150");
         check_drawn(&mut app, &f, &i, 1300);
         tap_at(&mut app, &f, &i, Action::Type(Cap::Enter), 2000);
-        assert_eq!((ed(&app).at(), ed(&app).bar.is_none(), app.state.layer), ((149, 0), true, Layer::Letters), "Enter goes there and the letters come back");
+        assert_eq!(
+            (ed(&app).at(), ed(&app).bar.is_none(), app.state.layer),
+            ((149, 0), true, Layer::Letters),
+            "Enter goes there and the letters come back"
+        );
         let (row, top, view) = (ed(&app).cursor().0, ed(&app).top(), ed(&app).view());
-        assert!((top..top + view).contains(&row), "the line is in view: row {row} of {top} and {view} more");
+        assert!(
+            (top..top + view).contains(&row),
+            "the line is in view: row {row} of {top} and {view} more"
+        );
         assert!(ed(&app).keys, "ready to be typed on");
         check_drawn(&mut app, &f, &i, 2100);
         tap_at(&mut app, &f, &i, act(EditAct::Menu), 3000);
         tap_at(&mut app, &f, &i, act(EditAct::Goto), 3100);
         type_text(&mut app, &f, &i, "999");
         tap_at(&mut app, &f, &i, act(EditAct::Go), 4000);
-        assert_eq!(ed(&app).at(), (200, 0), "a number past the last line is the last line");
+        assert_eq!(
+            ed(&app).at(),
+            (200, 0),
+            "a number past the last line is the last line"
+        );
         tap_at(&mut app, &f, &i, act(EditAct::Menu), 5000);
         tap_at(&mut app, &f, &i, act(EditAct::Goto), 5100);
         tap_at(&mut app, &f, &i, act(EditAct::CloseBar), 5200);
-        assert_eq!((ed(&app).bar.is_none(), app.state.layer, ed(&app).at()), (true, Layer::Letters, (200, 0)), "closed, nothing moves");
+        assert_eq!(
+            (ed(&app).bar.is_none(), app.state.layer, ed(&app).at()),
+            (true, Layer::Letters, (200, 0)),
+            "closed, nothing moves"
+        );
     }
 
     #[test]
@@ -683,29 +975,74 @@ mod tests {
         type_text(&mut app, &f, &i, "to");
         assert_eq!(ed(&app).hits(), []);
         let fields = |app: &App| match &ed(app).bar {
-            Some(EditBar::Find { query, with, field, .. }) => (query.clone(), with.clone(), *field),
+            Some(EditBar::Find {
+                query, with, field, ..
+            }) => (query.clone(), with.clone(), *field),
             other => panic!("the bar that finds is open: {other:?}"),
         };
         // A letter put in between two typed is looked for at once.
         let (query, ..) = fields(&app);
-        tap_place(&mut app, &f, &i, act(EditAct::Into(editor::Field::Query)), &query, 1, 2000);
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            act(EditAct::Into(editor::Field::Query)),
+            &query,
+            1,
+            2000,
+        );
         assert_eq!(fields(&app).0.caret(), 1);
         check_drawn(&mut app, &f, &i, 2100);
         type_text(&mut app, &f, &i, "w");
-        assert_eq!((fields(&app).0.as_str(), ed(&app).hits()), ("two", [(0, 4, 7), (1, 0, 3), (2, 0, 3)].as_slice()));
+        assert_eq!(
+            (fields(&app).0.as_str(), ed(&app).hits()),
+            ("two", [(0, 4, 7), (1, 0, 3), (2, 0, 3)].as_slice())
+        );
         // The field that replaces takes the keyboard and the cursor by
         // one tap, and gives them back by another.
-        tap_at(&mut app, &f, &i, act(EditAct::Into(editor::Field::With)), 3000);
+        tap_at(
+            &mut app,
+            &f,
+            &i,
+            act(EditAct::Into(editor::Field::With)),
+            3000,
+        );
         type_text(&mut app, &f, &i, "next");
         let (_, with, _) = fields(&app);
-        tap_place(&mut app, &f, &i, act(EditAct::Into(editor::Field::With)), &with, 0, 3100);
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            act(EditAct::Into(editor::Field::With)),
+            &with,
+            0,
+            3100,
+        );
         tap_at(&mut app, &f, &i, Action::Type(Cap::Backspace), 3200);
         type_text(&mut app, &f, &i, "a");
-        assert_eq!((fields(&app).1.as_str(), fields(&app).2), ("anext", editor::Field::With));
+        assert_eq!(
+            (fields(&app).1.as_str(), fields(&app).2),
+            ("anext", editor::Field::With)
+        );
         let (query, ..) = fields(&app);
-        tap_place(&mut app, &f, &i, act(EditAct::Into(editor::Field::Query)), &query, 3, 4000);
+        tap_place(
+            &mut app,
+            &f,
+            &i,
+            act(EditAct::Into(editor::Field::Query)),
+            &query,
+            3,
+            4000,
+        );
         tap_at(&mut app, &f, &i, Action::Type(Cap::Backspace), 4100);
-        assert_eq!((fields(&app).0.as_str(), fields(&app).0.caret(), fields(&app).2), ("tw", 2, editor::Field::Query));
+        assert_eq!(
+            (
+                fields(&app).0.as_str(),
+                fields(&app).0.caret(),
+                fields(&app).2
+            ),
+            ("tw", 2, editor::Field::Query)
+        );
         check_drawn(&mut app, &f, &i, 4200);
         tap_at(&mut app, &f, &i, act(EditAct::CloseBar), 5000);
         // The number of a line is typed into the one field of its bar.
@@ -724,7 +1061,11 @@ mod tests {
         type_text(&mut app, &f, &i, "2");
         assert_eq!(number(&app), "23");
         tap_at(&mut app, &f, &i, Action::Type(Cap::Enter), 8000);
-        assert_eq!(ed(&app).at(), (3, 0), "a number past the last line is the last line");
+        assert_eq!(
+            ed(&app).at(),
+            (3, 0),
+            "a number past the last line is the last line"
+        );
     }
 
     #[test]
@@ -734,17 +1075,40 @@ mod tests {
         tap_text(&mut app, &f, &i, 0, 0.0, 1000);
         tap_at(&mut app, &f, &i, key(EditKey::Find), 2000);
         tap_at(&mut app, &f, &i, act(EditAct::Menu), 3000);
-        let open = |app: &App| (app.screen(), ed(app).menu, ed(app).bar.is_some(), ed(app).keys);
+        let open = |app: &App| {
+            (
+                app.screen(),
+                ed(app).menu,
+                ed(app).bar.is_some(),
+                ed(app).keys,
+            )
+        };
         assert_eq!(open(&app), (Screen::Editor, true, true, true));
         press(&mut app, Key::Back, 4000);
-        assert_eq!(open(&app), (Screen::Editor, false, true, true), "the list first");
+        assert_eq!(
+            open(&app),
+            (Screen::Editor, false, true, true),
+            "the list first"
+        );
         press(&mut app, Key::Back, 5000);
-        assert_eq!(open(&app), (Screen::Editor, false, false, true), "then the bar");
+        assert_eq!(
+            open(&app),
+            (Screen::Editor, false, false, true),
+            "then the bar"
+        );
         press(&mut app, Key::Back, 6000);
-        assert_eq!(open(&app), (Screen::Editor, false, false, false), "then the keyboard");
+        assert_eq!(
+            open(&app),
+            (Screen::Editor, false, false, false),
+            "then the keyboard"
+        );
         check_drawn(&mut app, &f, &i, 6100);
         press(&mut app, Key::Back, 7000);
-        assert_eq!((app.screen(), &app.state.editor), (Screen::Files, &None), "and then a file not changed is left");
+        assert_eq!(
+            (app.screen(), &app.state.editor),
+            (Screen::Files, &None),
+            "and then a file not changed is left"
+        );
     }
 
     #[test]
@@ -755,9 +1119,15 @@ mod tests {
         tap_text(&mut app, &f, &i, 30, 2.2, 1000);
         assert_eq!(ed(&app).cursor(), (30, 2));
         let (top, view) = (ed(&app).top(), ed(&app).view());
-        assert!((top..top + view).contains(&30), "the text scrolls to keep the cursor over the keyboard: {top} and {view} more");
+        assert!(
+            (top..top + view).contains(&30),
+            "the text scrolls to keep the cursor over the keyboard: {top} and {view} more"
+        );
         tap_at(&mut app, &f, &i, key(EditKey::HideKeys), 2000);
-        assert_eq!((ed(&app).keys, ed(&app).view(), ed(&app).cursor()), (false, reading_rows, (30, 2)));
+        assert_eq!(
+            (ed(&app).keys, ed(&app).view(), ed(&app).cursor()),
+            (false, reading_rows, (30, 2))
+        );
         check_drawn(&mut app, &f, &i, 2100);
     }
 
@@ -767,43 +1137,107 @@ mod tests {
         let mut app = in_sdcard(&f, &i);
         tap(&mut app, &f, &i, Action::OpenFolderMenu);
         assert!(tap(&mut app, &f, &i, Action::NewFile).is_empty());
-        assert_eq!((app.screen(), app.state.new_name.as_str(), app.state.folder_menu), (Screen::NewFile, "", false));
+        assert_eq!(
+            (
+                app.screen(),
+                app.state.new_name.as_str(),
+                app.state.folder_menu
+            ),
+            (Screen::NewFile, "", false)
+        );
         assert_eq!(&*app.frame(&f, &i).title, "新建文件");
-        for (name, why) in [("", "请输入名称"), ("..", "名称不能为\".\"或\"..\""), ("a/b", "名称不能包含\"/\""), ("DCIM", "该文件夹中已有\"DCIM\"")] {
+        for (name, why) in [
+            ("", "请输入名称"),
+            ("..", "名称不能为\".\"或\"..\""),
+            ("a/b", "名称不能包含\"/\""),
+            ("DCIM", "该文件夹中已有\"DCIM\""),
+        ] {
             app.state.new_name = name.into();
             app.toast = None;
             app.refresh();
-            assert!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty(), "{name:?} makes nothing");
-            assert_eq!((app.screen(), toast(&app)), (Screen::NewFile, Some(why)), "{name:?}");
+            assert!(
+                tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty(),
+                "{name:?} makes nothing"
+            );
+            assert_eq!(
+                (app.screen(), toast(&app)),
+                (Screen::NewFile, Some(why)),
+                "{name:?}"
+            );
         }
         app.state.new_name = "run.sh".into();
         app.refresh();
-        let make = Effect::MakeFile { into: "/sdcard".into(), name: "run.sh".into() };
+        let make = Effect::MakeFile {
+            into: "/sdcard".into(),
+            name: "run.sh".into(),
+        };
         assert_eq!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)), vec![make]);
-        assert_eq!(app.screen(), Screen::NewFile, "the page stays until it hears how that went");
+        assert_eq!(
+            app.screen(),
+            Screen::NewFile,
+            "the page stays until it hears how that went"
+        );
         for (refused, why) in [
             (FolderRefused::Taken, "该文件夹中已有\"run.sh\""),
             (FolderRefused::ReadOnly, "此位置为只读，无法新建文件"),
-            (FolderRefused::Failed("make /sdcard/run.sh: No space left on device (os error 28)".into()), "新建文件失败：make /sdcard/run.sh: No space left on device (os error 28)"),
+            (
+                FolderRefused::Failed(
+                    "make /sdcard/run.sh: No space left on device (os error 28)".into(),
+                ),
+                "新建文件失败：make /sdcard/run.sh: No space left on device (os error 28)",
+            ),
         ] {
             app.toast = None;
             app.file_made(&f, Err(refused), 0);
-            assert_eq!((app.screen(), toast(&app), &app.state.editor), (Screen::NewFile, Some(why), &None), "the name can be typed again");
+            assert_eq!(
+                (app.screen(), toast(&app), &app.state.editor),
+                (Screen::NewFile, Some(why), &None),
+                "the name can be typed again"
+            );
         }
         app.toast = None;
-        app.set_files("/sdcard".into(), Ok(vec![entry("DCIM", folder(2)), entry("a.zip", FileKind::File), entry("run.sh", FileKind::File)]), LISTED);
+        app.set_files(
+            "/sdcard".into(),
+            Ok(vec![
+                entry("DCIM", folder(2)),
+                entry("a.zip", FileKind::File),
+                entry("run.sh", FileKind::File),
+            ]),
+            LISTED,
+        );
         app.file_made(&f, Ok("run.sh".into()), 1000);
         assert_eq!((app.screen(), toast(&app)), (Screen::Editor, None));
-        assert_eq!((ed(&app).path.as_str(), ed(&app).text().as_str(), ed(&app).keys, ed(&app).changed()), ("/sdcard/run.sh", "", true, false));
-        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Type(Cap::Enter)), "the keyboard is up to write it");
+        assert_eq!(
+            (
+                ed(&app).path.as_str(),
+                ed(&app).text().as_str(),
+                ed(&app).keys,
+                ed(&app).changed()
+            ),
+            ("/sdcard/run.sh", "", true, false)
+        );
+        assert!(
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|h| h.action == Action::Type(Cap::Enter)),
+            "the keyboard is up to write it"
+        );
         check_drawn(&mut app, &f, &i, 2000);
         type_text(&mut app, &f, &i, "ls");
         tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        let saving = vec![Effect::SaveText { path: "/sdcard/run.sh".into(), bytes: b"ls\n".to_vec() }];
+        let saving = vec![Effect::SaveText {
+            path: "/sdcard/run.sh".into(),
+            bytes: b"ls\n".to_vec(),
+        }];
         assert_eq!(tap(&mut app, &f, &i, Action::SaveText), saving);
         app.text_saved(Ok(()), 3000);
         press(&mut app, Key::Back, 4000);
         press(&mut app, Key::Back, 5000);
-        assert_eq!(app.screen(), Screen::Files, "the page it was named on is gone");
+        assert_eq!(
+            app.screen(),
+            Screen::Files,
+            "the page it was named on is gone"
+        );
     }
 }

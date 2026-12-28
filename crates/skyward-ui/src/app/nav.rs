@@ -26,17 +26,34 @@ impl App {
     pub(super) fn snapshot_turn(&mut self, back: bool) -> Option<Turn> {
         let view = self.shown.take()?;
         let w = self.pane_w();
-        let mut left = self.backdrop.take().filter(|c| c.w == w && c.h == self.h).unwrap_or_else(|| Canvas::new(w, self.h));
+        let mut left = self
+            .backdrop
+            .take()
+            .filter(|c| c.w == w && c.h == self.h)
+            .unwrap_or_else(|| Canvas::new(w, self.h));
         // The `<` comes up with the finger, before its page goes.
-        let view = View { pressing: None, ..view };
+        let view = View {
+            pressing: None,
+            ..view
+        };
         let t = self.theme();
         self.paint_page(&mut left, &t, None, &view);
         // A page left within the first frames of sliding in, before it was
         // drawn across, shows its colour where it was not drawn yet.
         if let Some(fr) = self.frame.as_ref().filter(|_| self.cols < w) {
-            left.fill_rect(self.cols as f32, 0.0, (w - self.cols) as f32, self.h as f32, fr.bg);
+            left.fill_rect(
+                self.cols as f32,
+                0.0,
+                (w - self.cols) as f32,
+                self.h as f32,
+                fr.bg,
+            );
         }
-        Some(Turn { back, left, spring: None })
+        Some(Turn {
+            back,
+            left,
+            spring: None,
+        })
     }
 
     /// The page shown gives way to another, opened over it or, `back`, gone
@@ -49,7 +66,9 @@ impl App {
             return;
         }
         self.end_turn();
-        let Some(turn) = self.snapshot_turn(back) else { return };
+        let Some(turn) = self.snapshot_turn(back) else {
+            return;
+        };
         self.turn = Some(turn);
         self.dirty = true;
     }
@@ -70,7 +89,13 @@ impl App {
         // The home page is the page shown, or the one under the search.
         let home = self.stack.len() - if into { 1 } else { 2 };
         // On the way down the keyboard goes with the search page's frame.
-        let keyboard = if into { None } else { self.frame.as_ref().map(|fr| keyboard_strip(&self.theme(), fr)) };
+        let keyboard = if into {
+            None
+        } else {
+            self.frame
+                .as_ref()
+                .map(|fr| keyboard_strip(&self.theme(), fr))
+        };
         self.morph = Some(Morph {
             into,
             spring: Spring::new(now, (q - target) * 1000.0, speed * 1000.0, MORPH_PERIOD),
@@ -89,10 +114,37 @@ impl App {
     /// In the file manager, back climbs a folder until it reaches the root,
     /// and in a place, until it reaches the place's top.
     pub(super) fn back(&mut self, now: u64) -> Vec<Effect> {
+        self.back_from(now, true)
+    }
+
+    /// Go home through each page's exit checks, skipping folder traversal.
+    pub(super) fn home_key(&mut self, now: u64) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        while self.stack.len() > self.min_stack() {
+            let depth = self.stack.len();
+            fx.extend(self.back_from(now, false));
+            if self.stack.len() >= depth {
+                return fx;
+            }
+        }
+        if self.split_active() {
+            let screen = self.screen();
+            if screen != Screen::About && self.try_leave(screen, false, now, &mut fx) {
+                self.go_home();
+            }
+        }
+        fx
+    }
+
+    fn back_from(&mut self, now: u64, climb: bool) -> Vec<Effect> {
         let mut fx = Vec::new();
         if self.split_active() && self.stack.len() <= 2 {
             if self.screen() == Screen::Search {
-                let prev = self.split.as_mut().and_then(|sp| sp.before_search.take()).unwrap_or(Screen::About);
+                let prev = self
+                    .split
+                    .as_mut()
+                    .and_then(|sp| sp.before_search.take())
+                    .unwrap_or(Screen::About);
                 *self.top_mut() = (prev, 0.0, Focus::Unset);
                 if let Some(sp) = &mut self.split {
                     sp.key_pane = Pane::Sidebar;
@@ -109,12 +161,14 @@ impl App {
         if self.stack.len() <= 1 {
             return fx;
         }
-        let morph = !self.split_active() && self.screen() == Screen::Search && self.stack[self.stack.len() - 2].0 == Screen::Home;
+        let morph = !self.split_active()
+            && self.screen() == Screen::Search
+            && self.stack[self.stack.len() - 2].0 == Screen::Home;
         if morph {
             self.start_morph(false, now);
         }
         let left = self.screen();
-        if !self.try_leave(left, true, now, &mut fx) {
+        if !self.try_leave(left, climb, now, &mut fx) {
             return fx;
         }
         if !morph {
@@ -133,8 +187,12 @@ impl App {
         match self.screen() {
             Screen::Modules if self.state.data.storage_open() => fx.push(Effect::ReadModules),
             Screen::Restore => fx.push(self.find_backups()),
-            s @ (Screen::Wipe | Screen::FactoryReset) if left != Screen::FactoryReset => fx.extend(self.arrive_at(s)),
-            Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
+            s @ (Screen::Wipe | Screen::FactoryReset) if left != Screen::FactoryReset => {
+                fx.extend(self.arrive_at(s))
+            }
+            Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => {
+                fx.push(Effect::ReadFilesystems)
+            }
             _ => {}
         }
         fx
@@ -144,7 +202,13 @@ impl App {
     /// When `climb` is true, in-page sub-navigation (`Files`, `Choose`,
     /// `WlanAdd`) steps up one level instead of leaving; returns `false` when
     /// leaving is blocked or handled in place.
-    pub(super) fn try_leave(&mut self, screen: Screen, climb: bool, now: u64, fx: &mut Vec<Effect>) -> bool {
+    pub(super) fn try_leave(
+        &mut self,
+        screen: Screen,
+        climb: bool,
+        now: u64,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
         let l = self.state.lang;
         match screen {
             Screen::Mount => self.state.mount_failure = None,
@@ -160,7 +224,9 @@ impl App {
                 self.state.system_pick = None;
                 self.state.asking_delete = false;
             }
-            Screen::Files if self.state.file_serve_selecting && self.state.files.path == "/sdcard" => {
+            Screen::Files
+                if self.state.file_serve_selecting && self.state.files.path == "/sdcard" =>
+            {
                 fx.extend(self.act(Action::ServeCancel, now));
                 return false;
             }
@@ -201,7 +267,11 @@ impl App {
             // with changes not saved is left only from the page that asks
             // what to do with them, which opens over the editor.
             Screen::Editor => {
-                let ed = self.state.editor.as_ref().expect("the editor page shows a file");
+                let ed = self
+                    .state
+                    .editor
+                    .as_ref()
+                    .expect("the editor page shows a file");
                 let (menu, bar, keys, changed) = (ed.menu, ed.bar.is_some(), ed.keys, ed.changed());
                 if climb && menu {
                     self.close_menu();
@@ -242,7 +312,13 @@ impl App {
                 self.state.adding = None;
                 self.state.password.clear();
             }
-            Screen::ModuleInstall if self.state.module_job.as_ref().is_some_and(|job| job.running) => {
+            Screen::ModuleInstall
+                if self
+                    .state
+                    .module_job
+                    .as_ref()
+                    .is_some_and(|job| job.running) =>
+            {
                 self.say(l.pick(WAIT_OR_STOP), now);
                 return false;
             }
@@ -254,7 +330,12 @@ impl App {
                 self.state.job = None;
             }
             Screen::Relabel => {
-                if self.state.relabel.as_ref().is_some_and(|j| j.outcome.is_none()) {
+                if self
+                    .state
+                    .relabel
+                    .as_ref()
+                    .is_some_and(|j| j.outcome.is_none())
+                {
                     self.say(l.pick(WAIT_OR_STOP), now);
                     return false;
                 }
@@ -264,7 +345,12 @@ impl App {
             // partition may hold another filesystem, and what is to be done
             // to it is chosen afresh.
             Screen::PartWork => {
-                if self.state.part_work.as_ref().is_some_and(|w| w.outcome.is_none()) {
+                if self
+                    .state
+                    .part_work
+                    .as_ref()
+                    .is_some_and(|w| w.outcome.is_none())
+                {
                     self.say(l.pick(texts::toast::back::WAIT), now);
                     return false;
                 }
@@ -279,7 +365,13 @@ impl App {
             Screen::BackupName => self.state.naming = None,
             // The page stays while Skyward is updated: once downloaded, the
             // build is written at once, which nothing may cut short.
-            Screen::SkywardUpdate => match self.state.skyward_job.as_ref().filter(|j| j.outcome.is_none()).map(|j| j.stage) {
+            Screen::SkywardUpdate => match self
+                .state
+                .skyward_job
+                .as_ref()
+                .filter(|j| j.outcome.is_none())
+                .map(|j| j.stage)
+            {
                 Some(Some(SkywardStage::Write { .. })) => {
                     self.say(l.pick(texts::toast::back::WRITING), now);
                     return false;
@@ -292,10 +384,18 @@ impl App {
             },
             // A restore that has begun writing cannot be stopped.
             Screen::BackupJob => {
-                let job = self.state.backup_job.as_ref().expect("the backup page shows work");
+                let job = self
+                    .state
+                    .backup_job
+                    .as_ref()
+                    .expect("the backup page shows work");
                 if job.outcome.is_none() {
                     let writing = job.restore && job.at.is_some_and(|a| !a.checking);
-                    let said = if writing { texts::toast::back::RESTORING } else { WAIT_OR_STOP };
+                    let said = if writing {
+                        texts::toast::back::RESTORING
+                    } else {
+                        WAIT_OR_STOP
+                    };
                     self.say(l.pick(said), now);
                     return false;
                 }
@@ -307,7 +407,10 @@ impl App {
             match self.state.install {
                 // Checking a signature only reads the package, and stops
                 // when the page is left.
-                Install::Checking { stage: Some(Stage::Signature { .. }), .. } => {
+                Install::Checking {
+                    stage: Some(Stage::Signature { .. }),
+                    ..
+                } => {
                     self.state.install = Install::Ending;
                     fx.push(Effect::Cancel);
                 }
@@ -347,7 +450,9 @@ impl App {
                 }
                 // Rescue waits on for the computer's next command until
                 // its page is left.
-                Install::Finished { .. } | Install::Wiped(_) if self.state.source == Source::Rescue => {
+                Install::Finished { .. } | Install::Wiped(_)
+                    if self.state.source == Source::Rescue =>
+                {
                     self.state.install = Install::Ending;
                     fx.push(Effect::Cancel);
                 }
@@ -368,7 +473,11 @@ impl App {
     /// how it learns which control a user's screen lock is answered with.
     pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
         match s {
-            Screen::Modules | Screen::ModuleInfo | Screen::ModuleInstall if self.state.data.storage_open() => vec![Effect::ReadModules],
+            Screen::Modules | Screen::ModuleInfo | Screen::ModuleInstall
+                if self.state.data.storage_open() =>
+            {
+                vec![Effect::ReadModules]
+            }
             Screen::ModuleSearch => {
                 self.state.layer = Layer::Letters;
                 self.state.module_page = 0;
@@ -385,7 +494,10 @@ impl App {
             Screen::Wipe | Screen::FactoryReset => {
                 let systems = self.state.dual_boot.then_some(Effect::ReadSystems);
                 let measure = self.measure_wipe();
-                std::iter::once(self.find_backups()).chain(systems).chain(std::iter::once(measure)).collect()
+                std::iter::once(self.find_backups())
+                    .chain(systems)
+                    .chain(std::iter::once(measure))
+                    .collect()
             }
             Screen::Logs => vec![Effect::ReadLogSources],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],
@@ -406,12 +518,17 @@ impl App {
                     Vec::new()
                 }
             }
-            Screen::Decrypt if matches!(self.state.data, Data::Closed | Data::Failed(_)) => self.open_data(),
+            Screen::Decrypt if matches!(self.state.data, Data::Closed | Data::Failed(_)) => {
+                self.open_data()
+            }
             // As the stock updater does, the page asks the update server as
             // it opens, once a network is joined and nothing has been heard.
             Screen::Update => {
                 let mut fx = vec![Effect::ReadUpdate];
-                if self.state.update_server && matches!(self.state.check, Check::Idle | Check::Failed(_)) && self.state.online() {
+                if self.state.update_server
+                    && matches!(self.state.check, Check::Idle | Check::Failed(_))
+                    && self.state.online()
+                {
                     self.state.check = Check::Asking;
                     fx.push(Effect::CheckUpdate);
                 }
@@ -419,12 +536,21 @@ impl App {
             }
             // Skyward's own page asks GitHub the same way.
             Screen::SkywardUpdate
-                if matches!(self.state.skyward_check, SkywardCheck::Idle | SkywardCheck::Failed(_)) && self.state.online() =>
+                if matches!(
+                    self.state.skyward_check,
+                    SkywardCheck::Idle | SkywardCheck::Failed(_)
+                ) && self.state.online() =>
             {
                 self.state.skyward_check = SkywardCheck::Asking;
                 vec![Effect::CheckSkyward]
             }
-            Screen::Wlan if self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On) => {
+            Screen::Wlan
+                if self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .is_some_and(|w| w.power == Power::On) =>
+            {
                 vec![Effect::ScanWlan]
             }
             _ => Vec::new(),
@@ -446,7 +572,25 @@ mod tests {
         tap_back(&mut app, &f, &i, 0);
         assert_eq!(app.screen(), Screen::Home);
         app.key(Key::Back, 0);
-        assert_eq!(app.screen(), Screen::Home, "back on the first page stays there");
+        assert_eq!(
+            app.screen(),
+            Screen::Home,
+            "back on the first page stays there"
+        );
+    }
+
+    #[test]
+    fn the_home_key_leaves_nested_pages_but_cannot_interrupt_a_write() {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.push(Screen::Settings);
+        app.push(Screen::About);
+        press(&mut app, Key::Home, 0);
+        assert_eq!(app.screen(), Screen::Home);
+
+        app.push(Screen::Installing);
+        app.state.install = Install::Wiping;
+        assert!(press(&mut app, Key::Home, 1).is_empty());
+        assert_eq!(app.screen(), Screen::Installing);
     }
 
     #[test]
@@ -489,7 +633,10 @@ mod tests {
             check_slide(&mid, &mount, &home, y, slid(false, 50));
         }
         let (front, _, _) = slid(false, 50);
-        assert!((front as f32 / W as f32 - 0.728).abs() < 0.01, "about three quarters of the way in after 50 ms: {front}");
+        assert!(
+            (front as f32 / W as f32 - 0.728).abs() < 0.01,
+            "about three quarters of the way in after 50 ms: {front}"
+        );
 
         tap_back(&mut app, &f, &i, 4000);
         assert_eq!(app.screen(), Screen::Home);
@@ -501,7 +648,13 @@ mod tests {
         assert!(app.turn.is_none());
         let home = shot(&c);
         for y in [H / 3, H / 2, H - 200] {
-            check_slide(&first, &mount, &home, y, (0, W / 4, ((1.0 - BEHIND_DIM) * 256.0).round() as u32));
+            check_slide(
+                &first,
+                &mount,
+                &home,
+                y,
+                (0, W / 4, ((1.0 - BEHIND_DIM) * 256.0).round() as u32),
+            );
             check_slide(&mid, &mount, &home, y, slid(true, 60));
         }
     }
@@ -523,9 +676,21 @@ mod tests {
         let (front, behind, keep) = slid(false, 50);
         let at = |c: &Canvas, x: u32, y: u32| c.data[((y * W + x) * 4) as usize] as u32;
         let y = H - 3;
-        assert_eq!(at(&mid, front + 5, y), (at(&home, front + 5 + behind, y) * keep) >> 8, "the corner's tip shows the page behind");
-        assert_eq!(at(&mid, front + 140, y), at(&mount, 140, y), "past the corner's curve the page in front is whole");
-        assert_eq!(at(&mid, front + 5, H / 2), at(&mount, 5, H / 2), "between the corners its edge is straight");
+        assert_eq!(
+            at(&mid, front + 5, y),
+            (at(&home, front + 5 + behind, y) * keep) >> 8,
+            "the corner's tip shows the page behind"
+        );
+        assert_eq!(
+            at(&mid, front + 140, y),
+            at(&mount, 140, y),
+            "past the corner's curve the page in front is whole"
+        );
+        assert_eq!(
+            at(&mid, front + 5, H / 2),
+            at(&mount, 5, H / 2),
+            "between the corners its edge is straight"
+        );
     }
 
     #[test]
@@ -550,7 +715,13 @@ mod tests {
 
     #[test]
     fn every_unfinished_entry_now_opens_its_page() {
-        let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
+        let (f, i) = (
+            fonts(),
+            DeviceInfo {
+                slot: Some(Slot::B),
+                ..info()
+            },
+        );
         let routes: [(Screen, Screen); 13] = [
             (Screen::Home, Screen::Search),
             (Screen::Home, Screen::Backup),

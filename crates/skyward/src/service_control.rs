@@ -38,6 +38,12 @@ impl Control {
         self.state.lock().expect("service control poisoned").stopped = true;
     }
 
+    #[cfg(feature = "wifi")]
+    pub fn with_pid<T>(&self, inspect: impl FnOnce(u32) -> T) -> Option<T> {
+        let state = self.state.lock().expect("service control poisoned");
+        state.pid.map(inspect)
+    }
+
     pub fn signal(&self, send: impl FnOnce(u32) -> io::Result<()>) -> io::Result<()> {
         let state = self.state.lock().expect("service control poisoned");
         if let Some(pid) = state.pid {
@@ -60,7 +66,7 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
     use std::thread;
 
     #[test]
@@ -78,10 +84,11 @@ mod tests {
         assert!(!c.wait(Duration::ZERO));
         c.finish();
         assert!(c.wait(Duration::ZERO));
-        assert!(c
-            .launch::<()>(|| panic!("must not respawn"))
-            .unwrap()
-            .is_none());
+        assert!(
+            c.launch::<()>(|| panic!("must not respawn"))
+                .unwrap()
+                .is_none()
+        );
         c.signal(|_| panic!("must not signal an exited child"))
             .unwrap();
     }
@@ -120,9 +127,10 @@ mod tests {
     #[test]
     fn spawn_error_does_not_leave_a_phantom_child() {
         let c = Control::default();
-        assert!(c
-            .launch::<()>(|| Err(io::Error::other("spawn failed")))
-            .is_err());
+        assert!(
+            c.launch::<()>(|| Err(io::Error::other("spawn failed")))
+                .is_err()
+        );
         c.stop();
         assert!(c.wait(Duration::ZERO));
     }

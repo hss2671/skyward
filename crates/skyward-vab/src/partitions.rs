@@ -1,8 +1,8 @@
 use crate::snapshots::{self, Merge, SnapshotStatus, Snapshots};
-use crate::{snapshot_state, MergeStatus, Slot, SnapshotState, METADATA};
-use anyhow::{ensure, Context, Result};
-use skyward_block::{devnum, dm, mount, BY_NAME};
-use skyward_lp::{Extent, Metadata, Partition, ATTR_DISABLED};
+use crate::{METADATA, MergeStatus, Slot, SnapshotState, snapshot_state};
+use anyhow::{Context, Result, ensure};
+use skyward_block::{BY_NAME, devnum, dm, mount};
+use skyward_lp::{ATTR_DISABLED, Extent, Metadata, Partition};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,7 +46,13 @@ fn block_devices(md: &Metadata, super_dev: &Path) -> Result<Vec<(u32, u32)>> {
     md.block_devices
         .iter()
         .enumerate()
-        .map(|(i, d)| if i == 0 { devnum(super_dev) } else { devnum(Path::new(BY_NAME).join(&d.partition_name)) })
+        .map(|(i, d)| {
+            if i == 0 {
+                devnum(super_dev)
+            } else {
+                devnum(Path::new(BY_NAME).join(&d.partition_name))
+            }
+        })
         .collect()
 }
 
@@ -55,7 +61,15 @@ pub(crate) fn targets(p: &Partition, devices: &[(u32, u32)]) -> Vec<dm::Target> 
     p.extents
         .iter()
         .map(|e| match *e {
-            Extent::Linear { sectors, device, sector } => dm::Target::Linear { sectors, device: devices[device], offset: sector },
+            Extent::Linear {
+                sectors,
+                device,
+                sector,
+            } => dm::Target::Linear {
+                sectors,
+                device: devices[device],
+                offset: sector,
+            },
             Extent::Zero { sectors } => dm::Target::Zero { sectors },
         })
         .collect()
@@ -72,11 +86,19 @@ fn map_and_mount(p: &Partition, devices: &[(u32, u32)], slot: Slot) -> Result<Mo
     let device = dm::create(&p.name, &targets(p, devices), true)?;
     let mount_point = mount_point(base(p, slot));
     let mounted = (|| -> Result<String> {
-        fs::create_dir_all(&mount_point).with_context(|| format!("create {}", mount_point.display()))?;
-        Ok(mount::mount_ro_over(&device, &mount_point).with_context(|| format!("mount {}", p.name))?.to_string())
+        fs::create_dir_all(&mount_point)
+            .with_context(|| format!("create {}", mount_point.display()))?;
+        Ok(mount::mount_ro_over(&device, &mount_point)
+            .with_context(|| format!("mount {}", p.name))?
+            .to_string())
     })();
     match mounted {
-        Ok(filesystem) => Ok(Mounted { partition: p.name.clone(), device, mount_point, filesystem }),
+        Ok(filesystem) => Ok(Mounted {
+            partition: p.name.clone(),
+            device,
+            mount_point,
+            filesystem,
+        }),
         Err(e) => Err(match dm::remove(&p.name) {
             Ok(()) => e,
             Err(r) => e.context(format!("removing {} afterwards failed too: {r:#}", p.name)),
@@ -89,7 +111,11 @@ fn map_and_mount(p: &Partition, devices: &[(u32, u32)], slot: Slot) -> Result<Mo
 fn slot_partitions(md: &Metadata, slot: Slot) -> Vec<&Partition> {
     md.partitions
         .iter()
-        .filter(|p| p.name.ends_with(slot.suffix()) && !p.extents.is_empty() && p.attributes & ATTR_DISABLED == 0)
+        .filter(|p| {
+            p.name.ends_with(slot.suffix())
+                && !p.extents.is_empty()
+                && p.attributes & ATTR_DISABLED == 0
+        })
         .collect()
 }
 
@@ -101,7 +127,10 @@ fn base(p: &Partition, slot: Slot) -> &str {
 /// since a snapshotted partition reads correctly only through its snapshot.
 fn ensure_no_snapshot() -> Result<()> {
     let state = snapshot_state()?;
-    ensure!(state == SnapshotState::None, "an update snapshot is outstanding ({state:?})");
+    ensure!(
+        state == SnapshotState::None,
+        "an update snapshot is outstanding ({state:?})"
+    );
     Ok(())
 }
 
@@ -126,13 +155,19 @@ pub fn mount_partitions(slot: Slot) -> Result<Mounts> {
     };
 
     let shown = mounted_partitions(slot)?;
-    let mut mounts = Mounts { partitions: Vec::new(), damaged: md.damaged.clone() };
+    let mut mounts = Mounts {
+        partitions: Vec::new(),
+        damaged: md.damaged.clone(),
+    };
     for p in slot_partitions(&md, slot) {
         if let Some(m) = shown.iter().find(|m| m.partition == p.name) {
             mounts.partitions.push(m.clone());
             continue;
         }
-        let mounted = match through.map(|s| Ok::<_, anyhow::Error>((s, s.live(p)?))).transpose()? {
+        let mounted = match through
+            .map(|s| Ok::<_, anyhow::Error>((s, s.live(p)?)))
+            .transpose()?
+        {
             Some((s, Some(status))) => mount_snapshot(s, &md, &devices, p, &status, slot)?,
             _ => map_and_mount(p, &devices, slot)?,
         };
@@ -156,7 +191,9 @@ pub fn start_merge(slot: Slot, tell: &dyn Fn(MergeStatus) -> Result<()>) -> Resu
 /// none.
 pub fn snapshots_mapped(slot: Slot) -> Result<bool> {
     let md = skyward_lp::read(&super_device(), slot.number())?;
-    let Some(snaps) = Snapshots::lock(false)? else { return Ok(false) };
+    let Some(snaps) = Snapshots::lock(false)? else {
+        return Ok(false);
+    };
     if !snaps.needed(slot)? {
         return Ok(false);
     }
@@ -184,7 +221,14 @@ pub fn check_merge(slot: Slot, tell: &dyn Fn(MergeStatus) -> Result<()>) -> Resu
 
 /// Map partition `p` through its snapshot `status` and mount it read-only;
 /// a snapshot that does not mount is taken apart again.
-fn mount_snapshot(snaps: &Snapshots, md: &Metadata, devices: &[(u32, u32)], p: &Partition, status: &SnapshotStatus, slot: Slot) -> Result<Mounted> {
+fn mount_snapshot(
+    snaps: &Snapshots,
+    md: &Metadata,
+    devices: &[(u32, u32)],
+    p: &Partition,
+    status: &SnapshotStatus,
+    slot: Slot,
+) -> Result<Mounted> {
     let device = snapshots::map_snapshot(snaps, md, devices, p, status)?;
     mount_mapped(p, device, slot)
 }
@@ -194,14 +238,25 @@ fn mount_snapshot(snaps: &Snapshots, md: &Metadata, devices: &[(u32, u32)], p: &
 fn mount_mapped(p: &Partition, device: PathBuf, slot: Slot) -> Result<Mounted> {
     let mount_point = mount_point(base(p, slot));
     let mounted = (|| -> Result<String> {
-        fs::create_dir_all(&mount_point).with_context(|| format!("create {}", mount_point.display()))?;
-        Ok(mount::mount_ro_over(&device, &mount_point).with_context(|| format!("mount {}", p.name))?.to_string())
+        fs::create_dir_all(&mount_point)
+            .with_context(|| format!("create {}", mount_point.display()))?;
+        Ok(mount::mount_ro_over(&device, &mount_point)
+            .with_context(|| format!("mount {}", p.name))?
+            .to_string())
     })();
     match mounted {
-        Ok(filesystem) => Ok(Mounted { partition: p.name.clone(), device, mount_point, filesystem }),
+        Ok(filesystem) => Ok(Mounted {
+            partition: p.name.clone(),
+            device,
+            mount_point,
+            filesystem,
+        }),
         Err(e) => Err(match snapshots::unmap_snapshot(&p.name) {
             Ok(()) => e,
-            Err(r) => e.context(format!("taking {} apart afterwards failed too: {r:#}", p.name)),
+            Err(r) => e.context(format!(
+                "taking {} apart afterwards failed too: {r:#}",
+                p.name
+            )),
         }),
     }
 }
@@ -210,14 +265,20 @@ fn mount_mapped(p: &Partition, device: PathBuf, slot: Slot) -> Result<Mounted> {
 /// `vendor`), in the order super lists them, whether or not they are mounted.
 pub fn slot_bases(slot: Slot) -> Result<Vec<String>> {
     let md = skyward_lp::read(&super_device(), slot.number())?;
-    Ok(slot_partitions(&md, slot).into_iter().map(|p| base(p, slot).to_string()).collect())
+    Ok(slot_partitions(&md, slot)
+        .into_iter()
+        .map(|p| base(p, slot).to_string())
+        .collect())
 }
 
 /// The slot's logical partitions by base name with the bytes each holds, in
 /// the order super lists them.
 pub fn slot_sizes(slot: Slot) -> Result<Vec<(String, u64)>> {
     let md = skyward_lp::read(&super_device(), slot.number())?;
-    Ok(slot_partitions(&md, slot).into_iter().map(|p| (base(p, slot).to_string(), bytes(p))).collect())
+    Ok(slot_partitions(&md, slot)
+        .into_iter()
+        .map(|p| (base(p, slot).to_string(), bytes(p)))
+        .collect())
 }
 
 /// One of the slot's logical partitions mapped whole under a name of its
@@ -238,9 +299,16 @@ pub fn map_whole(slot: Slot, base_name: &str, name: &str, readonly: bool) -> Res
     let md = skyward_lp::read(&super_dev, slot.number())?;
     let devices = block_devices(&md, &super_dev)?;
     let full = format!("{base_name}{}", slot.suffix());
-    let p = slot_partitions(&md, slot).into_iter().find(|p| p.name == full).with_context(|| format!("super holds no {full}"))?;
+    let p = slot_partitions(&md, slot)
+        .into_iter()
+        .find(|p| p.name == full)
+        .with_context(|| format!("super holds no {full}"))?;
     let device = dm::create(name, &targets(p, &devices), readonly)?;
-    Ok(Whole { name: name.into(), device, size: bytes(p) })
+    Ok(Whole {
+        name: name.into(),
+        device,
+        size: bytes(p),
+    })
 }
 
 /// Remove a mapping [`map_whole`] made.
@@ -253,7 +321,12 @@ pub fn unmap_whole(whole: &Whole) -> Result<()> {
 /// can be written into.
 pub fn slot_names(slot: Slot) -> Result<Vec<String>> {
     let md = skyward_lp::read(&super_device(), slot.number())?;
-    Ok(md.partitions.iter().filter_map(|p| p.name.strip_suffix(slot.suffix())).map(str::to_string).collect())
+    Ok(md
+        .partitions
+        .iter()
+        .filter_map(|p| p.name.strip_suffix(slot.suffix()))
+        .map(str::to_string)
+        .collect())
 }
 
 /// The logical partitions [`slot_names`] lists for the slot, each with the
@@ -261,8 +334,13 @@ pub fn slot_names(slot: Slot) -> Result<Vec<String>> {
 /// free, as far as its group may grow.
 pub fn slot_rooms(slot: Slot) -> Result<Vec<(String, u64)>> {
     let md = skyward_lp::read(&super_device(), slot.number())?;
-    let named = md.partitions.iter().filter_map(|p| Some((p, p.name.strip_suffix(slot.suffix())?)));
-    named.map(|(p, base)| Ok((base.to_string(), md.room(&p.name)?))).collect()
+    let named = md
+        .partitions
+        .iter()
+        .filter_map(|p| Some((p, p.name.strip_suffix(slot.suffix())?)));
+    named
+        .map(|(p, base)| Ok((base.to_string(), md.room(&p.name)?)))
+        .collect()
 }
 
 /// A logical partition [`remake`] readied for an image, mapped writable as
@@ -304,9 +382,17 @@ fn remake_on(super_dev: &Path, slot: Slot, base_name: &str, bytes: u64) -> Resul
     let mapped = dm::status(&name)?;
     if let Some(device) = mapped {
         let points = mount::points_of(device)?;
-        ensure!(points.is_empty(), "{name} is mounted on {}, and is written only once it is off", points[0].display());
+        ensure!(
+            points.is_empty(),
+            "{name} is mounted on {}, and is written only once it is off",
+            points[0].display()
+        );
     }
-    let before = md.partition(&name).with_context(|| format!("super holds no {name}"))?.extents.clone();
+    let before = md
+        .partition(&name)
+        .with_context(|| format!("super holds no {name}"))?
+        .extents
+        .clone();
     md.resize(&name, bytes)?;
     let p = md.partition(&name).expect("resizing keeps the partition");
     if p.extents != before {
@@ -320,7 +406,12 @@ fn remake_on(super_dev: &Path, slot: Slot, base_name: &str, bytes: u64) -> Resul
             (PathBuf::from(format!("/dev/block/dm-{minor}")), Some(table))
         }
     };
-    Ok(Remade { name, device, size: p.bytes(), held })
+    Ok(Remade {
+        name,
+        device,
+        size: p.bytes(),
+        held,
+    })
 }
 
 /// Take away the mapping [`remake`] made once the image is written; one
@@ -408,7 +499,9 @@ pub fn mount_one(slot: Slot, base_name: &str) -> Result<Mounted> {
         _ => None,
     };
     match status {
-        Some(_) if dm::status(&name)?.is_some() => mount_mapped(p, Path::new("/dev/block").join(dm_node(&name)?), slot),
+        Some(_) if dm::status(&name)?.is_some() => {
+            mount_mapped(p, Path::new("/dev/block").join(dm_node(&name)?), slot)
+        }
         Some((s, status)) => mount_snapshot(s, &md, &devices, p, &status, slot),
         None => map_and_mount(p, &devices, slot),
     }
@@ -425,7 +518,9 @@ fn dm_node(name: &str) -> Result<String> {
 /// it reads through a snapshot, the snapshot's own devices too. A partition
 /// that is not mapped is left as it is.
 fn unmap(name: &str, point: &Path) -> Result<()> {
-    let Some(dev) = dm::status(name)? else { return Ok(()) };
+    let Some(dev) = dm::status(name)? else {
+        return Ok(());
+    };
     if mount::visible(point)?.is_some_and(|v| v.device == dev) {
         mount::umount_over(point)?;
     }
@@ -456,18 +551,30 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
     for entry in fs::read_dir("/sys/block").context("read /sys/block")? {
         let entry = entry?;
         let node = entry.file_name().to_string_lossy().into_owned();
-        let Some(minor) = node.strip_prefix("dm-") else { continue };
+        let Some(minor) = node.strip_prefix("dm-") else {
+            continue;
+        };
         let name_file = entry.path().join("dm/name");
-        let name = fs::read_to_string(&name_file).with_context(|| format!("read {}", name_file.display()))?;
+        let name = fs::read_to_string(&name_file)
+            .with_context(|| format!("read {}", name_file.display()))?;
         let name = name.trim();
-        let Some(base) = name.strip_suffix(slot.suffix()) else { continue };
+        let Some(base) = name.strip_suffix(slot.suffix()) else {
+            continue;
+        };
         let device = Path::new("/dev/block").join(&node);
         let mount_point = mount_point(base);
-        let Some(shown) = mount::visible(&mount_point)? else { continue };
+        let Some(shown) = mount::visible(&mount_point)? else {
+            continue;
+        };
         if shown.device != devnum(&device)? {
             continue;
         }
-        let m = Mounted { partition: name.to_string(), device, mount_point, filesystem: shown.filesystem };
+        let m = Mounted {
+            partition: name.to_string(),
+            device,
+            mount_point,
+            filesystem: shown.filesystem,
+        };
         found.push((minor.parse::<u32>()?, m));
     }
     found.sort_by_key(|(minor, _)| *minor);
@@ -514,8 +621,15 @@ mod tests {
     use std::io::{Read, Seek, SeekFrom, Write};
 
     fn run(program: &str, args: &[&str]) -> String {
-        let out = std::process::Command::new(program).args(args).output().unwrap();
-        assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -549,17 +663,28 @@ mod tests {
         let slot = current_slot().unwrap().expect("an A/B phone");
         let real = super_device();
         let md = skyward_lp::read(&real, slot.number()).unwrap();
-        let head = read_at(&real, 0, (md.block_devices[0].first_logical_sector * 512) as usize);
+        let head = read_at(
+            &real,
+            0,
+            (md.block_devices[0].first_logical_sector * 512) as usize,
+        );
         let file = std::env::temp_dir().join(format!("skyward-super-{}.img", std::process::id()));
         let mut copy = fs::File::create(&file).unwrap();
         copy.write_all(&head).unwrap();
         copy.set_len(md.block_devices[0].size).unwrap();
         drop(copy);
-        let device = PathBuf::from(run("/system/bin/losetup", &["-f", "--show", file.to_str().unwrap()]));
+        let device = PathBuf::from(run(
+            "/system/bin/losetup",
+            &["-f", "--show", file.to_str().unwrap()],
+        ));
 
         // A name of its own, which nothing the recovery mapped has.
         let mut md = skyward_lp::read(&device, slot.number()).unwrap();
-        let taken = md.partitions.iter().position(|p| p.name == format!("vendor_dlkm{}", slot.suffix())).expect("super lists vendor_dlkm");
+        let taken = md
+            .partitions
+            .iter()
+            .position(|p| p.name == format!("vendor_dlkm{}", slot.suffix()))
+            .expect("super lists vendor_dlkm");
         let name = format!("scratch{}", slot.suffix());
         md.partitions[taken].name = name.clone();
         skyward_lp::write(&device, &md, &[slot.number()]).unwrap();
@@ -568,23 +693,44 @@ mod tests {
         // Smaller: it gives up its last sectors, and is mapped anew.
         let small = image(8 << 20, 0x5a);
         let remade = remake_on(&device, slot, "scratch", small.len() as u64 - 100).unwrap();
-        assert_eq!((remade.name.as_str(), remade.size), (name.as_str(), 8 << 20));
+        assert_eq!(
+            (remade.name.as_str(), remade.size),
+            (name.as_str(), 8 << 20)
+        );
         assert_eq!(skyward_block::size_bytes(&remade.device).unwrap(), 8 << 20);
         write_whole(&remade.device, &small);
-        let Extent::Linear { sector, .. } = md.partitions[taken].extents[0] else { panic!("its first extent lies on super") };
-        assert_eq!(read_at(&device, sector * 512, small.len()), small, "what is written to it lies where its first extent is");
+        let Extent::Linear { sector, .. } = md.partitions[taken].extents[0] else {
+            panic!("its first extent lies on super")
+        };
+        assert_eq!(
+            read_at(&device, sector * 512, small.len()),
+            small,
+            "what is written to it lies where its first extent is"
+        );
         settle(&remade).unwrap();
-        assert!(dm::status(&name).unwrap().is_none(), "a mapping made for the image goes with it");
+        assert!(
+            dm::status(&name).unwrap().is_none(),
+            "a mapping made for the image goes with it"
+        );
         for number in [0, 1] {
             let written = skyward_lp::read(&device, number).unwrap();
-            assert_eq!(written.partition(&name).unwrap().bytes(), 8 << 20, "both slots read the new size");
+            assert_eq!(
+                written.partition(&name).unwrap().bytes(),
+                8 << 20,
+                "both slots read the new size"
+            );
         }
 
         // Larger again, while something holds the mapping it had: the
         // mapping takes the new table where it is, and stays read-only.
         let before = skyward_lp::read(&device, slot.number()).unwrap();
         let p = before.partition(&name).unwrap();
-        let held = dm::create(&name, &targets(p, &block_devices(&before, &device).unwrap()), true).unwrap();
+        let held = dm::create(
+            &name,
+            &targets(p, &block_devices(&before, &device).unwrap()),
+            true,
+        )
+        .unwrap();
         let large = image(24 << 20, 0xa5);
         assert!(was >= 24 << 20, "the room it gave up holds it again");
         let remade = remake_on(&device, slot, "scratch", large.len() as u64).unwrap();
@@ -593,14 +739,20 @@ mod tests {
         write_whole(&held, &large);
         assert_eq!(read_at(&held, 0, large.len()), large);
         settle(&remade).unwrap();
-        assert!(dm::readonly(&name).unwrap(), "it is read-only as it was found");
+        assert!(
+            dm::readonly(&name).unwrap(),
+            "it is read-only as it was found"
+        );
         assert_eq!(read_at(&held, 0, large.len()), large);
 
         // More than super has free changes nothing.
         let unchanged = skyward_lp::read(&device, slot.number()).unwrap();
         dm::remove(&name).unwrap();
         let err = remake_on(&device, slot, "scratch", md.block_devices[0].size).unwrap_err();
-        assert!(format!("{err:#}").contains("too few free") || format!("{err:#}").contains("its group"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("too few free") || format!("{err:#}").contains("its group"),
+            "{err:#}"
+        );
         assert_eq!(skyward_lp::read(&device, slot.number()).unwrap(), unchanged);
         assert!(dm::status(&name).unwrap().is_none());
 

@@ -13,23 +13,26 @@ use crate::focus::{self, Group, Spot, Stop};
 use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::glow::{self, GlowClock};
-use crate::lang::{same, Lang, Text};
+use crate::lang::{Lang, Text, same};
 use crate::line::Line;
 use crate::motion::{self, Spring};
 use crate::pages::{self, Band, Ctx};
-use crate::sprite::{Blurs, Sprite};
 use crate::search;
 use crate::settings::Settings;
+use crate::sprite::{Blurs, Sprite};
 use crate::term::{self, Term, TermKey};
 use crate::texts;
 use crate::theme::Theme;
 use crate::widgets::{self, Bar, Bolt, Cap, Layer, WlanMark};
 use skyward_info::DeviceInfo;
-use skyward_install::{Candidate as FlashCandidate, Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal, Stage, Target as FlashTarget};
+use skyward_install::{
+    Candidate as FlashCandidate, Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal,
+    Stage, Target as FlashTarget,
+};
 use skyward_net::download::{Failure, Progress};
 use skyward_net::github::{Build, Newest};
 use skyward_net::release::{Release, Unanswered};
-use skyward_net::saved::{Saved, SavedNetworks, SSID_MAX};
+use skyward_net::saved::{SSID_MAX, Saved, SavedNetworks};
 use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Joined, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Other, Overview, Who};
@@ -50,8 +53,8 @@ mod input;
 mod install;
 mod keys;
 mod manager;
-mod mount;
 mod modules;
+mod mount;
 mod nav;
 mod power;
 mod prefs;
@@ -59,9 +62,9 @@ mod reboot;
 mod relabel;
 mod scroll;
 mod skyward;
+mod split;
 mod state;
 mod systems;
-mod split;
 mod terminal;
 #[cfg(test)]
 mod testing;
@@ -78,8 +81,8 @@ pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
 pub use manager::*;
-pub use mount::*;
 pub use modules::*;
+pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
 pub use relabel::*;
@@ -276,7 +279,6 @@ pub enum Confirm {
     InstallSystem,
 }
 
-
 /// What a control does when touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -425,7 +427,9 @@ pub enum Action {
     SaveText,
     /// Leave the file the editor shows with its changes not saved: after
     /// saving them, or without them.
-    LeaveEditor { save: bool },
+    LeaveEditor {
+        save: bool,
+    },
     /// Open the page of the permissions of the entry the file page shows.
     OpenPermissions,
     /// Turn this permission bit of the entry the file page shows on or off.
@@ -523,6 +527,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Back,
+    Home,
+    Menu,
 }
 
 /// Where a screenshot went.
@@ -541,7 +547,10 @@ pub enum Effect {
     ReadModules,
     ModuleSwitch(String, bool),
     ModuleRemove(String, bool),
-    ModuleInstall { path: String, manager: skyward_install::root_modules::Manager },
+    ModuleInstall {
+        path: String,
+        manager: skyward_install::root_modules::Manager,
+    },
     Reboot(Target),
     /// A short tap of the vibration motor.
     Haptic,
@@ -570,7 +579,11 @@ pub enum Effect {
     InstallPath(String),
     /// Write the image the installer holds to `partition`, which lies in
     /// `place`, in the slots `pick` means there.
-    Flash { partition: String, place: FlashPlace, pick: Pick },
+    Flash {
+        partition: String,
+        place: FlashPlace,
+        pick: Pick,
+    },
     /// Stop waiting for the computer, for where an image goes, or for an
     /// update to be agreed to.
     Cancel,
@@ -614,7 +627,10 @@ pub enum Effect {
     /// did not open with [`App::unlock_failed`]; a wait the phone's secure
     /// hardware told the length of is kept, and told again with
     /// [`App::held_off`] as the recovery starts and as the phone wakes.
-    Unlock { user: u32, code: String },
+    Unlock {
+        user: u32,
+        code: String,
+    },
     /// Hand the USB port back from fastboot to adb, bring up what the
     /// recovery runs from the slot's partitions, then show its pages with
     /// [`App::enter_recovery`].
@@ -622,7 +638,10 @@ pub enum Effect {
     /// Carry out a factory reset that leaves `keep` of internal storage
     /// and, with `systems`, the second system, telling how it goes with
     /// [`App::erase_at`] and [`App::erase_ended`].
-    FactoryReset { keep: Keep, systems: bool },
+    FactoryReset {
+        keep: Keep,
+        systems: bool,
+    },
     /// Erase what the wipe page has chosen, telling how it goes with
     /// [`App::erase_at`], [`App::erase_progress`] and [`App::erase_ended`].
     Wipe(Vec<Wipe>),
@@ -648,17 +667,31 @@ pub enum Effect {
     TermInput(Vec<u8>),
     /// Copy or move entries into a folder; with no choice made yet, names
     /// taken there are told with [`App::file_clash`] instead of going on.
-    Paste { op: FileOp, paths: Vec<String>, into: String, clash: Option<ClashChoice> },
+    Paste {
+        op: FileOp,
+        paths: Vec<String>,
+        into: String,
+        clash: Option<ClashChoice>,
+    },
     /// Give an entry a new name; how it went comes back with
     /// [`App::renamed`].
-    Rename { path: String, name: String },
+    Rename {
+        path: String,
+        name: String,
+    },
     /// Make a folder of this name in the folder `into`; how it went comes
     /// back with [`App::folder_made`], after the folder is listed again.
-    MakeFolder { into: String, name: String },
+    MakeFolder {
+        into: String,
+        name: String,
+    },
     /// Make an empty file of this name in the folder `into`; how it went
     /// comes back with [`App::file_made`], after the folder is listed
     /// again.
-    MakeFile { into: String, name: String },
+    MakeFile {
+        into: String,
+        name: String,
+    },
     /// Give an entry these permission bits; how it went comes back with
     /// [`App::mode_set`].
     SetMode {
@@ -672,7 +705,10 @@ pub enum Effect {
     /// Write `bytes` as the contents of the file at `path`, which keeps
     /// what it has beside them; how it went comes back with
     /// [`App::text_saved`].
-    SaveText { path: String, bytes: Vec<u8> },
+    SaveText {
+        path: String,
+        bytes: Vec<u8>,
+    },
     /// Delete entries, folders whole.
     Delete(Vec<String>),
     /// Stop the work on files under way.
@@ -692,11 +728,17 @@ pub enum Effect {
     /// [`App::part_at`], [`App::part_ended`] and [`App::part_work_ended`];
     /// making the data partition afresh as another filesystem is a factory
     /// reset, which tells as erasing tells.
-    Filesystem { name: String, action: FsAction },
+    Filesystem {
+        name: String,
+        action: FsAction,
+    },
     /// Save the logs chosen, with what is known of the phone, into a
     /// folder of their own in internal storage or the temporary folder,
     /// saying where with [`App::report`].
-    ExportLogs { logs: Vec<Log>, storage: bool },
+    ExportLogs {
+        logs: Vec<Log>,
+        storage: bool,
+    },
     /// Look which of the logs that are not always there the phone has
     /// now, telling with [`App::set_log_sources`].
     ReadLogSources,
@@ -705,10 +747,21 @@ pub enum Effect {
     /// it where they were typed, telling how it goes with
     /// [`App::backup_started`], [`App::backup_plan`], [`App::backup_at`]
     /// and [`App::backup_ended`].
-    Backup { parts: [bool; 5], place: Place, compress: bool, verify: bool, name: Option<String>, note: Option<String> },
+    Backup {
+        parts: [bool; 5],
+        place: Place,
+        compress: bool,
+        verify: bool,
+        name: Option<String>,
+        note: Option<String>,
+    },
     /// Restore the parts ticked of the backup in the folder `name` of
     /// `place`, telling how it goes as a backup does.
-    Restore { place: Place, name: String, parts: [bool; 5] },
+    Restore {
+        place: Place,
+        name: String,
+        parts: [bool; 5],
+    },
     /// Look for backups in the places that can be read, telling what is
     /// found with [`App::set_backups`].
     FindBackups {
@@ -717,11 +770,19 @@ pub enum Effect {
     },
     /// Delete the backup in the folder `name` of `place`, telling how it
     /// went with [`App::backup_deleted`].
-    DeleteBackup { place: Place, name: String },
+    DeleteBackup {
+        place: Place,
+        name: String,
+    },
     /// Call the backup in the folder `folder` of `place` `name` and note
     /// `note` of it, either none for a backup with none, telling how it
     /// went with [`App::backup_named`]. Its folder keeps its name.
-    NameBackup { place: Place, folder: String, name: Option<String>, note: Option<String> },
+    NameBackup {
+        place: Place,
+        folder: String,
+        name: Option<String>,
+        note: Option<String>,
+    },
     /// Stop the backup under way, or the check before a restore.
     StopBackup,
     /// Read where the update stands, telling it with [`App::set_update`].
@@ -733,7 +794,13 @@ pub enum Effect {
     /// Join a network, one that was `hidden` from the scans as it was
     /// joined before among them; once it is joined, what it was joined
     /// with comes back with [`App::wlan_joined`].
-    JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret, hidden: bool },
+    JoinWlan {
+        ssid: Vec<u8>,
+        name: String,
+        security: Security,
+        password: Secret,
+        hidden: bool,
+    },
     LeaveWlan,
     /// Ask the update server for the newest system, telling what it
     /// answered with [`App::update_checked`].
@@ -755,41 +822,73 @@ pub enum Effect {
     Merge,
 }
 
-
 enum Drag {
     Idle,
     /// Finger down and not yet past the touch slop. `edge` is set when the
     /// press began at a screen edge (true for the left one).
     /// `at` is when it came down: held long enough over an entry of the file
     /// manager, it opens what can be done with that entry.
-    Press { x: f32, y: f32, action: Option<Action>, edge: Option<bool>, at: u64 },
+    Press {
+        x: f32,
+        y: f32,
+        action: Option<Action>,
+        edge: Option<bool>,
+        at: u64,
+    },
     /// A press held long enough to have done its work; nothing it does
     /// counts until it lifts.
     Held,
-    Scroll { last: f32 },
+    Scroll {
+        last: f32,
+    },
     /// Swiping in from a screen edge, the finger now `x` across; the cue
     /// keeps to height `cy`, set by where the swipe began. Past the
     /// threshold, lifting goes back.
-    Edge { start: f32, from_left: bool, armed: bool, x: f32, cy: f32 },
+    Edge {
+        start: f32,
+        from_left: bool,
+        armed: bool,
+        x: f32,
+        cy: f32,
+    },
     Slider(Slider, Rect),
-    Confirm { which: Confirm, track: Rect, grab: f32 },
+    Confirm {
+        which: Confirm,
+        track: Rect,
+        grab: f32,
+    },
     /// Scrolling a terminal's screen back through what the shell wrote, or
     /// the editor's text, `carry` being the part of a row not yet scrolled.
-    History { last: f32, carry: f32, pitch: f32 },
+    History {
+        last: f32,
+        carry: f32,
+        pitch: f32,
+    },
     /// Moving an end of the editor's selection by its handle: how far the
     /// finger is from the middle of the row's end it holds, where the
     /// finger is on the page, and when the text next scrolls under a
     /// finger held past the card's first or last row.
-    Handle { off: (f32, f32), at: (f32, f32), next: u64 },
+    Handle {
+        off: (f32, f32),
+        at: (f32, f32),
+        next: u64,
+    },
     /// Dragging the mark that shows how far down its text the editor's
     /// view stands, held `grab` below the mark's top.
-    Thumb { grab: f32 },
+    Thumb {
+        grab: f32,
+    },
     /// Moving a field's cursor along its text: the field as the page
     /// showed it when the finger came down, where the finger is across
     /// the page, which way the field has text out of sight past the end
     /// the finger is beyond (true for before what it shows), and when
     /// the cursor next moves on a character that way.
-    Caret { field: widgets::TextBox, x: f32, past: Option<bool>, next: u64 },
+    Caret {
+        field: widgets::TextBox,
+        x: f32,
+        past: Option<bool>,
+        next: u64,
+    },
     Pattern,
     /// A finger that landed just after the panel lit; nothing it does
     /// counts until it lifts.
@@ -862,7 +961,11 @@ enum Press {
     /// The power key on a swipe-to-confirm control, whose knob slides along
     /// its track at `track` from `at` while the key is held; let go once
     /// it has slid far enough, the control confirms.
-    Slide { which: Confirm, track: Rect, at: u64 },
+    Slide {
+        which: Confirm,
+        track: Rect,
+        at: u64,
+    },
     /// Done with: nothing more comes of it until it is let go.
     Spent,
 }
@@ -1071,16 +1174,32 @@ struct Fade {
 
 impl Fade {
     fn hidden(show: Ease, hide: Ease) -> Fade {
-        Fade { on: false, since: 0, from: 0.0, show, hide }
+        Fade {
+            on: false,
+            since: 0,
+            from: 0.0,
+            show,
+            hide,
+        }
     }
 
     fn shown(show: Ease, hide: Ease) -> Fade {
-        Fade { on: true, since: 0, from: 1.0, show, hide }
+        Fade {
+            on: true,
+            since: 0,
+            from: 1.0,
+            show,
+            hide,
+        }
     }
 
     /// How far in, 0 to 1, at `now`.
     fn level(&self, now: u64) -> f32 {
-        let (target, ease) = if self.on { (1.0, self.show) } else { (0.0, self.hide) };
+        let (target, ease) = if self.on {
+            (1.0, self.show)
+        } else {
+            (0.0, self.hide)
+        };
         self.from + (target - self.from) * ease.progress(now.saturating_sub(self.since))
     }
 
@@ -1131,7 +1250,9 @@ fn full_brightness() -> Fade {
 /// The level the panel dims to shortly before it goes off, for the
 /// brightness set.
 fn dim_level(full: f32) -> f32 {
-    (full - DIM_DROP).clamp(MIN_BRIGHTNESS, DIM_CEILING).min(full)
+    (full - DIM_DROP)
+        .clamp(MIN_BRIGHTNESS, DIM_CEILING)
+        .min(full)
 }
 
 /// How long the panel stays dim before going off, for a screen-off time.
@@ -1152,7 +1273,15 @@ fn within(r: Rect, (top, bottom): (f32, f32)) -> bool {
 
 /// Lay the sprite `blurs` keeps, moved by (`dx`, `dy`), in `color` at
 /// `level` of its strength, blurred by `blur` pixels.
-fn draw_faded(out: &mut Canvas, blurs: &mut Blurs, dx: f32, dy: f32, color: Rgba, level: f32, blur: f32) {
+fn draw_faded(
+    out: &mut Canvas,
+    blurs: &mut Blurs,
+    dx: f32,
+    dy: f32,
+    color: Rgba,
+    level: f32,
+    blur: f32,
+) {
     if level > 0.0 {
         blurs.get(blur).draw(out, dx, dy, color, level);
     }
@@ -1210,19 +1339,24 @@ impl RowPress {
         }
         let up = |t: u64| motion::settle(t - self.rise, ROW_PRESS_PERIOD);
         match self.fall {
-            Some(fall) if now >= fall => up(fall) * (1.0 - motion::settle(now - fall, ROW_PRESS_PERIOD)),
+            Some(fall) if now >= fall => {
+                up(fall) * (1.0 - motion::settle(now - fall, ROW_PRESS_PERIOD))
+            }
             _ => up(now),
         }
     }
 
     /// Whether it has faded back after being let go.
     fn gone(&self, now: u64) -> bool {
-        self.fall.is_some_and(|fall| now >= fall && motion::settle(now - fall, ROW_PRESS_PERIOD) == 1.0)
+        self.fall
+            .is_some_and(|fall| now >= fall && motion::settle(now - fall, ROW_PRESS_PERIOD) == 1.0)
     }
 
     /// Whether it is darkening or fading back at `now`.
     fn changing(&self, now: u64) -> bool {
-        let dark = self.fall.is_none() && now >= self.rise && motion::settle(now - self.rise, ROW_PRESS_PERIOD) == 1.0;
+        let dark = self.fall.is_none()
+            && now >= self.rise
+            && motion::settle(now - self.rise, ROW_PRESS_PERIOD) == 1.0;
         now >= self.rise && !dark && !self.gone(now)
     }
 
@@ -1282,7 +1416,10 @@ fn row_wide(t: &Theme, r: Rect) -> bool {
 /// left, top, width and height.
 fn row_part(r: Rect, canvas: &Canvas) -> (u32, u32, u32, u32) {
     let (x0, y0) = (r.x.floor().max(0.0) as u32, r.y.floor().max(0.0) as u32);
-    let (x1, y1) = (((r.x + r.w).ceil() as u32).min(canvas.w), ((r.y + r.h).ceil() as u32).min(canvas.h));
+    let (x1, y1) = (
+        ((r.x + r.w).ceil() as u32).min(canvas.w),
+        ((r.y + r.h).ceil() as u32).min(canvas.h),
+    );
     (x0, y0, x1 - x0, y1 - y0)
 }
 
@@ -1471,9 +1608,13 @@ pub struct App {
 
 impl App {
     pub fn new(start: Screen, w: u32, h: u32, px_per_dp: f32) -> Self {
-        let split = crate::theme::is_split(w, h, px_per_dp).then(|| split::Split::new(w, h, px_per_dp));
+        let split =
+            crate::theme::is_split(w, h, px_per_dp).then(|| split::Split::new(w, h, px_per_dp));
         let stack = if split.is_some() && start == Screen::Home {
-            vec![(Screen::Home, 0.0, Focus::Unset), (Screen::About, 0.0, Focus::Unset)]
+            vec![
+                (Screen::Home, 0.0, Focus::Unset),
+                (Screen::About, 0.0, Focus::Unset),
+            ]
         } else {
             vec![(start, 0.0, Focus::Unset)]
         };
@@ -1581,7 +1722,8 @@ impl App {
 
     /// Whether an edge-swipe back gesture can leave the current page.
     pub(super) fn can_edge_back(&self) -> bool {
-        self.stack.len() > self.min_stack() || (self.split_active() && self.screen() == Screen::Search)
+        self.stack.len() > self.min_stack()
+            || (self.split_active() && self.screen() == Screen::Search)
     }
 
     /// Drop width-dependent rendering caches when switching between fullscreen and split view.
@@ -1601,7 +1743,9 @@ impl App {
     /// Transition to the root recovery view (`[Home, About]` on split, `[Home]` on phone).
     pub(super) fn go_home(&mut self) {
         if self.split.is_some() {
-            let outgoing = (!self.split_active()).then(|| self.snapshot_turn(true)).flatten();
+            let outgoing = (!self.split_active())
+                .then(|| self.snapshot_turn(true))
+                .flatten();
             let sp = self.split.as_mut().expect("checked above");
             sp.stop_motion();
             sp.invalidate_frame();
@@ -1611,7 +1755,10 @@ impl App {
             sp.key_pane = Pane::Sidebar;
             sp.turn = outgoing;
             sp.snap = true;
-            self.stack = vec![(Screen::Home, 0.0, Focus::Unset), (Screen::About, 0.0, Focus::Unset)];
+            self.stack = vec![
+                (Screen::Home, 0.0, Focus::Unset),
+                (Screen::About, 0.0, Focus::Unset),
+            ];
             self.reset_split_caches();
         } else {
             self.stack = vec![(Screen::Home, 0.0, Focus::Unset)];
@@ -1640,11 +1787,15 @@ impl App {
     }
 
     fn top(&self) -> &(Screen, f32, Focus) {
-        self.stack.last().expect("the page stack always holds a page")
+        self.stack
+            .last()
+            .expect("the page stack always holds a page")
     }
 
     fn top_mut(&mut self) -> &mut (Screen, f32, Focus) {
-        self.stack.last_mut().expect("the page stack always holds a page")
+        self.stack
+            .last_mut()
+            .expect("the page stack always holds a page")
     }
 
     /// Whether the panel needs a new frame since the last call.
@@ -1657,7 +1808,8 @@ impl App {
     /// backlight eases, else when a key held types again, a shown message
     /// should disappear or the panel should dim or go off.
     pub fn deadline(&self, now: u64) -> Option<u64> {
-        let sliding = matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
+        let sliding =
+            matches!(self.button, Some((_, Press::Slide { .. }))) && self.state.confirm < 1.0;
         let moving = self.display_on
             && (self.fling.is_some()
                 || self.glide.is_some()
@@ -1669,7 +1821,9 @@ impl App {
                 || self.bar.moving(now)
                 || self.morph.is_some()
                 || self.turn.is_some()
-                || self.row_press.is_some_and(|p| p.changing(now) || p.gone(now))
+                || self
+                    .row_press
+                    .is_some_and(|p| p.changing(now) || p.gone(now))
                 || self.glowing());
         // The content going dark or coming up, and the charging screen's
         // tide, move a frame at a time while the panel is lit.
@@ -1680,20 +1834,48 @@ impl App {
         let darkens = self.row_press.map(|p| p.rise).filter(|&rise| rise > now);
         let easing = self.bright.moving(now).then_some(now + BACKLIGHT_STEP_MS);
         let held = match self.drag {
-            Drag::Press { action: Some(Action::OpenEntry(_)), at, .. } => Some(at + LONG_PRESS_MS),
-            Drag::Press { action: None, at, .. } if self.screen() == Screen::Editor => Some(at + LONG_PRESS_MS),
+            Drag::Press {
+                action: Some(Action::OpenEntry(_)),
+                at,
+                ..
+            } => Some(at + LONG_PRESS_MS),
+            Drag::Press {
+                action: None, at, ..
+            } if self.screen() == Screen::Editor => Some(at + LONG_PRESS_MS),
             Drag::Handle { at, off, next } if self.handle_past(off, at).is_some() => Some(next),
-            Drag::Caret { past: Some(_), next, .. } => Some(next),
+            Drag::Caret {
+                past: Some(_),
+                next,
+                ..
+            } => Some(next),
             _ => None,
         };
         let repeat = match self.button {
             Some((_, Press::Volume { next, .. })) => Some(next),
-            Some((_, Press::Power { spot: Spot { stop: Stop::Hit(Action::OpenEntry(_)), .. }, at, .. })) => Some(at + LONG_PRESS_MS),
+            Some((
+                _,
+                Press::Power {
+                    spot:
+                        Spot {
+                            stop: Stop::Hit(Action::OpenEntry(_)),
+                            ..
+                        },
+                    at,
+                    ..
+                },
+            )) => Some(at + LONG_PRESS_MS),
             _ => None,
         };
-        let blink = self.blink_at(now).filter(|_| self.display_on).map(|(_, next)| next);
+        let blink = self
+            .blink_at(now)
+            .filter(|_| self.display_on)
+            .map(|(_, next)| next);
         let chord = self.chord.map(|(_, at)| at + CHORD_MS);
-        let sidebar = self.split.as_ref().filter(|_| self.split_active()).and_then(|sp| sp.has_deadline(now));
+        let sidebar = self
+            .split
+            .as_ref()
+            .filter(|_| self.split_active())
+            .and_then(|sp| sp.has_deadline(now));
         [
             self.toast.as_ref().map(|t| t.1),
             easing,
@@ -1708,8 +1890,8 @@ impl App {
             self.lock_deadline(),
         ]
         .into_iter()
-            .flatten()
-            .min()
+        .flatten()
+        .min()
     }
 
     /// Whether a text field's cursor shows at `now`, and when it next turns;
@@ -1727,7 +1909,11 @@ impl App {
         if !self.display_on {
             return None;
         }
-        Some(if self.bright.on { active + after - dim_span(after) } else { active + after })
+        Some(if self.bright.on {
+            active + after - dim_span(after)
+        } else {
+            active + after
+        })
     }
 
     /// Let time pass: the panel dims and goes off once left alone long
@@ -1744,7 +1930,11 @@ impl App {
         // An entry of the file manager held long enough, under a finger or
         // the power key, opens what can be done with it, a folder as much as
         // a file, with a tap of the motor.
-        if let Drag::Press { action: Some(Action::OpenEntry(i)), at, .. } = self.drag
+        if let Drag::Press {
+            action: Some(Action::OpenEntry(i)),
+            at,
+            ..
+        } = self.drag
             && now >= at + LONG_PRESS_MS
         {
             self.drag = Drag::Held;
@@ -1752,7 +1942,13 @@ impl App {
         }
         // The editor's text held long enough has the word under the finger
         // selected, with a tap of the motor.
-        if let Drag::Press { action: None, x, y, at, .. } = self.drag
+        if let Drag::Press {
+            action: None,
+            x,
+            y,
+            at,
+            ..
+        } = self.drag
             && self.screen() == Screen::Editor
             && now >= at + LONG_PRESS_MS
         {
@@ -1765,17 +1961,36 @@ impl App {
             && now >= next
             && let Some(rows) = self.handle_past(off, at)
         {
-            self.drag = Drag::Handle { off, at, next: now + HANDLE_SCROLL_MS };
+            self.drag = Drag::Handle {
+                off,
+                at,
+                next: now + HANDLE_SCROLL_MS,
+            };
             self.pull_handle(rows, off, at);
         }
         // A field's cursor held past the end of the field moves on through
         // the text out of sight there, a character at a time.
-        if let Drag::Caret { past: Some(_), next, .. } = self.drag
+        if let Drag::Caret {
+            past: Some(_),
+            next,
+            ..
+        } = self.drag
             && now >= next
         {
             self.creep_caret(now);
         }
-        if let Some((key, Press::Power { spot: Spot { stop: Stop::Hit(Action::OpenEntry(i)), .. }, at, .. })) = self.button
+        if let Some((
+            key,
+            Press::Power {
+                spot:
+                    Spot {
+                        stop: Stop::Hit(Action::OpenEntry(i)),
+                        ..
+                    },
+                at,
+                ..
+            },
+        )) = self.button
             && now >= at + LONG_PRESS_MS
         {
             self.button = Some((key, Press::Spent));
@@ -1792,7 +2007,12 @@ impl App {
         }
         // The charging screen goes once it has shown long enough: on a
         // panel lit for it, with the panel, else for the page.
-        if self.display_on && self.charging.as_ref().is_some_and(|c| c.shown.on && now >= c.since + CHARGE_MS) {
+        if self.display_on
+            && self
+                .charging
+                .as_ref()
+                .is_some_and(|c| c.shown.on && now >= c.since + CHARGE_MS)
+        {
             let c = self.charging.as_mut().expect("the charging screen shows");
             if c.dark_after {
                 self.sleep(now);
@@ -1800,7 +2020,11 @@ impl App {
                 c.shown.set(false, now);
             }
         }
-        if self.charging.as_ref().is_some_and(|c| !c.shown.on && !c.shown.moving(now)) {
+        if self
+            .charging
+            .as_ref()
+            .is_some_and(|c| !c.shown.on && !c.shown.moving(now))
+        {
             self.end_charging();
         }
         // Once the content is dark, the panel is off, and what showed goes
@@ -1817,7 +2041,12 @@ impl App {
             self.dirty = true;
         }
         self.tick_lock(now);
-        if self.blink_at(now).is_some_and(|(on, _)| on != self.caret_shown) || self.morph.is_some() || self.turn.is_some() {
+        if self
+            .blink_at(now)
+            .is_some_and(|(on, _)| on != self.caret_shown)
+            || self.morph.is_some()
+            || self.turn.is_some()
+        {
             self.dirty = true;
         }
         if let Some(p) = self.row_press {
@@ -1832,7 +2061,16 @@ impl App {
         let max = self.max_scroll();
         let hard_bounce = self.theme().m.dp(HARD_BOUNCE_DP);
         let mut s = self.top().1;
-        if scroll::tick(&mut s, &mut self.fling, &mut self.bounce, &mut self.seek, self.frame.as_ref(), max, hard_bounce, now) {
+        if scroll::tick(
+            &mut s,
+            &mut self.fling,
+            &mut self.bounce,
+            &mut self.seek,
+            self.frame.as_ref(),
+            max,
+            hard_bounce,
+            now,
+        ) {
             self.top_mut().1 = s;
             self.dirty = true;
         }
@@ -1842,7 +2080,11 @@ impl App {
             if rows != scrolled {
                 self.scroll_rows(rows - scrolled);
             }
-            self.glide = if done { None } else { Some((glide, pitch, rows)) };
+            self.glide = if done {
+                None
+            } else {
+                Some((glide, pitch, rows))
+            };
         }
         // The power key held on a swipe-to-confirm control slides its knob.
         if let Some((_, Press::Slide { which, track, at })) = self.button {
@@ -1859,7 +2101,13 @@ impl App {
             && now >= next
             && self.pane_frame(self.focus_pane()).is_some()
         {
-            self.button = Some((key, Press::Volume { down, next: now + REPEAT_MS }));
+            self.button = Some((
+                key,
+                Press::Volume {
+                    down,
+                    next: now + REPEAT_MS,
+                },
+            ));
             fx.extend(self.volume(down, now));
         }
         // A key of the on-screen keyboard that repeats, held long enough,

@@ -1,4 +1,7 @@
 > 2026-11-27：4.19 旧 ICE 与触控 DMA 修复已验证，重新打包需使用修复后的内核；完整命令见本文末节。
+
+当前源码的设备配置已启用内置 NTFS-3G。使用重新编译的打包器时，下文历史命令中的
+`--ntfs3g target/ntfs3g` 可以省略。
 > 2026-11-24 配置入口更新：4.19 底包统一使用 devices/jason.toml。
 > 已合并 MIUI 12 明文 data 处理，并按已安装系统 SDK 选择旧 FBE 服务。
 > 下文分阶段记录保留作排查依据；jason-miui12.toml 是此前专用配置快照。
@@ -1045,3 +1048,168 @@ data正常rw挂载，用户确认“文件可见，触摸正常”。证据见�
 已实测的是 `target/skyward-jason-419-miui11-fde-v2-debug.img`；常规v2镜像
 包含相同主程序、配置、内核和库，但仅做离线核对，未单独启动。上文“v2尚未
 冷启动验证”是验证前记录，以本节为准；本轮未重新实测其他ROM或加密布局。
+
+## 0.6.1 实体按键与可选 Wi-Fi
+
+Note 3 的电源和音量键分别来自 `qpnp_pon`、`gpio-keys`，面板下方的
+返回、主页、菜单键由 `synaptics_dsx` 与触摸坐标一起上报。主程序现在处理
+同一个输入设备上的两类事件。返回遵循当前页面的返回逻辑；主页经过页面退出
+检查回到首页；菜单在文件管理器和编辑器打开当前菜单，在首页进入高级页面。
+
+Wi-Fi 使用当前 4.19 内核构建得到的 `wlan.ko`，不可用其他 4.19 内核的模块
+替换。实机已确认模块可加载并建立 `/dev/wlan`。单独启用驱动还未生成 `wlan0`，
+故把 Note 3 的固件和服务组合放在可选配置 `devices/overlays/jason-wlan.toml`，
+平时用 `devices/jason.toml` 的构建仍可作为基线。此 Wi-Fi 配置的库路径来自
+实机 Android 11 的 vendor 和 system，扫描、连接及其他 ROM 尚待验证。
+
+```sh
+cd /home/skyward-diting
+# 先用同一内核源码、配置、工具链和原构建目录编出 wlan.ko。
+# PATH 需要 cargo/cargo-ndk、modinfo（kmod）和 python3。
+bash tools/build-jason-wlan.sh target/skyward-jason-v061-wlan-keys.img
+```
+
+脚本会核对底包内核与 `Image.gz-dtb`、模块版本及依赖，去掉模块调试符号，
+保留模块链接和版本信息。测试先使用 `fastboot boot`；建议确认首页、触摸、
+电源和音量、前三个导航键，再开启 Wi-Fi 测试扫描、连接和无线传输。
+
+## 0.6.1 Note 3：由 MIUI 初始化 ext4/FDE 的精简镜像
+
+MIUI 12 自带的 `fstab.qcom` 把 `/data` 标成 `forceencrypt=footer` 却没有
+`formattable`，系统自己的 `fs_mgr_mount_all` 不会格式化空白 userdata（见下文
+2026-12-28 结论），因此 data 的 ext4 必须由 Skyward 在重置/格式化时创建。
+Skyward 仍可识别已有 F2FS，已有 ext4 data 也可直接挂载。这里不需要改内核，沿用
+`target/stock/jason/recovery-legacyice-wlan-compact-base.img` 和固定字重的精简字体（见上文）。
+
+使用仓库根目录下的脚本，输出到新路径，避免覆盖先前可启动的镜像：
+
+```sh
+bash tools/build-jason-slim.sh target/skyward-jason-v061-miui-fde-init.img
+```
+
+脚本用 `--no-default-features` 重编主程序，基线版本不含 Wi-Fi 和在线功能。
+先以 `fastboot boot` 验证 recovery 启动；实际清除 data 后能否进入系统以最新
+测试镜像为准（见文末“格式化 data 后无法进入系统：实际根因与修复”）。
+
+
+## 0.6.1 Note 3：MIUI Android 9 的 Wi-Fi 候选
+
+可选 Wi-Fi 配置检测已安装的 MIUI Android 9（SDK 28），使用 `/system_root/vendor`
+的无线服务、配置和匹配的旧版 linker。其他 ROM 继续用原有配置。启动 modem 前，
+从本次启动的进程检查 `rmt_storage` 是否已打开私有 RAM 块设备；TFTP 也使用私有 persist。
+旧版曾创建 `wlan0`，但在扫描后反复报 `FW crash`，不能视为连接成功。
+
+```sh
+cd /home/skyward-diting
+JASON_WLAN_COMPACT=1 JASON_WLAN_TEMP_BOOT=1 \
+  bash tools/build-jason-wlan.sh target/skyward-jason-v061-wlan-miui-compact-v2-test.img
+```
+
+第一份 46,530,560 字节的精简候选收到无法启动的反馈。v2 为 44,253,184 字节
+（约 42.2 MiB），启动阶段仍使用原来的 gzip ramdisk。仅当用户开启 Wi-Fi 时，
+才将单独压缩的 `wlan.ko` 解包到 RAM 并加载；另外移除了已被 Skyward 替换的
+原版界面图片。模块解包后与同一内核构建的原模块一致，原有 data 重置策略、
+启动属性和 ADB 密钥文件均保留。测试版继续使用小字体，不带 NTFS-3G 后备驱动；
+常规打包不加上述环境变量，仍会保留完整资源和 NTFS-3G。
+
+实机验证顺序：确认首页、触摸和文件访问，再测试扫描、连接、关闭重开和无线传输，
+同时查看有无新的 `FW crash`。如果本次启动过 Wi-Fi，安装 ROM 前先重启 recovery。
+
+## 精简 Wi-Fi 底包：ADB 免授权（2026-12-28）
+
+将精简底包的 ADB 认证关闭，供后续直接打包：
+
+- `target/stock/jason/recovery-legacyice-wlan-compact-base.img` 已替换为免授权版本，SHA-256 `62ecffed13553d816400c5393f131d7eddc3233ac678e0faceccfc2b671e6983`，40,644,608 字节；
+- 持久副本 `jason/recovery-legacyice-wlan-compact-base-noauth.img`，报告 `jason/recovery-legacyice-wlan-compact-base-noauth.json`；
+- 未修改原底包备份为 `jason/recovery-legacyice-wlan-compact-base-stock.img`（也在 `target/stock/jason/`），SHA-256 `9263ea8aa8393190f0c8e90f3c3500e3390aea334ca23950923c0592f3ed782f`；
+- 仅改 `prop.default`：`ro.secure 1→0`、`ro.adb.secure 1→0`，`ro.debuggable` 原本已为 1；内核（`30538969fa0803ba...`）、启动头版本属性（Android 15 / 2026-06）、`system/bin/adbd` 与 `adb_keys` 均未变；
+- 重新打包时无需脚本后处理：`devices/jason.toml` 的 `preserve_stock_properties = true` 会保留修改后的属性。
+
+
+## 2026-12-28：格式化 data 后无法进入系统（旧 FDE footer 残留）
+
+> 后续修正：本节结论（footer 残留）没有被实机验证，且该补丁当时因打包失败
+> 未进入任何镜像；实际根因见文末“格式化 data 后无法进入系统：实际根因与修复”。
+> `erase.rs` 的 footer 清零保留，作为重建前的防御性清理。
+
+问题：在 Skyward 文件系统页格式化 data 后无法进入系统，而在 fastboot 下执行
+`fastboot -w` 后可进入。根因是 MIUI Android 9 的 userdata 使用旧式 footer 加密，
+footer 位于分区末尾 16 KiB。Skyward 的格式化 data 走 `factory_reset(Some(ext4))`
+→ `erase::make`，按 fstab 的 `length=-16384` 只让 mke2fs 覆盖到该长度，分区末尾
+16 KiB 的旧 footer 原样保留；系统启动时读到旧 footer，用旧密钥解密新建的 ext4
+失败。`fastboot -w` 擦除整个 userdata，所以没有该问题。
+
+修复（`crates/skyward-block/src/erase.rs`）：
+- `discard()` 在整分区 discard 与开头清零之外，把末尾 16 KiB 也写成 0；
+- `make_after()` 在运行 mke2fs/make_f2fs 之前调用 `clear_footer()` 清零末尾
+  16 KiB；清零在建立文件系统之前，不覆盖新文件系统自身写入的元数据；
+- 仅作用于被擦除/重建的该分区，不改 fstab、VAB 槽位或系统分区逻辑；
+- 新增主机测试 `clearing_the_footer_zeroes_only_the_last_reserved_bytes` 与设备
+  测试 `on_the_phone_making_a_filesystem_clears_an_old_footer_at_the_end`；
+- 同时更新 `crates/skyward-config/src/lib.rs` 的 remote storage 测试：jason.toml
+  现包含 opt-in 的完整 Wi-Fi 栈，解析通过即校验其顺序与完整性。
+
+验证：
+- `cargo test --locked -p skyward-block -p skyward-config`：54 + 51 项全部通过；
+- `cargo ndk -t arm64-v8a --platform 30 check --locked -p skyward-block --tests`
+  编译通过；
+- 候选测试镜像 `target/skyward-jason-v061-datafooter-test.img`：44,257,280 字节，
+  SHA-256 `465af8d24571ef38710d3496ffba4d6ab395812afa5a106ebcaff278574d015e`，
+  基于免授权精简底包 `target/stock/jason/recovery-legacyice-wlan-compact-base.img`，
+  使用 `--test-boot-out`，嵌入配置 `devices/jason.toml`（`format_data_on_reset=false`、
+  ext4 data `length=-16384`），`prop.default` 保持 `ro.secure=0`、`ro.adb.secure=0`。
+- 打包注意：`devices/jason.toml` 已自带 `[wlan]` 覆盖层内容，
+  `tools/build-jason-wlan.sh` 再追加 `devices/overlays/jason-wlan.toml` 会报
+  duplicate key `[wlan]`；本轮改用 `skyward-pack recovery --config devices/jason.toml`
+  （底包已含 qrtr-ns、supplicant 与 wlan.ko.lzma，无需再传 wlan 工具/模块参数）。
+- 待实机验证：`fastboot boot` 候选镜像后在文件系统页格式化 data，重启应可进入系统。
+  本轮未刷写、未格式化设备。
+
+## 格式化 data 后无法进入系统：实际根因与修复
+
+复现：设备运行 `wlan-miui-v3` 镜像（主程序 `cd3ccbde…` 不含 footer 补丁），上一份
+`datafooter-test.img` 从未打包成功也从未刷入。只读检查确认：重置后 userdata 全零
+（`format_data_on_reset=false` 走 `erase::discard`），cache 被 Skyward 重建为 f2fs，
+misc 全零。
+
+根因（AOSP 9 `fs_mgr_mount_all` + MIUI 原生 fstab）：
+- MIUI 实际使用的 `/system_root/vendor/etc/fstab.qcom`（无独立 vendor 分区，`/vendor`
+  由 `init.rc` 的 `symlink /system/vendor /vendor` 绑定）：`/data ext4 … forceencrypt=footer,quota`
+  **无 `formattable`**；`/cache ext4 wait` **无 `formattable`，也无 f2fs 行**。
+- 反汇编 boot ramdisk 的 MIUI `init`：`fs_mgr_mount_all` @`0x46d23c`、
+  `fs_mgr_is_formattable` @`0x4698ec`（仅 `MF_FORMATTABLE=0x4000`）、
+  `fs_mgr_is_encryptable` @`0x4698cc`，与标准 AOSP 9 相同，无私有格式化放宽。
+- 因此空白 userdata：`mount_with_alternatives` 失败 → 非 formattable → 不格式化；
+  但 `encryptable && wiped` → `FS_MGR_MNTALL_DEV_NEEDS_RECOVERY` → 写 BCB
+  `--wipe_data --reason=fs_mgr_mount_all` 重启进 recovery，无限循环。
+- 另外 cache 被写成 f2fs 后，MIUI 的 ext4 cache 行挂载失败，`mount_all` 返回
+  `FS_MGR_MNTALL_FAIL`(-1)，`init` 不设置 `ro.crypto.state`；而 `init.rc` 只在
+  `ro.crypto.state=unencrypted/unsupported/encrypted&&type=file` 时启动
+  `zygote`，所以系统也不会起来。
+- MiUI 自带 recovery 擦除后会自己建 ext4（含 footer 预留），所以之前 `fastboot -w`
+  能启动；问题只出在 Skyward 留下的全零分区/f2fs cache。
+
+修复（仅作用于非 A/B legacy 配置，VAB 机型完全不变）：
+- `devices/jason.toml`：`[wipe]` 增加 `format_data_on_reset = true`。重置时走
+  `erase::discard_and_make`，用 fstab 的 `length=-16384` 建 ext4（尾部 16 KiB 由
+  `clear_footer` 先清零，再留给 FDE footer）。`wipe.rs` 仅在
+  `!ab && metadata none && extras 含 formattable 的 ext4 userdata && 无 metadata_encryption/keydirectory`
+  时生效，否则报错；`config validate` 对 `ab=true` 直接拒绝。
+- `devices/jason.toml` cache 的两个 `[[fstab]]` 调换顺序：ext4 在前
+  （`extras = "wait,formattable"`），f2fs 在后。Skyward `remake_cache` 用首个条目，
+  故重建为 MIUI 可挂载的 ext4；纯 f2fs cache 的第三方 ROM 会回退到第二行挂载。
+- `tools/build-jason-wlan.sh`：仅当 `devices/jason.toml` 不含 `[wlan]` 时才追加
+  `devices/overlays/jason-wlan.toml`，修复 duplicate key（这也是上一份测试镜像没打出来的原因）。
+- 测试：`cargo test --locked -p skyward-config` 52 passed（含新增
+  `jason_recreates_legacy_ext4_data_and_cache_on_wipe`）；`-p skyward-block` 54 passed。
+- `erase.rs` 上一轮 footer 清零保留，本轮首次真正进入镜像。
+
+新测试镜像：`target/skyward-jason-v061-wlan-miui-v4-recovery.img`
+- 45,424,640 字节，SHA-256 `2a03ea46f2069b640137b9f4959be9b49853cd5a046b285bd185cb2153655f8f`；
+- 主程序 `system/bin/recovery` SHA-256 `ee3bb9626f9d17749cd8c01b4e6b598a2adcd088d3e5689232ef5fc3b24ebce4`；
+- 内嵌 `skyward/device.toml`：`format_data_on_reset = true`，cache ext4 在 f2fs 之前；
+- 基于免授权底包 `target/stock/jason/recovery-legacyice-wlan-compact-base.img`，含 Wi-Fi 资源与 `--test-boot-out`。
+
+待实机验证：`fastboot boot` 该镜像 → 首页重置或文件系统页格式化 data（ext4）→
+重启应进入 MIUI。若仍失败，抓取启动日志确认 `mount_all` 返回码与 `ro.crypto.state`。
+本轮未对设备写入、格式化或重启。

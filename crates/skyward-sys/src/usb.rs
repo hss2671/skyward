@@ -4,7 +4,7 @@
 //! on, each whatever the other does, and nothing with both off.
 
 use crate::{prop, set_prop, wait_prop};
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,7 +51,11 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
     if config == "none" {
         let start = Instant::now();
         while !matches!(prop("init.svc.adbd").as_deref(), None | Some("stopped")) {
-            ensure!(start.elapsed() < timeout, "adbd still runs {} ms after the port went to none", timeout.as_millis());
+            ensure!(
+                start.elapsed() < timeout,
+                "adbd still runs {} ms after the port went to none",
+                timeout.as_millis()
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -66,7 +70,9 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
 /// last line writes whatever is asked for then as the port's state, before
 /// the port is set up.
 pub fn switch(config: &str, timeout: Duration) -> Result<()> {
-    let holds_nothing = [prop("sys.usb.config"), prop("sys.usb.state")].iter().all(|held| held.as_deref() == Some("none"));
+    let holds_nothing = [prop("sys.usb.config"), prop("sys.usb.state")]
+        .iter()
+        .all(|held| held.as_deref() == Some("none"));
     if !holds_nothing {
         set("none", timeout)?;
     }
@@ -84,13 +90,26 @@ mod tests {
     fn a_port_at_rest_offers_what_each_switch_says_whatever_the_other_does() {
         assert_eq!(rest(true, false), "adb");
         assert_eq!(rest(true, true), "mtp,adb");
-        assert_eq!(rest(false, true), "mtp", "file transfer goes on with adb off");
-        assert_eq!(rest(false, false), "none", "and with both off the port offers nothing");
+        assert_eq!(
+            rest(false, true),
+            "mtp",
+            "file transfer goes on with adb off"
+        );
+        assert_eq!(
+            rest(false, false),
+            "none",
+            "and with both off the port offers nothing"
+        );
     }
 
     #[test]
     fn a_configuration_tells_whether_it_offers_mtp() {
         assert!(offers_mtp("mtp,adb") && offers_mtp("mtp"));
-        assert!(!offers_mtp("adb") && !offers_mtp("none") && !offers_mtp("sideload") && !offers_mtp("fastboot"));
+        assert!(
+            !offers_mtp("adb")
+                && !offers_mtp("none")
+                && !offers_mtp("sideload")
+                && !offers_mtp("fastboot")
+        );
     }
 }

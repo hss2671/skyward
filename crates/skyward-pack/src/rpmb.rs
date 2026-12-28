@@ -25,7 +25,9 @@ mod tests {
 
     #[test]
     fn only_selected_devices_receive_the_verified_arm64_adapter() {
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk {
+            entries: Vec::new(),
+        };
         install_selected(&mut rd, false).unwrap();
         assert!(rd.entries.is_empty());
         install_selected(&mut rd, true).unwrap();
@@ -33,8 +35,10 @@ mod tests {
         assert_eq!(library.mode, 0o100644);
         assert_eq!(&library.data[..7], b"\x7fELF\x02\x01\x01");
         assert_eq!(&library.data[18..20], &183u16.to_le_bytes());
-        assert_eq!(hex::encode(Sha256::digest(&library.data)),
-            "2685a381cb1878d349cc96f35853d1b45ee5aad1948b5ae12f6705663640a531");
+        assert_eq!(
+            hex::encode(Sha256::digest(&library.data)),
+            "2685a381cb1878d349cc96f35853d1b45ee5aad1948b5ae12f6705663640a531"
+        );
         assert_eq!(rd.find("skyward/rpmb-compat.c").unwrap().data, SOURCE);
     }
 }

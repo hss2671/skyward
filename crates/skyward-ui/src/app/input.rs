@@ -112,8 +112,19 @@ impl App {
         }
         match ev {
             Touch::Down(_, x, y) if self.finger.is_some() => {
-                if let Some((key, rect)) = self.hit_at(&t, x, y, scroll).filter(|&(action, _)| typing::is_key(action)) {
-                    fx.extend(self.key_touched(finger, key, self.on_glass(key, rect, scroll), x, y, None, now));
+                if let Some((key, rect)) = self
+                    .hit_at(&t, x, y, scroll)
+                    .filter(|&(action, _)| typing::is_key(action))
+                {
+                    fx.extend(self.key_touched(
+                        finger,
+                        key,
+                        self.on_glass(key, rect, scroll),
+                        x,
+                        y,
+                        None,
+                        now,
+                    ));
                 }
             }
             Touch::Down(_, x, y) => {
@@ -124,10 +135,20 @@ impl App {
                 // finger on a choice of it presses that, and one anywhere
                 // else closes the list and does nothing more.
                 if let Some(menu) = self.frame.as_ref().and_then(|fr| fr.menu.as_ref()) {
-                    let choice = menu.hits.iter().find(|h| h.rect.contains(x, y)).map(|h| h.action);
+                    let choice = menu
+                        .hits
+                        .iter()
+                        .find(|h| h.rect.contains(x, y))
+                        .map(|h| h.action);
                     self.finger = Some(finger);
                     self.drag = match choice {
-                        Some(action) => Drag::Press { x, y, action: Some(action), edge: None, at: now },
+                        Some(action) => Drag::Press {
+                            x,
+                            y,
+                            action: Some(action),
+                            edge: None,
+                            at: now,
+                        },
                         None => {
                             self.close_menu();
                             Drag::Held
@@ -151,16 +172,30 @@ impl App {
                 // page alone until it drags the page, and presses nothing.
                 if at_edge.is_some() && self.in_motion(now) {
                     self.finger = Some(finger);
-                    self.drag = Drag::Press { x, y, action: None, edge: at_edge, at: now };
+                    self.drag = Drag::Press {
+                        x,
+                        y,
+                        action: None,
+                        edge: at_edge,
+                        at: now,
+                    };
                     return fx;
                 }
                 // A terminal's screen or the editor's text gliding stops
                 // under a finger landing on it, which holds it to scroll on.
                 let glided = self.glide.take().filter(|(glide, ..)| !glide.at(now).1);
-                let history = self.frame.as_ref().and_then(|fr| fr.scrollback).filter(|(r, _)| r.contains(x, y + scroll));
+                let history = self
+                    .frame
+                    .as_ref()
+                    .and_then(|fr| fr.scrollback)
+                    .filter(|(r, _)| r.contains(x, y + scroll));
                 if let (Some(_), Some((_, pitch))) = (glided, history) {
                     self.finger = Some(finger);
-                    self.drag = Drag::History { last: y, carry: 0.0, pitch };
+                    self.drag = Drag::History {
+                        last: y,
+                        carry: 0.0,
+                        pitch,
+                    };
                     return fx;
                 }
                 // Anywhere else it stops such a page and holds it; the
@@ -174,7 +209,15 @@ impl App {
                 // A finger on a key holds that key, and leaves the page to
                 // the next finger.
                 if let Some((key, rect)) = hit.filter(|&(action, _)| typing::is_key(action)) {
-                    fx.extend(self.key_touched(finger, key, self.on_glass(key, rect, scroll), x, y, at_edge, now));
+                    fx.extend(self.key_touched(
+                        finger,
+                        key,
+                        self.on_glass(key, rect, scroll),
+                        x,
+                        y,
+                        at_edge,
+                        now,
+                    ));
                     self.show_held();
                     return fx;
                 }
@@ -186,25 +229,40 @@ impl App {
                 // A row of the page darkens behind its words a moment after
                 // the finger lands on it, if the finger stays.
                 let row = hit
-                    .filter(|&(a, r)| self.frame.as_ref().is_some_and(|fr| fr.hits.contains(&Hit { rect: r, action: a })))
+                    .filter(|&(a, r)| {
+                        self.frame
+                            .as_ref()
+                            .is_some_and(|fr| fr.hits.contains(&Hit { rect: r, action: a }))
+                    })
                     .filter(|&(a, r)| {
                         let plain = !matches!(
                             a,
-                            Action::Open(Screen::Search) | Action::Confirm(_) | Action::TypeInto(_) | Action::TypeIntoBackup(_) | Action::Caret | Action::Edit(_)
+                            Action::Open(Screen::Search)
+                                | Action::Confirm(_)
+                                | Action::TypeInto(_)
+                                | Action::TypeIntoBackup(_)
+                                | Action::Caret
+                                | Action::Edit(_)
                         );
                         row_wide(&t, r) && plain
                     })
                     .map(|(_, r)| r);
                 self.drag = match hit {
                     // A handle of the editor's selection is held at once.
-                    Some((Action::Edit(EditPart::Handle(end)), _)) => self.grab_handle(end, x, y + scroll, now),
+                    Some((Action::Edit(EditPart::Handle(end)), _)) => {
+                        self.grab_handle(end, x, y + scroll, now)
+                    }
                     Some((Action::Slider(which), track)) => {
                         self.set_slider(&t, which, track, x);
                         Drag::Slider(which, track)
                     }
                     Some((Action::Confirm(which), track)) if self.on_knob(track, x) => {
                         let knob_x = track.x + (track.w - track.h) * self.state.confirm;
-                        Drag::Confirm { which, track, grab: x - knob_x }
+                        Drag::Confirm {
+                            which,
+                            track,
+                            grab: x - knob_x,
+                        }
                     }
                     Some((Action::Pattern, _)) => {
                         self.state.pattern.clear();
@@ -213,30 +271,52 @@ impl App {
                     }
                     _ => {
                         if let Some(rect) = row {
-                            self.row_press = Some(RowPress { rect, rise: now + ROW_PRESS_DELAY_MS, fall: None });
+                            self.row_press = Some(RowPress {
+                                rect,
+                                rise: now + ROW_PRESS_DELAY_MS,
+                                fall: None,
+                            });
                             self.row_art = None;
                         }
-                        Drag::Press { x, y, action, edge: at_edge, at: now }
+                        Drag::Press {
+                            x,
+                            y,
+                            action,
+                            edge: at_edge,
+                            at: now,
+                        }
                     }
                 };
             }
             Touch::Move(_, x, y) if !leads => {
-                let Some(k) = self.key_holds.iter().position(|hold| hold.finger == finger) else { return fx };
+                let Some(k) = self.key_holds.iter().position(|hold| hold.finger == finger) else {
+                    return fx;
+                };
                 let hold = self.key_holds[k];
                 let (dx, dy) = (x - hold.x, y - hold.y);
                 let rect = hold.rect;
                 // A finger wavering on its key keeps it; one gone further
                 // has left it.
-                let on_key = x >= rect.x - slop && x < rect.x + rect.w + slop && y >= rect.y - slop && y < rect.y + rect.h + slop;
+                let on_key = x >= rect.x - slop
+                    && x < rect.x + rect.w + slop
+                    && y >= rect.y - slop
+                    && y < rect.y + rect.h + slop;
                 match hold.edge {
                     // A key at the edge gives way to a swipe in from there,
                     // which the page then follows.
-                    Some(from_left) if self.finger.is_none() && dx.abs() > slop && dx.abs() > dy.abs() => {
+                    Some(from_left)
+                        if self.finger.is_none() && dx.abs() > slop && dx.abs() > dy.abs() =>
+                    {
                         fx.extend(self.key_left(k, now));
                         self.key_holds.remove(k);
                         self.finger = Some(finger);
-                        self.drag =
-                            Drag::Edge { start: hold.x + sidebar_w, from_left, armed: false, x: x + sidebar_w, cy: hold.y - m.dp(CUE_LIFT_DP) };
+                        self.drag = Drag::Edge {
+                            start: hold.x + sidebar_w,
+                            from_left,
+                            armed: false,
+                            x: x + sidebar_w,
+                            cy: hold.y - m.dp(CUE_LIFT_DP),
+                        };
                         self.dirty = true;
                     }
                     _ if !on_key => fx.extend(self.key_left(k, now)),
@@ -244,20 +324,34 @@ impl App {
                 }
             }
             Touch::Move(_, x, y) => match std::mem::replace(&mut self.drag, Drag::Idle) {
-                Drag::Press { x: x0, y: y0, action, edge: at_edge, at } => {
+                Drag::Press {
+                    x: x0,
+                    y: y0,
+                    action,
+                    edge: at_edge,
+                    at,
+                } => {
                     self.tracker.add(now, y);
                     let (dx, dy) = (x - x0, y - y0);
                     self.drag = match at_edge {
                         Some(from_left) if dx.abs() > slop && dx.abs() > dy.abs() => {
                             self.dirty = true;
-                            Drag::Edge { start: x0 + sidebar_w, from_left, armed: false, x: x + sidebar_w, cy: y0 - m.dp(CUE_LIFT_DP) }
+                            Drag::Edge {
+                                start: x0 + sidebar_w,
+                                from_left,
+                                armed: false,
+                                x: x + sidebar_w,
+                                cy: y0 - m.dp(CUE_LIFT_DP),
+                            }
                         }
                         // A finger sliding along a field takes the field's
                         // cursor with it, the keyboard typing into that
                         // field from then on.
                         _ if dx.abs() > slop && dx.abs() > dy.abs() && self.field.is_some() => {
                             let field = self.field.take().expect("the finger came down on a field");
-                            fx.extend(self.act(action.expect("a field answers the finger on it"), now));
+                            fx.extend(
+                                self.act(action.expect("a field answers the finger on it"), now),
+                            );
                             self.drag_caret(field, x, now + CARET_CREEP_MS)
                         }
                         // A finger sliding off a choice of a list open
@@ -272,7 +366,11 @@ impl App {
                             Drag::Thumb { grab }
                         }
                         _ if dy.abs() > slop => {
-                            let history = self.frame.as_ref().and_then(|fr| fr.scrollback).filter(|(r, _)| r.contains(x0, y0 + scroll));
+                            let history = self
+                                .frame
+                                .as_ref()
+                                .and_then(|fr| fr.scrollback)
+                                .filter(|(r, _)| r.contains(x0, y0 + scroll));
                             if let Some((_, pitch)) = history {
                                 self.scroll_history(y0, y, 0.0, pitch)
                             } else {
@@ -285,7 +383,13 @@ impl App {
                                 Drag::Scroll { last: y }
                             }
                         }
-                        _ => Drag::Press { x: x0, y: y0, action, edge: at_edge, at },
+                        _ => Drag::Press {
+                            x: x0,
+                            y: y0,
+                            action,
+                            edge: at_edge,
+                            at,
+                        },
                     };
                     if !matches!(self.drag, Drag::Press { .. }) {
                         self.let_row_go(now);
@@ -296,7 +400,13 @@ impl App {
                     self.drag_by(last - y);
                     self.drag = Drag::Scroll { last: y };
                 }
-                Drag::Edge { start, from_left, armed, cy, .. } => {
+                Drag::Edge {
+                    start,
+                    from_left,
+                    armed,
+                    cy,
+                    ..
+                } => {
                     let travel = if from_left { x - start } else { start - x };
                     let ready = travel > m.dp(BACK_SWIPE_DP);
                     // A tap of the motor as the `<` appears, as the system
@@ -304,7 +414,13 @@ impl App {
                     if ready && !armed && self.state.vibrate {
                         fx.push(Effect::Haptic);
                     }
-                    self.drag = Drag::Edge { start, from_left, armed: ready, x, cy };
+                    self.drag = Drag::Edge {
+                        start,
+                        from_left,
+                        armed: ready,
+                        x,
+                        cy,
+                    };
                     self.dirty = true;
                 }
                 Drag::Slider(which, track) => {
@@ -327,7 +443,11 @@ impl App {
                 }
                 Drag::Handle { off, next, .. } => {
                     self.move_handle(off, (x, y));
-                    self.drag = Drag::Handle { off, at: (x, y), next };
+                    self.drag = Drag::Handle {
+                        off,
+                        at: (x, y),
+                        next,
+                    };
                 }
                 Drag::Thumb { grab } => {
                     self.drag_thumb(grab, y);
@@ -346,10 +466,15 @@ impl App {
             Touch::Up(_) => match std::mem::replace(&mut self.drag, Drag::Idle) {
                 // A tap on the editor's text, the mark that scrolls it
                 // included, puts the cursor there.
-                Drag::Press { x, y, action: None | Some(Action::Edit(EditPart::Thumb)), .. } if self.screen() == Screen::Editor => {
-                    self.text_tapped(x, y + scroll, now)
-                }
-                Drag::Press { x, action: Some(a), .. } => {
+                Drag::Press {
+                    x,
+                    y,
+                    action: None | Some(Action::Edit(EditPart::Thumb)),
+                    ..
+                } if self.screen() == Screen::Editor => self.text_tapped(x, y + scroll, now),
+                Drag::Press {
+                    x, action: Some(a), ..
+                } => {
                     if let Some(p) = &mut self.row_press {
                         p.lift(now);
                     }
@@ -368,12 +493,21 @@ impl App {
                     let speed = self.tracker.velocity(now);
                     if speed.abs() >= m.dp(MIN_FLING_DP) {
                         let speed = speed.clamp(-m.dp(MAX_FLING_DP), m.dp(MAX_FLING_DP));
-                        self.glide = Some((Fling::new(now, 0.0, speed, self.px_per_dp * 160.0), pitch, 0));
+                        self.glide = Some((
+                            Fling::new(now, 0.0, speed, self.px_per_dp * 160.0),
+                            pitch,
+                            0,
+                        ));
                     }
                 }
                 Drag::Scroll { .. } if self.pull != 0.0 => {
                     // A page let go past its end springs back.
-                    self.bounce = Some(Spring::new(now, motion::rubber(self.pull, self.h as f32), 0.0, 0.4));
+                    self.bounce = Some(Spring::new(
+                        now,
+                        motion::rubber(self.pull, self.h as f32),
+                        0.0,
+                        0.4,
+                    ));
                     self.pull = 0.0;
                     self.dirty = true;
                 }
@@ -390,12 +524,20 @@ impl App {
                         Fling::new(now, scroll, speed, self.px_per_dp * 160.0)
                     });
                     match glide {
-                        Some(glide) if !(folding(scroll) && folding(glide.at(u64::MAX).0)) => self.fling = Some(glide),
+                        Some(glide) if !(folding(scroll) && folding(glide.at(u64::MAX).0)) => {
+                            self.fling = Some(glide)
+                        }
                         _ => self.settle_fold(now),
                     }
                 }
                 Drag::Edge { armed: true, .. } => fx.extend(self.back(now)),
-                Drag::Edge { start, from_left, x, cy, .. } => {
+                Drag::Edge {
+                    start,
+                    from_left,
+                    x,
+                    cy,
+                    ..
+                } => {
                     // Short of going back, the cue sinks back into the edge.
                     let travel = if from_left { x - start } else { start - x };
                     let depth = widgets::back_cue_depth(&t, travel);
@@ -435,39 +577,86 @@ impl App {
         let back = widgets::back_rect(t);
         let strip = fr.pinned.as_ref().map(|p| (p, pinned_top(t, p, scroll)));
         let on_strip = strip.filter(|&(p, top)| y >= top && y < top + p.canvas.h as f32);
-        let dock = fr.dock.as_ref().map(|d| (d, self.h as f32 - d.canvas.h as f32));
+        let dock = fr
+            .dock
+            .as_ref()
+            .map(|d| (d, self.h as f32 - d.canvas.h as f32));
         let on_dock = dock.filter(|&(_, top)| y >= top);
-        let button = fr.buttons().map(|(place, _, a)| (a, widgets::button_rect(t, place))).find(|(_, r)| r.contains(x, y));
+        let button = fr
+            .buttons()
+            .map(|(place, _, a)| (a, widgets::button_rect(t, place)))
+            .find(|(_, r)| r.contains(x, y));
         if fr.back && back.contains(x, y) {
             Some((Action::Back, back))
         } else if let Some(button) = button {
             Some(button)
         } else if let Some((d, top)) = on_dock {
-            d.hits.iter().find(|h| h.rect.contains(x, y - top)).map(|h| (h.action, Rect { y: h.rect.y + top, ..h.rect }))
+            d.hits
+                .iter()
+                .find(|h| h.rect.contains(x, y - top))
+                .map(|h| {
+                    (
+                        h.action,
+                        Rect {
+                            y: h.rect.y + top,
+                            ..h.rect
+                        },
+                    )
+                })
         } else if let Some((p, top)) = on_strip {
-            p.hits.iter().find(|h| h.rect.contains(x, y - top)).map(|h| (h.action, Rect { y: h.rect.y + top, ..h.rect }))
+            p.hits
+                .iter()
+                .find(|h| h.rect.contains(x, y - top))
+                .map(|h| {
+                    (
+                        h.action,
+                        Rect {
+                            y: h.rect.y + top,
+                            ..h.rect
+                        },
+                    )
+                })
         } else if self.bar.on && y < widgets::bar_bottom(t) {
             None
         } else {
             // A search bar folding away answers only on what is left of it.
-            fr.hit(x, y + scroll).filter(|h| fr.shown(h.rect, scroll).is_some_and(|r| r.contains(x, y))).map(|h| (h.action, h.rect))
+            fr.hit(x, y + scroll)
+                .filter(|h| fr.shown(h.rect, scroll).is_some_and(|r| r.contains(x, y)))
+                .map(|h| (h.action, h.rect))
         }
     }
 
     /// Where on the glass the control hit at `rect` answers: one of the
     /// page's is `scroll` above its place on the page.
     fn on_glass(&self, action: Action, rect: Rect, scroll: f32) -> Rect {
-        let on_page = self.frame.as_ref().is_some_and(|fr| fr.hits.contains(&Hit { rect, action }));
-        Rect { y: if on_page { rect.y - scroll } else { rect.y }, ..rect }
+        let on_page = self
+            .frame
+            .as_ref()
+            .is_some_and(|fr| fr.hits.contains(&Hit { rect, action }));
+        Rect {
+            y: if on_page { rect.y - scroll } else { rect.y },
+            ..rect
+        }
     }
 
     /// The button a finger holds down, which shows held at once: `<`, the
     /// search page's round button, or the home page's search bar.
     pub(super) fn pressing(&self) -> Option<Action> {
-        let button = |a: Action| self.frame.iter().flat_map(|fr| fr.buttons()).any(|(_, _, of)| of == a);
+        let button = |a: Action| {
+            self.frame
+                .iter()
+                .flat_map(|fr| fr.buttons())
+                .any(|(_, _, of)| of == a)
+        };
         match self.drag {
-            Drag::Press { action: Some(a @ (Action::Back | Action::CloseSearch | Action::Open(Screen::Search))), .. } => Some(a),
-            Drag::Press { action: Some(a), .. } if button(a) => Some(a),
+            Drag::Press {
+                action:
+                    Some(a @ (Action::Back | Action::CloseSearch | Action::Open(Screen::Search))),
+                ..
+            } => Some(a),
+            Drag::Press {
+                action: Some(a), ..
+            } if button(a) => Some(a),
             _ => None,
         }
     }
@@ -502,7 +691,10 @@ impl App {
         }
         self.end_turn();
         if let Some((first, at)) = self.chord
-            && matches!((first, key), (Key::Power, Key::VolumeDown) | (Key::VolumeDown, Key::Power))
+            && matches!(
+                (first, key),
+                (Key::Power, Key::VolumeDown) | (Key::VolumeDown, Key::Power)
+            )
             && now < at + CHORD_MS
         {
             return self.screenshot(key, now);
@@ -551,7 +743,9 @@ impl App {
         if self.state.vibrate {
             fx.push(Effect::Haptic);
         }
-        fx.push(Effect::Screenshot { storage: self.state.place_open(Place::Storage) });
+        fx.push(Effect::Screenshot {
+            storage: self.state.place_open(Place::Storage),
+        });
         fx
     }
 
@@ -572,9 +766,32 @@ impl App {
                 self.button = Some((key, Press::Spent));
                 self.act(Action::Back, at)
             }
+            Key::Home => {
+                self.button = Some((key, Press::Spent));
+                self.home_key(now)
+            }
+            Key::Menu => {
+                self.button = Some((key, Press::Spent));
+                if self.menu_open() {
+                    self.close_menu();
+                    return Vec::new();
+                }
+                match self.screen() {
+                    Screen::Home => self.act(Action::Open(Screen::Advanced), at),
+                    Screen::Files => self.act(Action::OpenFolderMenu, at),
+                    Screen::Editor => self.act(Action::Edit(EditPart::Do(EditAct::Menu)), at),
+                    _ => Vec::new(),
+                }
+            }
             Key::VolumeUp | Key::VolumeDown => {
                 let down = key == Key::VolumeDown;
-                self.button = Some((key, Press::Volume { down, next: at + REPEAT_DELAY_MS }));
+                self.button = Some((
+                    key,
+                    Press::Volume {
+                        down,
+                        next: at + REPEAT_DELAY_MS,
+                    },
+                ));
                 self.volume(down, at)
             }
             // A press before the page it lands on is drawn is lost, rather
@@ -589,8 +806,19 @@ impl App {
                 match self.keys.then(|| self.lit_on(pane)).flatten() {
                     // Held on a swipe-to-confirm control, the key slides
                     // its knob along as a finger would.
-                    Some(Spot { stop: Stop::Hit(Action::Confirm(which)), rect, .. }) => {
-                        self.button = Some((key, Press::Slide { which, track: rect, at }))
+                    Some(Spot {
+                        stop: Stop::Hit(Action::Confirm(which)),
+                        rect,
+                        ..
+                    }) => {
+                        self.button = Some((
+                            key,
+                            Press::Slide {
+                                which,
+                                track: rect,
+                                at,
+                            },
+                        ))
                     }
                     Some(spot) => self.button = Some((key, Press::Power { pane, spot, at })),
                     // Turning the screen off, the key ticks the motor.
@@ -673,8 +901,17 @@ impl App {
     pub(super) fn paint_knob(&mut self, t: &Theme, f: &Fonts, which: Confirm, track: Rect) {
         let (label, danger) = pages::confirm_label(which, &self.state);
         if let Some(fr) = self.frame.as_mut() {
-            fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.bg);
-            widgets::confirm(&mut fr.canvas, t, f, track.y, label, danger, self.state.confirm);
+            fr.canvas
+                .fill_rect(track.x, track.y, track.w, track.h, t.pal.bg);
+            widgets::confirm(
+                &mut fr.canvas,
+                t,
+                f,
+                track.y,
+                label,
+                danger,
+                self.state.confirm,
+            );
         }
         self.layer = None;
     }
@@ -692,7 +929,13 @@ mod tests {
         let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Home, W, H, PPD);
         let mut c = Canvas::new(W, H);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
+        let row = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Backup))
+            .expect("on the home page")
+            .rect;
         // The card between the row's words and its arrow.
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
         app.compose(&mut c, &f, &i, "12:00", 0);
@@ -701,16 +944,30 @@ mod tests {
 
         app.touch(Touch::Down(0, x, y), &f, 1000);
         let rise = 1000 + ROW_PRESS_DELAY_MS;
-        assert_eq!(app.deadline(1000), Some(rise), "nothing moves until the row starts darkening");
+        assert_eq!(
+            app.deadline(1000),
+            Some(rise),
+            "nothing moves until the row starts darkening"
+        );
         app.compose(&mut c, &f, &i, "12:00", 1000);
-        assert!(app.row_art.is_none(), "a finger that may yet scroll does not wait for the row drawn held down");
+        assert!(
+            app.row_art.is_none(),
+            "a finger that may yet scroll does not wait for the row drawn held down"
+        );
         app.compose(&mut c, &f, &i, "12:00", rise);
         assert_eq!(grey_at(&c, x, y), t.pal.card.r, "it has not started yet");
         app.compose(&mut c, &f, &i, "12:00", rise + 30);
         let partway = grey_at(&c, x, y);
-        assert!(partway < 255 && partway > 225, "darkening after 30 ms: {partway}");
+        assert!(
+            partway < 255 && partway > 225,
+            "darkening after 30 ms: {partway}"
+        );
         app.compose(&mut c, &f, &i, "12:00", 2000);
-        assert_eq!(grey_at(&c, x, y), 225, "as dark as the stock settings' row held down");
+        assert_eq!(
+            grey_at(&c, x, y),
+            225,
+            "as dark as the stock settings' row held down"
+        );
         assert_eq!(darkest(&c, row), ink, "its words keep their ink");
         assert_ne!(app.deadline(2000), Some(0), "held still, nothing moves");
 
@@ -719,7 +976,10 @@ mod tests {
         assert_eq!(app.deadline(2100), Some(0));
         app.touch(Touch::Up(0), &f, 2200);
         app.tick(3000);
-        assert!(app.row_press.is_none() && app.row_art.is_none(), "faded, it is let go");
+        assert!(
+            app.row_press.is_none() && app.row_art.is_none(),
+            "faded, it is let go"
+        );
         assert_eq!(app.screen(), Screen::Home, "a scroll opens nothing");
     }
 
@@ -728,7 +988,13 @@ mod tests {
         let (f, i) = (fonts(), info());
         let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Backup)).expect("on the home page").rect;
+        let row = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Backup))
+            .expect("on the home page")
+            .rect;
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
         app.touch(Touch::Down(0, x, y), &f, 1000);
         app.touch(Touch::Move(0, x, y + t.m.dp(30.0)), &f, 1050);
@@ -741,7 +1007,13 @@ mod tests {
         let t = Theme::light(W, H, PPD);
         let mut app = App::new(Screen::Settings, W, H, PPD);
         let mut c = Canvas::new(W, H);
-        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Toggle(Switch::Vibrate)).expect("on the settings page").rect;
+        let row = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Toggle(Switch::Vibrate))
+            .expect("on the settings page")
+            .rect;
         let (x, y) = (W as f32 * 0.6, row.y + row.h / 2.0);
         tap_at(&mut app, &f, &i, Action::Toggle(Switch::Vibrate), 1000);
         assert!(!app.state.vibrate, "the tap worked the switch");
@@ -773,7 +1045,10 @@ mod tests {
         let disc = over(t.pal.button_press, t.pal.bg).r;
         assert_eq!(grey_at(&c, cx + r * 0.6, cy), disc, "darker at once");
         let arrow = darkest(&c, around);
-        assert!(arrow.abs_diff(85) <= 2, "the stock `<` held down is 85, not {arrow}");
+        assert!(
+            arrow.abs_diff(85) <= 2,
+            "the stock `<` held down is 85, not {arrow}"
+        );
         // A finger moving off lets it go.
         app.touch(Touch::Move(0, bx, by + t.m.dp(40.0)), &f, 6050);
         app.compose(&mut c, &f, &i, "12:00", 6050);
@@ -788,13 +1063,25 @@ mod tests {
         let (x, y) = button.centre();
         app.touch(Touch::Down(0, x, y), &f, 1000);
         app.compose(&mut c, &f, &i, "12:00", 1000);
-        assert_eq!(grey_at(&c, x, y + button.h * 0.35), over(t.pal.button_press, t.pal.search).r);
+        assert_eq!(
+            grey_at(&c, x, y + button.h * 0.35),
+            over(t.pal.button_press, t.pal.search).r
+        );
         let cross = darkest(&c, button);
-        assert!(cross.abs_diff(70) <= 2, "the stock cross held down is 70, not {cross}");
+        assert!(
+            cross.abs_diff(70) <= 2,
+            "the stock cross held down is 70, not {cross}"
+        );
 
         // The home page's search bar, clear of its words.
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let bar = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::Search)).expect("on the home page").rect;
+        let bar = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Search))
+            .expect("on the home page")
+            .rect;
         let (x, y) = (bar.x + bar.w * 0.8, bar.y + bar.h / 2.0);
         app.touch(Touch::Down(0, x, y), &f, 1000);
         app.compose(&mut c, &f, &i, "12:00", 1000);
@@ -828,11 +1115,18 @@ mod tests {
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.touch(Touch::Down(0, 10.0, 1600.0), &f, 0);
         app.touch(Touch::Move(0, 80.0, 1600.0), &f, 8);
-        assert!(app.touch(Touch::Move(0, 400.0, 1600.0), &f, 16).is_empty(), "no tap of the motor");
+        assert!(
+            app.touch(Touch::Move(0, 400.0, 1600.0), &f, 16).is_empty(),
+            "no tap of the motor"
+        );
         assert!(!matches!(app.drag, Drag::Edge { .. }), "no cue");
         app.touch(Touch::Up(0), &f, 24);
         assert_eq!(app.screen(), Screen::Home);
-        assert_eq!(app.deadline(24), app.idle_due(), "nothing left on screen to settle");
+        assert_eq!(
+            app.deadline(24),
+            app.idle_due(),
+            "nothing left on screen to settle"
+        );
     }
 
     #[test]
@@ -842,11 +1136,22 @@ mod tests {
         let ready = app.theme().m.dp(BACK_SWIPE_DP);
         app.touch(Touch::Down(0, 10.0, 1600.0), &f, 0);
         assert!(app.touch(Touch::Move(0, 80.0, 1600.0), &f, 8).is_empty());
-        assert_eq!(app.touch(Touch::Move(0, 20.0 + ready, 1600.0), &f, 16), vec![Effect::Haptic]);
-        assert!(app.touch(Touch::Move(0, 60.0 + ready, 1600.0), &f, 24).is_empty(), "one tap while armed");
+        assert_eq!(
+            app.touch(Touch::Move(0, 20.0 + ready, 1600.0), &f, 16),
+            vec![Effect::Haptic]
+        );
+        assert!(
+            app.touch(Touch::Move(0, 60.0 + ready, 1600.0), &f, 24)
+                .is_empty(),
+            "one tap while armed"
+        );
         app.touch(Touch::Move(0, 40.0, 1600.0), &f, 32);
         app.touch(Touch::Up(0), &f, 40);
-        assert_eq!(app.screen(), Screen::Reboot, "pulled back in, it does not go back");
+        assert_eq!(
+            app.screen(),
+            Screen::Reboot,
+            "pulled back in, it does not go back"
+        );
         assert_eq!(app.deadline(40), Some(0), "the cue is sinking back");
         app.tick(1000);
         assert_eq!(app.deadline(1000), app.idle_due());
@@ -871,10 +1176,16 @@ mod tests {
         app.touch(Touch::Move(0, 80.0, 1610.0), &f, 8);
         app.touch(Touch::Move(0, 200.0, 1300.0), &f, 16);
         app.touch(Touch::Move(0, 150.0, 1900.0), &f, 24);
-        let Drag::Edge { cy, .. } = app.drag else { panic!("still swiping in from the edge") };
+        let Drag::Edge { cy, .. } = app.drag else {
+            panic!("still swiping in from the edge")
+        };
         assert_eq!(cy, at, "the finger wandered up and down");
         app.touch(Touch::Move(0, 40.0, 2100.0), &f, 32);
         app.touch(Touch::Up(0), &f, 40);
-        assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
+        assert_eq!(
+            app.cue.as_ref().map(|c| c.1),
+            Some(at),
+            "it sinks back where it was"
+        );
     }
 }

@@ -25,7 +25,10 @@ fn page_flip_complete(mut bytes: &[u8]) -> Result<bool> {
         anyhow::ensure!(bytes.len() >= 8, "truncated DRM event header");
         let kind = u32::from_ne_bytes(bytes[..4].try_into()?);
         let len = u32::from_ne_bytes(bytes[4..8].try_into()?) as usize;
-        anyhow::ensure!(len >= 8 && len <= bytes.len(), "invalid DRM event length {len}");
+        anyhow::ensure!(
+            len >= 8 && len <= bytes.len(),
+            "invalid DRM event length {len}"
+        );
         // DRM_EVENT_FLIP_COMPLETE, with the drm_event_vblank payload.
         if kind == 2 {
             anyhow::ensure!(len >= 32, "truncated DRM page flip event");
@@ -107,7 +110,9 @@ impl SdeMode {
         let mut current = false;
         let (mut topology, mut dsc) = (None, false);
         for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             if key == "mode_name" {
                 if current {
                     break;
@@ -121,7 +126,8 @@ impl SdeMode {
                 }
             }
         }
-        let topology = topology.ok_or_else(|| anyhow::anyhow!("mode_properties describes no topology for {name}"))?;
+        let topology = topology
+            .ok_or_else(|| anyhow::anyhow!("mode_properties describes no topology for {name}"))?;
         let mixers = if topology.contains("quadpipe") {
             4
         } else if topology.contains("dualpipe") {
@@ -141,28 +147,34 @@ impl SdeMode {
 /// in SDE_SPR_INIT_CFG_V2, which adds the cfg18 fields after the first's.
 #[cfg(any(target_os = "android", test))]
 mod spr {
-    use anyhow::{bail, Result};
+    use anyhow::{Result, bail};
 
     /// Red and blue taken at every other pixel, green at each.
     const DECIMATION: [u16; 4] = [1, 0, 1, 0];
     /// Two colour phases, eight steps apart.
     const COLOUR_PHASE_STEP: u16 = 8;
     const COLOUR_PHASE_REPEAT: u16 = 2;
-    const COLOUR_PHASES: [i32; 24] = [-2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const COLOUR_PHASES: [i32; 24] = [
+        -2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
     /// Filtering through four taps, with their coefficients.
     const FOUR_TAP: u16 = 2;
-    const FOUR_TAP_COEFFICIENTS: [i32; 16] = [128, 256, 128, 0, 86, 241, 164, 21, 52, 204, 204, 52, 21, 164, 241, 86];
+    const FOUR_TAP_COEFFICIENTS: [i32; 16] = [
+        128, 256, 128, 0, 86, 241, 164, 21, 52, 204, 204, 52, 21, 164, 241, 86,
+    ];
     const ADAPTIVE_YYGM: u16 = 0;
     const ADAPTIVE_STRENGTHS: [u16; 5] = [0, 4, 8, 12, 16];
     const OPR_GAINS: [u16; 4] = [341, 341, 341, 0];
     const OPR_OFFSETS: [u16; 32] = [
-        0, 132, 264, 396, 529, 661, 793, 925, 1057, 1189, 1321, 1453, 1586, 1718, 1850, 1982, 2114, 2246, 2378, 2510, 2643, 2775, 2907,
-        3039, 3171, 3303, 3435, 3567, 3700, 3832, 3964, 4095,
+        0, 132, 264, 396, 529, 661, 793, 925, 1057, 1189, 1321, 1453, 1586, 1718, 1850, 1982, 2114,
+        2246, 2378, 2510, 2643, 2775, 2907, 3039, 3171, 3303, 3435, 3567, 3700, 3832, 3964, 4095,
     ];
 
     /// The layout the capabilities blob names, among its key=value lines.
     pub fn pack_type(capabilities: &str) -> Option<&str> {
-        capabilities.lines().find_map(|line| line.strip_prefix("spr_pack_type="))
+        capabilities
+            .lines()
+            .find_map(|line| line.strip_prefix("spr_pack_type="))
     }
 
     /// The setup for a panel laid out as `pack_type`, as the CRTC property
@@ -170,7 +182,9 @@ mod spr {
     /// aligned as the phone's C compiler aligns them.
     pub fn setup(pack_type: &str, property: &str) -> Result<Vec<u8>> {
         if pack_type != "pentile" {
-            bail!("the panel's sub-pixels are laid out as {pack_type}, and only a pentile layout is set up");
+            bail!(
+                "the panel's sub-pixels are laid out as {pack_type}, and only a pentile layout is set up"
+            );
         }
         let cfg18 = match property {
             "SDE_SPR_INIT_CFG_V1" => false,
@@ -182,7 +196,21 @@ mod spr {
         out.extend(0u64.to_ne_bytes());
         // cfg0 to cfg9: the block on, no white sub-pixel, and the phases,
         // filter and adaptive mode
-        put16(&mut out, &[1, 1, 1, 0, 0, COLOUR_PHASE_STEP, COLOUR_PHASE_REPEAT, FOUR_TAP, ADAPTIVE_YYGM, 0]);
+        put16(
+            &mut out,
+            &[
+                1,
+                1,
+                1,
+                0,
+                0,
+                COLOUR_PHASE_STEP,
+                COLOUR_PHASE_REPEAT,
+                FOUR_TAP,
+                ADAPTIVE_YYGM,
+                0,
+            ],
+        );
         // cfg10
         out.extend(0u32.to_ne_bytes());
         // cfg11 to cfg15
@@ -232,7 +260,13 @@ mod spr {
         fn the_layout_is_read_from_the_capabilities() {
             let text = "panel name=xiaomi o2 42 02 0a cmd mode dsc dsi panel\nspr_pack_type=pentile\nspr_pack_type_mode=BG-RG Type B\n";
             assert_eq!(pack_type(text), Some("pentile"));
-            assert_eq!(pack_type("panel name=xiaomi 42 02 0a cmd mode dsc dsi panel\nspr_pack_type_mode=BG-RG Type B\n"), None, "the mode alone names none");
+            assert_eq!(
+                pack_type(
+                    "panel name=xiaomi 42 02 0a cmd mode dsc dsi panel\nspr_pack_type_mode=BG-RG Type B\n"
+                ),
+                None,
+                "the mode alone names none"
+            );
         }
 
         #[test]
@@ -240,15 +274,40 @@ mod spr {
             let v1 = setup("pentile", "SDE_SPR_INIT_CFG_V1").unwrap();
             let v2 = setup("pentile", "SDE_SPR_INIT_CFG_V2").unwrap();
             assert_eq!((v1.len(), v2.len()), (296, 304));
-            assert_eq!(v1[..292], v2[..292], "the second adds fields after the first's");
+            assert_eq!(
+                v1[..292],
+                v2[..292],
+                "the second adds fields after the first's"
+            );
             assert_eq!(v2[292..], [0; 12], "cfg18 off");
             assert_eq!(u16_at(&v1, 8), 1, "cfg0, the block on");
-            assert_eq!((u16_at(&v1, 18), u16_at(&v1, 20), u16_at(&v1, 22), u16_at(&v1, 24)), (8, 2, 2, 0), "cfg5 to cfg8");
-            assert_eq!((u16_at(&v1, 32), u16_at(&v1, 34)), (1, 0), "cfg11: red decimated, green not");
+            assert_eq!(
+                (
+                    u16_at(&v1, 18),
+                    u16_at(&v1, 20),
+                    u16_at(&v1, 22),
+                    u16_at(&v1, 24)
+                ),
+                (8, 2, 2, 0),
+                "cfg5 to cfg8"
+            );
+            assert_eq!(
+                (u16_at(&v1, 32), u16_at(&v1, 34)),
+                (1, 0),
+                "cfg11: red decimated, green not"
+            );
             assert_eq!(u16_at(&v1, 68), 132, "cfg15 starts at 66");
             assert_eq!(u16_at(&v1, 128), 4095, "and ends at 130");
-            assert_eq!((i32_at(&v1, 132), i32_at(&v1, 136)), (128, 256), "cfg16 starts at 132");
-            assert_eq!((i32_at(&v1, 196), i32_at(&v1, 200), i32_at(&v1, 244)), (-2, 2, 2), "cfg17 starts at 196");
+            assert_eq!(
+                (i32_at(&v1, 132), i32_at(&v1, 136)),
+                (128, 256),
+                "cfg16 starts at 132"
+            );
+            assert_eq!(
+                (i32_at(&v1, 196), i32_at(&v1, 200), i32_at(&v1, 244)),
+                (-2, 2, 2),
+                "cfg17 starts at 196"
+            );
         }
 
         #[test]
@@ -269,8 +328,20 @@ mod tests {
 
     #[test]
     fn reads_the_topology_of_the_named_mode() {
-        assert_eq!(SdeMode::find(ISHTAR, "1440x3200x120cmd").unwrap(), SdeMode { mixers: 2, dsc: true });
-        assert_eq!(SdeMode::find(ISHTAR, "1080x2400x60cmd").unwrap(), SdeMode { mixers: 1, dsc: false });
+        assert_eq!(
+            SdeMode::find(ISHTAR, "1440x3200x120cmd").unwrap(),
+            SdeMode {
+                mixers: 2,
+                dsc: true
+            }
+        );
+        assert_eq!(
+            SdeMode::find(ISHTAR, "1080x2400x60cmd").unwrap(),
+            SdeMode {
+                mixers: 1,
+                dsc: false
+            }
+        );
         assert!(SdeMode::find(ISHTAR, "1440x3200x90cmd").is_err());
     }
 }
@@ -279,14 +350,14 @@ mod tests {
 pub mod kms {
     use super::*;
     use crate::commit::CommitWorker;
-    use anyhow::{anyhow, Context};
+    use anyhow::{Context, anyhow};
+    use drm::Device;
     use drm::buffer::{self, DrmFourcc, DrmModifier, PlanarBuffer};
     use drm::control::dumbbuffer::DumbBuffer;
     use drm::control::{
-        atomic, connector, framebuffer, plane, property, AtomicCommitFlags, Device as ControlDevice, FbCmd2Flags, ModeTypeFlags, PlaneType,
-        ResourceHandle,
+        AtomicCommitFlags, Device as ControlDevice, FbCmd2Flags, ModeTypeFlags, PlaneType,
+        ResourceHandle, atomic, connector, framebuffer, plane, property,
     };
-    use drm::Device;
     use std::collections::HashMap;
     use std::fs::{File, OpenOptions};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -362,7 +433,10 @@ pub mod kms {
         }
 
         fn get(&self, name: &str) -> Result<(property::Handle, u64)> {
-            self.0.get(name).copied().ok_or_else(|| anyhow!("KMS property {name} missing"))
+            self.0
+                .get(name)
+                .copied()
+                .ok_or_else(|| anyhow!("KMS property {name} missing"))
         }
 
         fn handle(&self, name: &str) -> Result<property::Handle> {
@@ -374,17 +448,27 @@ pub mod kms {
         }
 
         fn line(&self) -> String {
-            let mut parts: Vec<String> = self.0.iter().map(|(name, (_, value))| format!("{name}={value}")).collect();
+            let mut parts: Vec<String> = self
+                .0
+                .iter()
+                .map(|(name, (_, value))| format!("{name}={value}"))
+                .collect();
             parts.sort();
             parts.join(" ")
         }
     }
 
     fn open_card(path: &str) -> Result<Card> {
-        let file = OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("open {path}"))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("open {path}"))?;
         let card = Card(file);
-        card.set_client_capability(drm::ClientCapability::UniversalPlanes, true).context("enable universal planes")?;
-        card.set_client_capability(drm::ClientCapability::Atomic, true).context("enable atomic modesetting")?;
+        card.set_client_capability(drm::ClientCapability::UniversalPlanes, true)
+            .context("enable universal planes")?;
+        card.set_client_capability(drm::ClientCapability::Atomic, true)
+            .context("enable atomic modesetting")?;
         Ok(card)
     }
 
@@ -392,7 +476,12 @@ pub mod kms {
     fn enum_value(card: &Card, id: property::Handle, choice: &str) -> Result<u64> {
         let info = card.get_property(id).context("read property")?;
         match info.value_type() {
-            property::ValueType::Enum(e) => e.values().1.iter().find(|v| v.name().to_str() == Ok(choice)).map(|v| v.value()),
+            property::ValueType::Enum(e) => e
+                .values()
+                .1
+                .iter()
+                .find(|v| v.name().to_str() == Ok(choice))
+                .map(|v| v.value()),
             _ => None,
         }
         .ok_or_else(|| anyhow!("{} offers no {choice}", info.name().to_string_lossy()))
@@ -401,17 +490,33 @@ pub mod kms {
     /// Built-in panel interfaces. Writeback and external outputs are never
     /// the recovery's screen.
     fn is_panel(interface: connector::Interface) -> bool {
-        matches!(interface, connector::Interface::DSI | connector::Interface::EmbeddedDisplayPort | connector::Interface::LVDS)
+        matches!(
+            interface,
+            connector::Interface::DSI
+                | connector::Interface::EmbeddedDisplayPort
+                | connector::Interface::LVDS
+        )
     }
 
     /// Legacy drivers may need the ioctl to finish the commit without
     /// allocating a userspace flip event. Otherwise retain the bounded
     /// event wait used by modern devices.
-    fn commit(card: &Card, req: atomic::AtomicModeReq, flags: AtomicCommitFlags, blocking: bool) -> Result<()> {
+    fn commit(
+        card: &Card,
+        req: atomic::AtomicModeReq,
+        flags: AtomicCommitFlags,
+        blocking: bool,
+    ) -> Result<()> {
         if blocking {
-            return card.atomic_commit(flags, req).context("blocking atomic commit");
+            return card
+                .atomic_commit(flags, req)
+                .context("blocking atomic commit");
         }
-        card.atomic_commit(flags | AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, req).context("atomic commit")?;
+        card.atomic_commit(
+            flags | AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT,
+            req,
+        )
+        .context("atomic commit")?;
         flipped(card)
     }
 
@@ -421,7 +526,11 @@ pub mod kms {
         let deadline = Instant::now() + COMMIT_TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let mut pfd = libc::pollfd { fd: card.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut pfd = libc::pollfd {
+                fd: card.as_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             let n = unsafe { libc::poll(&mut pfd, 1, left.as_millis() as i32) };
             if n < 0 {
                 let err = std::io::Error::last_os_error();
@@ -431,7 +540,10 @@ pub mod kms {
                 return Err(err).context("wait for the display");
             }
             if n == 0 {
-                return Err(anyhow!("the display did not complete the commit within {} ms", COMMIT_TIMEOUT.as_millis()));
+                return Err(anyhow!(
+                    "the display did not complete the commit within {} ms",
+                    COMMIT_TIMEOUT.as_millis()
+                ));
             }
             use std::io::Read;
             let mut events = [0u8; 4096];
@@ -458,33 +570,75 @@ pub mod kms {
         for &h in res.connectors() {
             let c = card.get_connector(h, true).context("read connector")?;
             let encoder = c.current_encoder().map(u32::from);
-            writeln!(out, "connector {} {:?} {:?} encoder {encoder:?} {} modes", u32::from(h), c.interface(), c.state(), c.modes().len())?;
+            writeln!(
+                out,
+                "connector {} {:?} {:?} encoder {encoder:?} {} modes",
+                u32::from(h),
+                c.interface(),
+                c.state(),
+                c.modes().len()
+            )?;
             let props = Props::read(&card, h)?;
             writeln!(out, "  {}", props.line())?;
             if is_panel(c.interface()) {
                 if let Ok((_, blob)) = props.get("mode_properties") {
-                    let text = card.get_property_blob(blob).context("read mode_properties")?;
-                    writeln!(out, "  mode_properties: {}", String::from_utf8_lossy(&text).replace('\n', " | "))?;
+                    let text = card
+                        .get_property_blob(blob)
+                        .context("read mode_properties")?;
+                    writeln!(
+                        out,
+                        "  mode_properties: {}",
+                        String::from_utf8_lossy(&text).replace('\n', " | ")
+                    )?;
                 }
                 if let Ok((_, blob)) = props.get("capabilities") {
                     let text = card.get_property_blob(blob).context("read capabilities")?;
-                    writeln!(out, "  capabilities: {}", String::from_utf8_lossy(&text).replace('\n', " | "))?;
+                    writeln!(
+                        out,
+                        "  capabilities: {}",
+                        String::from_utf8_lossy(&text).replace('\n', " | ")
+                    )?;
                 }
                 for m in c.modes() {
                     let (w, hgt) = m.size();
-                    writeln!(out, "  mode {:?} {w}x{hgt} {} Hz clock {} type {:?} flags {:?}", m.name(), m.vrefresh(), m.clock(), m.mode_type(), m.flags())?;
+                    writeln!(
+                        out,
+                        "  mode {:?} {w}x{hgt} {} Hz clock {} type {:?} flags {:?}",
+                        m.name(),
+                        m.vrefresh(),
+                        m.clock(),
+                        m.mode_type(),
+                        m.flags()
+                    )?;
                 }
             }
         }
         for &h in res.encoders() {
             let e = card.get_encoder(h).context("read encoder")?;
-            let possible: Vec<u32> = res.filter_crtcs(e.possible_crtcs()).into_iter().map(u32::from).collect();
-            writeln!(out, "encoder {} {:?} crtc {:?} possible {possible:?}", u32::from(h), e.kind(), e.crtc().map(u32::from))?;
+            let possible: Vec<u32> = res
+                .filter_crtcs(e.possible_crtcs())
+                .into_iter()
+                .map(u32::from)
+                .collect();
+            writeln!(
+                out,
+                "encoder {} {:?} crtc {:?} possible {possible:?}",
+                u32::from(h),
+                e.kind(),
+                e.crtc().map(u32::from)
+            )?;
         }
         for &h in res.crtcs() {
             let i = card.get_crtc(h).context("read CRTC")?;
-            let mode = i.mode().map(|m| format!("{:?} {} Hz", m.name(), m.vrefresh()));
-            writeln!(out, "crtc {} mode {mode:?} fb {:?}", u32::from(h), i.framebuffer().map(u32::from))?;
+            let mode = i
+                .mode()
+                .map(|m| format!("{:?} {} Hz", m.name(), m.vrefresh()));
+            writeln!(
+                out,
+                "crtc {} mode {mode:?} fb {:?}",
+                u32::from(h),
+                i.framebuffer().map(u32::from)
+            )?;
             writeln!(out, "  {}", Props::read(&card, h)?.line())?;
         }
         for p in card.plane_handles().context("list planes")? {
@@ -513,8 +667,14 @@ pub mod kms {
         for &h in res.connectors() {
             let info = card.get_connector(h, false).context("read connector")?;
             if is_panel(info.interface()) && info.state() == connector::State::Connected {
-                let encoder = info.current_encoder().ok_or_else(|| anyhow!("the panel has no encoder; is anything showing?"))?;
-                return card.get_encoder(encoder).context("read encoder")?.crtc().ok_or_else(|| anyhow!("the panel's encoder drives no CRTC"));
+                let encoder = info
+                    .current_encoder()
+                    .ok_or_else(|| anyhow!("the panel has no encoder; is anything showing?"))?;
+                return card
+                    .get_encoder(encoder)
+                    .context("read encoder")?
+                    .crtc()
+                    .ok_or_else(|| anyhow!("the panel's encoder drives no CRTC"));
             }
         }
         Err(anyhow!("no connected built-in panel"))
@@ -526,17 +686,36 @@ pub mod kms {
     pub fn capture(path: &str) -> Result<Canvas> {
         let card = open_card(path)?;
         let crtc = panel_crtc(&card)?;
-        let fb = card.get_crtc(crtc).context("read CRTC")?.framebuffer().ok_or_else(|| anyhow!("nothing is scanned out"))?;
+        let fb = card
+            .get_crtc(crtc)
+            .context("read CRTC")?
+            .framebuffer()
+            .ok_or_else(|| anyhow!("nothing is scanned out"))?;
         let info = card.get_framebuffer(fb).context("read framebuffer")?;
         if info.bpp() != 32 {
-            return Err(anyhow!("framebuffer has {} bits per pixel, not 32", info.bpp()));
+            return Err(anyhow!(
+                "framebuffer has {} bits per pixel, not 32",
+                info.bpp()
+            ));
         }
-        let handle = info.buffer().ok_or_else(|| anyhow!("no buffer handle for the framebuffer; capturing needs root"))?;
+        let handle = info
+            .buffer()
+            .ok_or_else(|| anyhow!("no buffer handle for the framebuffer; capturing needs root"))?;
         let (w, h) = info.size();
         let pitch = info.pitch() as usize;
-        let map = drm_ffi::mode::dumbbuffer::map(card.as_fd(), handle.into(), 0, 0).context("map the framebuffer")?;
+        let map = drm_ffi::mode::dumbbuffer::map(card.as_fd(), handle.into(), 0, 0)
+            .context("map the framebuffer")?;
         let len = pitch * h as usize;
-        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, card.as_fd().as_raw_fd(), map.offset as libc::off_t) };
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                card.as_fd().as_raw_fd(),
+                map.offset as libc::off_t,
+            )
+        };
         if ptr == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error()).context("mmap the framebuffer");
         }
@@ -600,7 +779,10 @@ pub mod kms {
 
     impl KmsSurface {
         pub fn open(path: &str, blocking: bool, pipelined: bool) -> Result<Self> {
-            anyhow::ensure!(!pipelined || blocking, "pipelined commits require blocking commits");
+            anyhow::ensure!(
+                !pipelined || blocking,
+                "pipelined commits require blocking commits"
+            );
             let card = open_card(path)?;
             let res = card.resource_handles().context("read KMS resources")?;
 
@@ -662,10 +844,18 @@ pub mod kms {
             let conn_props = Props::read(&card, conn.handle())?;
             let layout = match conn_props.get("mode_properties") {
                 Ok((_, blob)) => {
-                    let text = card.get_property_blob(blob).context("read mode_properties")?;
-                    SdeMode::find(&String::from_utf8_lossy(&text), &mode.name().to_string_lossy())?
+                    let text = card
+                        .get_property_blob(blob)
+                        .context("read mode_properties")?;
+                    SdeMode::find(
+                        &String::from_utf8_lossy(&text),
+                        &mode.name().to_string_lossy(),
+                    )?
                 }
-                Err(_) => SdeMode { mixers: 1, dsc: false },
+                Err(_) => SdeMode {
+                    mixers: 1,
+                    dsc: false,
+                },
             };
             let strips = layout.mixers as usize;
             if w % layout.mixers != 0 {
@@ -684,13 +874,18 @@ pub mod kms {
                 if on_crtc {
                     attached.push(p);
                 }
-                if props.value("type")? == PlaneType::Primary as u64 && res.filter_crtcs(info.possible_crtcs()).contains(&crtc) {
+                if props.value("type")? == PlaneType::Primary as u64
+                    && res.filter_crtcs(info.possible_crtcs()).contains(&crtc)
+                {
                     candidates.push((p, info.formats().to_vec(), props, on_crtc));
                 }
             }
             candidates.sort_by_key(|c| !c.3);
             if candidates.len() < strips {
-                return Err(anyhow!("{strips} primary planes needed, {} can drive the CRTC", candidates.len()));
+                return Err(anyhow!(
+                    "{strips} primary planes needed, {} can drive the CRTC",
+                    candidates.len()
+                ));
             }
             candidates.truncate(strips);
 
@@ -703,19 +898,46 @@ pub mod kms {
             let (fourcc, order) = pick
                 .into_iter()
                 .find(|(f, _)| candidates.iter().all(|c| c.1.contains(&(*f as u32))))
-                .ok_or_else(|| anyhow!("the primary planes share none of the 32-bit RGB formats"))?;
+                .ok_or_else(|| {
+                    anyhow!("the primary planes share none of the 32-bit RGB formats")
+                })?;
 
             let make = || -> Result<Buf> {
-                let db = card.create_dumb_buffer((w, h), fourcc, 32).context("create dumb buffer")?;
-                let fb = card.add_planar_framebuffer(&Planar(&db), FbCmd2Flags::empty()).context("add framebuffer")?;
+                let db = card
+                    .create_dumb_buffer((w, h), fourcc, 32)
+                    .context("create dumb buffer")?;
+                let fb = card
+                    .add_planar_framebuffer(&Planar(&db), FbCmd2Flags::empty())
+                    .context("add framebuffer")?;
                 let len = buffer::Buffer::pitch(&db) as usize * h as usize;
-                let offset = drm_ffi::mode::dumbbuffer::map(card.as_fd(), buffer::Buffer::handle(&db).into(), 0, 0).context("map dumb buffer")?.offset;
+                let offset = drm_ffi::mode::dumbbuffer::map(
+                    card.as_fd(),
+                    buffer::Buffer::handle(&db).into(),
+                    0,
+                    0,
+                )
+                .context("map dumb buffer")?
+                .offset;
                 let fd = card.as_fd().as_raw_fd();
-                let map = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, offset as libc::off_t) };
+                let map = unsafe {
+                    libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_SHARED,
+                        fd,
+                        offset as libc::off_t,
+                    )
+                };
                 if map == libc::MAP_FAILED {
                     return Err(std::io::Error::last_os_error()).context("mmap dumb buffer");
                 }
-                Ok(Buf { db, fb, map: map.cast(), len })
+                Ok(Buf {
+                    db,
+                    fb,
+                    map: map.cast(),
+                    len,
+                })
             };
             let bufs = [make()?, make()?, make()?];
 
@@ -728,20 +950,36 @@ pub mod kms {
                 }
             }
             let crtc_props = Props::read(&card, crtc)?;
-            let blob = card.create_property_blob(&mode).context("create mode blob")?;
-            let first = card.create_property_blob(preferred).context("create mode blob")?;
-            req.add_property(conn.handle(), conn_props.handle("CRTC_ID")?, property::Value::CRTC(Some(crtc)));
+            let blob = card
+                .create_property_blob(&mode)
+                .context("create mode blob")?;
+            let first = card
+                .create_property_blob(preferred)
+                .context("create mode blob")?;
+            req.add_property(
+                conn.handle(),
+                conn_props.handle("CRTC_ID")?,
+                property::Value::CRTC(Some(crtc)),
+            );
             // The mode is DSC-compressed: select its DSC variant, as Android's
             // compositor does.
             if layout.dsc {
                 let (id, _) = conn_props.get("dsc_mode")?;
-                req.add_property(conn.handle(), id, property::Value::UnsignedRange(enum_value(&card, id, "dsc_enabled")?));
+                req.add_property(
+                    conn.handle(),
+                    id,
+                    property::Value::UnsignedRange(enum_value(&card, id, "dsc_enabled")?),
+                );
             }
             // Frame starts are posted to the hardware: the driver's own
             // default on display hardware of this generation, and Android's
             // compositor sets the same.
             if let Ok((id, _)) = conn_props.get("frame_trigger_mode") {
-                req.add_property(conn.handle(), id, property::Value::UnsignedRange(enum_value(&card, id, "posted_start")?));
+                req.add_property(
+                    conn.handle(),
+                    id,
+                    property::Value::UnsignedRange(enum_value(&card, id, "posted_start")?),
+                );
             }
             let (mode_id, active) = (crtc_props.handle("MODE_ID")?, crtc_props.handle("ACTIVE")?);
             req.add_property(crtc, mode_id, first);
@@ -758,7 +996,9 @@ pub mod kms {
                                 .into_iter()
                                 .find(|name| crtc_props.get(name).is_ok())
                                 .ok_or_else(|| anyhow!("the panel leaves its {pack_type} sub-pixel rendering to a CRTC that takes no setup for it"))?;
-                            let setup = card.create_property_blob(spr::setup(pack_type, name)?.as_slice()).context("create sub-pixel rendering blob")?;
+                            let setup = card
+                                .create_property_blob(spr::setup(pack_type, name)?.as_slice())
+                                .context("create sub-pixel rendering blob")?;
                             Some((crtc_props.handle(name)?, setup, name))
                         }
                         None => None,
@@ -769,9 +1009,16 @@ pub mod kms {
             if let Some((id, setup, _)) = spr {
                 req.add_property(crtc, id, setup);
             }
-            for &other in attached.iter().filter(|&&p| !candidates.iter().any(|c| c.0 == p)) {
+            for &other in attached
+                .iter()
+                .filter(|&&p| !candidates.iter().any(|c| c.0 == p))
+            {
                 let props = Props::read(&card, other)?;
-                req.add_property(other, props.handle("FB_ID")?, property::Value::Framebuffer(None));
+                req.add_property(
+                    other,
+                    props.handle("FB_ID")?,
+                    property::Value::Framebuffer(None),
+                );
                 req.add_property(other, props.handle("CRTC_ID")?, property::Value::CRTC(None));
             }
             let strip = w / layout.mixers;
@@ -779,21 +1026,62 @@ pub mod kms {
             for (i, (plane, _, props, _)) in candidates.iter().enumerate() {
                 let x = strip * i as u32;
                 let fb_prop = props.handle("FB_ID")?;
-                req.add_property(*plane, fb_prop, property::Value::Framebuffer(Some(bufs[0].fb)));
-                req.add_property(*plane, props.handle("CRTC_ID")?, property::Value::CRTC(Some(crtc)));
-                req.add_property(*plane, props.handle("SRC_X")?, property::Value::UnsignedRange((x as u64) << 16));
-                req.add_property(*plane, props.handle("SRC_Y")?, property::Value::UnsignedRange(0));
-                req.add_property(*plane, props.handle("SRC_W")?, property::Value::UnsignedRange((strip as u64) << 16));
-                req.add_property(*plane, props.handle("SRC_H")?, property::Value::UnsignedRange((h as u64) << 16));
-                req.add_property(*plane, props.handle("CRTC_X")?, property::Value::SignedRange(x as i64));
-                req.add_property(*plane, props.handle("CRTC_Y")?, property::Value::SignedRange(0));
-                req.add_property(*plane, props.handle("CRTC_W")?, property::Value::UnsignedRange(strip as u64));
-                req.add_property(*plane, props.handle("CRTC_H")?, property::Value::UnsignedRange(h as u64));
+                req.add_property(
+                    *plane,
+                    fb_prop,
+                    property::Value::Framebuffer(Some(bufs[0].fb)),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("CRTC_ID")?,
+                    property::Value::CRTC(Some(crtc)),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("SRC_X")?,
+                    property::Value::UnsignedRange((x as u64) << 16),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("SRC_Y")?,
+                    property::Value::UnsignedRange(0),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("SRC_W")?,
+                    property::Value::UnsignedRange((strip as u64) << 16),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("SRC_H")?,
+                    property::Value::UnsignedRange((h as u64) << 16),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("CRTC_X")?,
+                    property::Value::SignedRange(x as i64),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("CRTC_Y")?,
+                    property::Value::SignedRange(0),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("CRTC_W")?,
+                    property::Value::UnsignedRange(strip as u64),
+                );
+                req.add_property(
+                    *plane,
+                    props.handle("CRTC_H")?,
+                    property::Value::UnsignedRange(h as u64),
+                );
                 planes.push((*plane, fb_prop));
             }
             // The panel comes up in its preferred mode, then switches to the
             // fastest, as `to_fastest` says why.
-            commit(&card, req, AtomicCommitFlags::ALLOW_MODESET, blocking).context("set the panel mode")?;
+            commit(&card, req, AtomicCommitFlags::ALLOW_MODESET, blocking)
+                .context("set the panel mode")?;
             let fastest = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);
 
             let ids: Vec<u32> = planes.iter().map(|p| u32::from(p.0)).collect();
@@ -805,20 +1093,32 @@ pub mod kms {
                 mode.vrefresh(),
                 u32::from(crtc),
                 fourcc,
-                spr.as_ref().map(|(_, _, name)| format!(", sub-pixel rendering through {name}")).unwrap_or_default()
+                spr.as_ref()
+                    .map(|(_, _, name)| format!(", sub-pixel rendering through {name}"))
+                    .unwrap_or_default()
             );
             let spr = spr.map(|(id, setup, _)| (id, setup));
             let lp = match conn_props.get("LP") {
-                Ok((id, _)) => Some((id, enum_value(&card, id, "ON")?, enum_value(&card, id, "LP2")?)),
+                Ok((id, _)) => Some((
+                    id,
+                    enum_value(&card, id, "ON")?,
+                    enum_value(&card, id, "LP2")?,
+                )),
                 Err(_) => None,
             };
             let conn = conn.handle();
             let worker = if pipelined {
-                let commit_card = Card(card.0.try_clone().context("share display fd with commit worker")?);
+                let commit_card = Card(
+                    card.0
+                        .try_clone()
+                        .context("share display fd with commit worker")?,
+                );
                 Some(CommitWorker::start(move |(req, flags)| {
                     // Both the config and this branch require blocking
                     // commits. Never allocate a userspace flip event here.
-                    commit_card.atomic_commit(flags, req).context("blocking atomic commit")
+                    commit_card
+                        .atomic_commit(flags, req)
+                        .context("blocking atomic commit")
                 })?)
             } else {
                 None
@@ -879,12 +1179,15 @@ pub mod kms {
             if self.power != Power::On {
                 return Ok(());
             }
-            let Some((id, _, rest)) = self.lp else { return self.turn_off();
+            let Some((id, _, rest)) = self.lp else {
+                return self.turn_off();
             };
             self.settle()?;
             let mut req = atomic::AtomicModeReq::new();
             req.add_property(self.conn, id, property::Value::UnsignedRange(rest));
-            self.card.atomic_commit(AtomicCommitFlags::empty(), req).context("rest the panel")?;
+            self.card
+                .atomic_commit(AtomicCommitFlags::empty(), req)
+                .context("rest the panel")?;
             self.power = Power::Resting;
             Ok(())
         }
@@ -902,7 +1205,9 @@ pub mod kms {
             // Qualcomm's display driver sends no event for a commit that
             // turns its CRTC off, so this one is made to return once it is
             // done.
-            self.card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req).context("turn the display off")?;
+            self.card
+                .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, req)
+                .context("turn the display off")?;
             self.power = Power::Off;
             Ok(())
         }
@@ -926,14 +1231,21 @@ pub mod kms {
         /// running panel sends it the commands for the new rate, as Android's
         /// switches do.
         fn to_fastest(&self) -> Result<()> {
-            let Some(fastest) = self.fastest else { return Ok(());
+            let Some(fastest) = self.fastest else {
+                return Ok(());
             };
             let mut req = atomic::AtomicModeReq::new();
             req.add_property(self.crtc, self.mode_id, fastest);
             if let Some((id, setup)) = self.spr {
                 req.add_property(self.crtc, id, setup);
             }
-            commit(&self.card, req, AtomicCommitFlags::ALLOW_MODESET, self.blocking).context("switch the panel to its fastest refresh")
+            commit(
+                &self.card,
+                req,
+                AtomicCommitFlags::ALLOW_MODESET,
+                self.blocking,
+            )
+            .context("switch the panel to its fastest refresh")
         }
     }
 
@@ -968,7 +1280,13 @@ pub mod kms {
         /// panel's preferred mode, as it first came up.
         fn present(&mut self, canvas: &Canvas) -> Result<()> {
             if (canvas.w, canvas.h) != (self.w, self.h) {
-                return Err(anyhow!("canvas {}x{} does not match the display {}x{}", canvas.w, canvas.h, self.w, self.h));
+                return Err(anyhow!(
+                    "canvas {}x{} does not match the display {}x{}",
+                    canvas.w,
+                    canvas.h,
+                    self.w,
+                    self.h
+                ));
             }
             let copy_started = Instant::now();
             let order = self.order;
@@ -982,7 +1300,12 @@ pub mod kms {
                 match order {
                     Order::Rgba => out.copy_from_slice(src),
                     Order::Bgra => {
-                        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                        for (o, s) in out
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(src.as_chunks::<4>().0)
+                        {
                             *o = [s[2], s[1], s[0], s[3]];
                         }
                     }
@@ -1018,7 +1341,13 @@ pub mod kms {
                 worker.submit((req, flags))?;
             } else {
                 let commit_started = Instant::now();
-                self.card.atomic_commit(flags, req).context(if self.power == Power::On { "flip" } else { "turn the display on" })?;
+                self.card
+                    .atomic_commit(flags, req)
+                    .context(if self.power == Power::On {
+                        "flip"
+                    } else {
+                        "turn the display on"
+                    })?;
                 self.commit_time += commit_started.elapsed();
                 self.commits += 1;
             }
@@ -1030,10 +1359,15 @@ pub mod kms {
             self.back = (self.back + 1) % self.bufs.len();
             self.frames += 1;
             if self.frames == 120 {
-                eprintln!("display timing: frames={}, commits={}, copy_avg_us={}, settle_avg_us={}, ioctl_avg_us={}, pipelined={}",
-                    self.frames, self.commits, self.copy_time.as_micros() / u128::from(self.frames),
+                eprintln!(
+                    "display timing: frames={}, commits={}, copy_avg_us={}, settle_avg_us={}, ioctl_avg_us={}, pipelined={}",
+                    self.frames,
+                    self.commits,
+                    self.copy_time.as_micros() / u128::from(self.frames),
                     self.wait_time.as_micros() / u128::from(self.frames),
-                    self.commit_time.as_micros() / u128::from(self.commits.max(1)), self.worker.is_some());
+                    self.commit_time.as_micros() / u128::from(self.commits.max(1)),
+                    self.worker.is_some()
+                );
                 self.frames = 0;
                 self.copy_time = Duration::ZERO;
                 self.wait_time = Duration::ZERO;
@@ -1074,7 +1408,7 @@ pub mod fb {
     use super::Canvas;
     use super::Power;
     use super::Surface;
-    use anyhow::{anyhow, bail, ensure, Context, Result};
+    use anyhow::{Context, Result, anyhow, bail, ensure};
     use std::fs::OpenOptions;
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -1230,9 +1564,11 @@ pub mod fb {
                 .with_context(|| format!("open {path}"))?;
             let fd = file.as_raw_fd();
             let mut var: Var = unsafe { std::mem::zeroed() };
-            ioctl(fd, GET_VSCREENINFO, &mut var).with_context(|| format!("{path}: read its mode"))?;
+            ioctl(fd, GET_VSCREENINFO, &mut var)
+                .with_context(|| format!("{path}: read its mode"))?;
             let mut fix: Fix = unsafe { std::mem::zeroed() };
-            ioctl(fd, GET_FSCREENINFO, &mut fix).with_context(|| format!("{path}: read its layout"))?;
+            ioctl(fd, GET_FSCREENINFO, &mut fix)
+                .with_context(|| format!("{path}: read its layout"))?;
 
             // The two structs above describe the kernel's by claim, not by
             // construction, so the mode is refused unless what they read back
@@ -1246,7 +1582,11 @@ pub mod fb {
                 path,
                 var.bits_per_pixel
             );
-            for (name, field) in [("red", &var.red), ("green", &var.green), ("blue", &var.blue)] {
+            for (name, field) in [
+                ("red", &var.red),
+                ("green", &var.green),
+                ("blue", &var.blue),
+            ] {
                 ensure!(
                     field.length == 8 && field.offset + field.length <= 32,
                     "{}: {} occupies {} bits at {}, which is not an eight-bit component of a 32-bit pixel",
@@ -1348,13 +1688,21 @@ pub mod fb {
                 var.xres_virtual,
                 var.yres_virtual,
                 String::from_utf8_lossy(&fix.id).trim_end_matches('\0'),
-                if matches!(order, Order::Rgba) { "RGBA" } else { "BGRA" },
+                if matches!(order, Order::Rgba) {
+                    "RGBA"
+                } else {
+                    "BGRA"
+                },
                 fix.xpanstep,
                 fix.ypanstep,
                 fix.ywrapstep,
                 std::mem::size_of::<Var>(),
                 std::mem::size_of::<Fix>(),
-                if vsync.is_some() { "at the blank" } else { "at once" }
+                if vsync.is_some() {
+                    "at the blank"
+                } else {
+                    "at once"
+                }
             );
             Ok(FbSurface {
                 file,
@@ -1490,7 +1838,9 @@ pub mod fb {
                     }
                 }
             } else {
-                eprintln!("kept the fbdev panel powered {why}; startup power cycle skipped by configuration");
+                eprintln!(
+                    "kept the fbdev panel powered {why}; startup power cycle skipped by configuration"
+                );
             }
             // The buffer the engine reads now is the one allocated during the
             // takeover, so the mapping made before it has to follow. Both
@@ -1525,7 +1875,9 @@ pub mod fb {
                 }
             };
             let Some(map) = fresh else {
-                eprintln!("the screen could not be mapped after the takeover ({mode:?} {layout:?}, {len} bytes for {pages} pages); drawing goes on where it was");
+                eprintln!(
+                    "the screen could not be mapped after the takeover ({mode:?} {layout:?}, {len} bytes for {pages} pages); drawing goes on where it was"
+                );
                 return;
             };
             unsafe { libc::munmap(self.map.cast(), self.len) };
@@ -1611,11 +1963,18 @@ pub mod fb {
             };
             for y in 0..self.h as usize {
                 let src = &canvas.data[y * row..(y + 1) * row];
-                let out = unsafe { std::slice::from_raw_parts_mut(self.map.add(base + y * self.pitch), row) };
+                let out = unsafe {
+                    std::slice::from_raw_parts_mut(self.map.add(base + y * self.pitch), row)
+                };
                 match self.order {
                     Order::Rgba => out.copy_from_slice(src),
                     Order::Bgra => {
-                        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                        for (o, s) in out
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(src.as_chunks::<4>().0)
+                        {
                             *o = [s[2], s[1], s[0], s[3]];
                         }
                     }
@@ -1689,7 +2048,8 @@ pub mod fb {
             if self.blank_missed >= BLANKS_MISSED {
                 return Ok(());
             }
-            let mut file = std::fs::File::open(at).with_context(|| format!("open {}", at.display()))?;
+            let mut file =
+                std::fs::File::open(at).with_context(|| format!("open {}", at.display()))?;
             let mut poll = [libc::pollfd {
                 fd: file.as_raw_fd(),
                 events: libc::POLLIN,
@@ -1726,13 +2086,24 @@ pub enum Display {
 
 #[cfg(target_os = "android")]
 impl Display {
-    pub fn open(blocking_commits: bool, pipelined_commits: bool, fbdev_skip_initial_power_cycle: bool) -> Result<Display> {
+    pub fn open(
+        blocking_commits: bool,
+        pipelined_commits: bool,
+        fbdev_skip_initial_power_cycle: bool,
+    ) -> Result<Display> {
         if std::path::Path::new("/dev/dri/card0").exists() {
-            return Ok(Display::Kms(kms::KmsSurface::open("/dev/dri/card0", blocking_commits, pipelined_commits)?));
+            return Ok(Display::Kms(kms::KmsSurface::open(
+                "/dev/dri/card0",
+                blocking_commits,
+                pipelined_commits,
+            )?));
         }
         for path in ["/dev/graphics/fb0", "/dev/fb0"] {
             if std::path::Path::new(path).exists() {
-                return Ok(Display::Fb(fb::FbSurface::open(path, fbdev_skip_initial_power_cycle)?));
+                return Ok(Display::Fb(fb::FbSurface::open(
+                    path,
+                    fbdev_skip_initial_power_cycle,
+                )?));
             }
         }
         Err(anyhow::anyhow!(

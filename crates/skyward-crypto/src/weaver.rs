@@ -8,7 +8,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use crate::refused::Refused;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use skyward_binder::parcel::{Parcel, Reader};
 use skyward_binder::status;
 
@@ -46,12 +46,17 @@ fn ask_config() -> Parcel {
 /// What the weaver answered about itself.
 fn config(read: &mut Reader) -> Result<Config> {
     status::ok(read).context("ask the weaver about itself")?;
-    let end = read.structure().context("read what the weaver says of itself")?;
+    let end = read
+        .structure()
+        .context("read what the weaver says of itself")?;
     let (slots, key, value) = (read.i32()?, read.i32()?, read.i32()?);
     read.go(end)?;
-    let size = |n: i32, what: &str| usize::try_from(n).with_context(|| format!("the weaver says its {what} are {n} bytes long"));
+    let size = |n: i32, what: &str| {
+        usize::try_from(n).with_context(|| format!("the weaver says its {what} are {n} bytes long"))
+    };
     Ok(Config {
-        slots: u32::try_from(slots).with_context(|| format!("the weaver says it has {slots} slots"))?,
+        slots: u32::try_from(slots)
+            .with_context(|| format!("the weaver says it has {slots} slots"))?,
         key_bytes: size(key, "keys")?,
         value_bytes: size(value, "values")?,
     })
@@ -103,13 +108,17 @@ pub struct Weaver<'a> {
 impl<'a> Weaver<'a> {
     /// Reach the running weaver, or say that none is.
     pub fn open(binder: &'a skyward_binder::driver::Binder) -> Result<Weaver<'a>> {
-        let device = skyward_binder::service::find(binder, SERVICE)?
-            .with_context(|| format!("{SERVICE} is not running; the phone's weaver has to be started first"))?;
+        let device = skyward_binder::service::find(binder, SERVICE)?.with_context(|| {
+            format!("{SERVICE} is not running; the phone's weaver has to be started first")
+        })?;
         Ok(Weaver { device })
     }
 
     pub fn config(&self) -> Result<Config> {
-        let reply = self.device.transact(GET_CONFIG, &ask_config()).context("ask the weaver about itself")?;
+        let reply = self
+            .device
+            .transact(GET_CONFIG, &ask_config())
+            .context("ask the weaver about itself")?;
         config(&mut reply.read())
     }
 
@@ -117,7 +126,10 @@ impl<'a> Weaver<'a> {
     /// the slot by the secure element, so this is not something to call
     /// twice over on a guess.
     pub fn read(&self, slot: u32, key: &[u8]) -> Result<Vec<u8>> {
-        let reply = self.device.transact(READ, &ask_value(slot, key)).with_context(|| format!("read slot {slot} of the weaver"))?;
+        let reply = self
+            .device
+            .transact(READ, &ask_value(slot, key))
+            .with_context(|| format!("read slot {slot} of the weaver"))?;
         value(&mut reply.read())
     }
 }
@@ -158,7 +170,14 @@ mod tests {
             p.i32(16);
         });
         let c = config(&mut Reader::new(&reply)).unwrap();
-        assert_eq!(c, Config { slots: 64, key_bytes: 16, value_bytes: 16 });
+        assert_eq!(
+            c,
+            Config {
+                slots: 64,
+                key_bytes: 16,
+                value_bytes: 16
+            }
+        );
     }
 
     #[test]
@@ -186,7 +205,11 @@ mod tests {
             p.i64(0);
             p.blob(&[0xCD; 16]);
         });
-        assert_eq!(value(&mut Reader::new(&first)).unwrap(), vec![0xCD; 16], "the first version says nothing of how it went");
+        assert_eq!(
+            value(&mut Reader::new(&first)).unwrap(),
+            vec![0xCD; 16],
+            "the first version says nothing of how it went"
+        );
     }
 
     /// A read the second version kept the value back from: how long it
@@ -206,11 +229,25 @@ mod tests {
 
     #[test]
     fn a_wrong_key_and_a_wait_are_told_apart() {
-        assert_eq!(told(&kept_back(0, READ_INCORRECT_KEY)), Some(Refused::Wrong));
+        assert_eq!(
+            told(&kept_back(0, READ_INCORRECT_KEY)),
+            Some(Refused::Wrong)
+        );
         let half_a_minute = Some(Refused::HoldingOff(Some(Duration::from_millis(29_001))));
-        assert_eq!(told(&kept_back(29_001, READ_INCORRECT_KEY)), half_a_minute, "a wrong key that earned a wait");
-        assert_eq!(told(&kept_back(5_000, READ_THROTTLE)), Some(Refused::HoldingOff(Some(Duration::from_secs(5)))));
-        assert_eq!(told(&kept_back(0, 1)), None, "a read that failed is no refusal of the key");
+        assert_eq!(
+            told(&kept_back(29_001, READ_INCORRECT_KEY)),
+            half_a_minute,
+            "a wrong key that earned a wait"
+        );
+        assert_eq!(
+            told(&kept_back(5_000, READ_THROTTLE)),
+            Some(Refused::HoldingOff(Some(Duration::from_secs(5))))
+        );
+        assert_eq!(
+            told(&kept_back(0, 1)),
+            None,
+            "a read that failed is no refusal of the key"
+        );
     }
 
     #[test]
@@ -218,7 +255,11 @@ mod tests {
         let wrong = value(&mut Reader::new(&refused(STATUS_INCORRECT_KEY))).unwrap_err();
         assert_eq!(status::refused_with(&wrong), Some(STATUS_INCORRECT_KEY));
         assert_eq!(Refused::told_by(&wrong), Some(Refused::Wrong));
-        assert_eq!(told(&refused(STATUS_THROTTLE)), Some(Refused::HoldingOff(None)), "with no length of time told");
+        assert_eq!(
+            told(&refused(STATUS_THROTTLE)),
+            Some(Refused::HoldingOff(None)),
+            "with no length of time told"
+        );
         assert_eq!(told(&refused(1)), None);
     }
 }

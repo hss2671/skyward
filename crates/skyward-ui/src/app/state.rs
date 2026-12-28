@@ -300,7 +300,6 @@ pub struct State {
     pub traffic: Traffic,
 }
 
-
 impl Default for State {
     fn default() -> Self {
         State {
@@ -439,7 +438,9 @@ impl State {
     /// those that read take.
     pub fn storage_backups(&self) -> (usize, u64) {
         let there = self.backups.iter().filter(|b| b.place == Place::Storage);
-        there.fold((0, 0), |(n, bytes), b| (n + 1, bytes + b.held.as_ref().map_or(0, |h| h.size)))
+        there.fold((0, 0), |(n, bytes), b| {
+            (n + 1, bytes + b.held.as_ref().map_or(0, |h| h.size))
+        })
     }
 
     /// Whether wiping internal storage leaves its backups: there are some,
@@ -451,7 +452,9 @@ impl State {
     /// The second system, where the phone holds one.
     pub fn second_system(&self) -> Option<&Other> {
         match &self.systems {
-            Some(Ok(Overview { other: Some(other), .. })) => Some(other),
+            Some(Ok(Overview {
+                other: Some(other), ..
+            })) => Some(other),
             _ => None,
         }
     }
@@ -459,7 +462,9 @@ impl State {
     /// Whether a factory reset as the page has it set leaves the second
     /// system: there is one, files are kept, and the switch keeps it.
     pub fn keeps_systems(&self) -> bool {
-        self.keep_systems && self.second_system().is_some() && matches!(self.reset_keep, Some(Keep::Storage | Keep::Backups))
+        self.keep_systems
+            && self.second_system().is_some()
+            && matches!(self.reset_keep, Some(Keep::Storage | Keep::Backups))
     }
 
     /// Why the factory reset the page has set does not start yet, where
@@ -468,7 +473,9 @@ impl State {
         match self.reset_keep {
             None => Some(ResetWaits::Choice),
             Some(_) if self.reset_hold.is_some() => Some(ResetWaits::Update),
-            Some(Keep::Storage | Keep::Backups) if !self.data.storage_open() => Some(ResetWaits::Decrypt),
+            Some(Keep::Storage | Keep::Backups) if !self.data.storage_open() => {
+                Some(ResetWaits::Decrypt)
+            }
             Some(_) => None,
         }
     }
@@ -477,7 +484,9 @@ impl State {
     /// they are measured, and how many parts are chosen.
     pub fn wipe_chosen(&self) -> (usize, u64) {
         let chosen = WIPES.iter().zip(self.wipe).filter(|(_, on)| *on);
-        chosen.fold((0, 0), |(n, bytes), (&w, _)| (n + 1, bytes + self.wipe_size(w).unwrap_or(0)))
+        chosen.fold((0, 0), |(n, bytes), (&w, _)| {
+            (n + 1, bytes + self.wipe_size(w).unwrap_or(0))
+        })
     }
 
     /// The bytes wiping `w` frees, once measured: of internal storage, all
@@ -575,7 +584,9 @@ impl State {
 
     /// Whether Skyward is being updated.
     pub fn updating_skyward(&self) -> bool {
-        self.skyward_job.as_ref().is_some_and(|j| j.outcome.is_none())
+        self.skyward_job
+            .as_ref()
+            .is_some_and(|j| j.outcome.is_none())
     }
 
     /// What the list open under the file manager's round button offers in
@@ -583,9 +594,15 @@ impl State {
     /// lists any and none is picked already, and making a folder or a file
     /// in it.
     pub fn folder_menu_items(&self) -> Vec<Action> {
-        let listed = self.files.entries.as_ref().is_ok_and(|entries| !entries.is_empty());
+        let listed = self
+            .files
+            .entries
+            .as_ref()
+            .is_ok_and(|entries| !entries.is_empty());
         let tick = (listed && self.clip.is_none()).then_some(Action::TickEntries);
-        tick.into_iter().chain([Action::NewFolder, Action::NewFile]).collect()
+        tick.into_iter()
+            .chain([Action::NewFolder, Action::NewFile])
+            .collect()
     }
 
     /// What the list open under the editor's round button offers, from
@@ -593,7 +610,10 @@ impl State {
     /// text, and putting in what was cut or copied, once something was.
     pub fn editor_menu_items(&self) -> Vec<EditAct> {
         let paste = self.text_clip.is_some().then_some(EditAct::Paste);
-        [EditAct::Find, EditAct::Goto, EditAct::SelectAll].into_iter().chain(paste).collect()
+        [EditAct::Find, EditAct::Goto, EditAct::SelectAll]
+            .into_iter()
+            .chain(paste)
+            .collect()
     }
 
     /// Whether the phone has the page `screen`: the WLAN page where the

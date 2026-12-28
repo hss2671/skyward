@@ -36,12 +36,22 @@ pub enum Task {
     /// Ask `server` for the newest system for `installed`. Where that
     /// fails, `probe`, the page that tells whether the network joined
     /// reaches the internet, says whether the network is why.
-    Check { server: String, probe: String, installed: Installed },
+    Check {
+        server: String,
+        probe: String,
+        installed: Installed,
+    },
     /// Download `release`'s full package to `path`; `server` is asked again
     /// for where it is when the addresses it gave have run out. Where a
     /// try fails on the way to a server, `probe` says whether the network
     /// is why, which the download then waits for.
-    Download { server: String, probe: String, installed: Installed, release: Release, path: PathBuf },
+    Download {
+        server: String,
+        probe: String,
+        installed: Installed,
+        release: Release,
+        path: PathBuf,
+    },
     /// Ask GitHub for Skyward's newest release and its zip for the phone
     /// `codename` names; where that fails, `probe` says whether the network
     /// is why.
@@ -51,7 +61,12 @@ pub enum Task {
     /// `codename` names, and write the image into the recovery partitions
     /// of the slot that starts next and of any other slot that holds
     /// Skyward.
-    UpdateSkyward { build: Build, probe: String, codename: String, path: PathBuf },
+    UpdateSkyward {
+        build: Build,
+        probe: String,
+        codename: String,
+        path: PathBuf,
+    },
 }
 
 pub enum Event {
@@ -68,7 +83,10 @@ pub enum Event {
     Waiting(bool),
     /// Skyward's build is written into the recovery partitions and read
     /// back: bytes so far, of all.
-    Writing { done: u64, total: u64 },
+    Writing {
+        done: u64,
+        total: u64,
+    },
     Ended(End),
 }
 
@@ -111,15 +129,24 @@ impl Worker {
                 // The package's exact length is asked of where it is
                 // downloaded from: the server gives it rounded, in units
                 // of 1024. Without it the rounded one shows.
-                Task::Check { server, probe, installed } => {
+                Task::Check {
+                    server,
+                    probe,
+                    installed,
+                } => {
                     let a = http::agent(servers.clone());
-                    *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
-                    let mut answer = release::ask(&a, &server, &installed).map_err(|e| unanswered(&e, &server, &probe, &servers));
+                    *using
+                        .lock()
+                        .expect("the agent is not held by a thread that panicked") =
+                        Some(a.clone());
+                    let mut answer = release::ask(&a, &server, &installed)
+                        .map_err(|e| unanswered(&e, &server, &probe, &servers));
                     if let Ok(Some(r)) = &mut answer {
                         match release::length(&a, &r.urls[0]) {
                             Ok(length) => r.length = Some(length),
                             Err(e) => {
-                                let _ = skyward_sys::kmsg(&format!("how long {} is: {e:#}", r.name));
+                                let _ =
+                                    skyward_sys::kmsg(&format!("how long {} is: {e:#}", r.name));
                             }
                         }
                     }
@@ -128,7 +155,13 @@ impl Worker {
                 // A signed address runs out a day after the server gave
                 // it: once one is turned down, the server is asked again
                 // for where the package is.
-                Task::Download { server, probe, installed, release, path } => {
+                Task::Download {
+                    server,
+                    probe,
+                    installed,
+                    release,
+                    path,
+                } => {
                     let mut asked_again = false;
                     let mut refused = |a: &ureq::Agent| {
                         if asked_again {
@@ -139,37 +172,69 @@ impl Worker {
                             Ok(Some(fresh)) if fresh.md5 == release.md5 => Again::From(fresh.urls),
                             Ok(_) => Again::End(End::Failed(Failure::Changed)),
                             Err(again) => {
-                                let _ = skyward_sys::kmsg(&format!("asking where {} is: {again:#}", release.name));
+                                let _ = skyward_sys::kmsg(&format!(
+                                    "asking where {} is: {again:#}",
+                                    release.name
+                                ));
                                 Again::Retry
                             }
                         }
                     };
                     let sum = Sum::Md5(release.md5.clone());
-                    let package = Package { name: &release.name, sum: &sum, length: release.length, path: &path };
-                    let end = fetch(&servers, &probe, release.urls.clone(), &package, &stopping, &using, &tell, &mut refused);
+                    let package = Package {
+                        name: &release.name,
+                        sum: &sum,
+                        length: release.length,
+                        path: &path,
+                    };
+                    let end = fetch(
+                        &servers,
+                        &probe,
+                        release.urls.clone(),
+                        &package,
+                        &stopping,
+                        &using,
+                        &tell,
+                        &mut refused,
+                    );
                     tell(Event::Ended(end));
                 }
                 Task::CheckSkyward { probe, codename } => {
                     let a = http::agent(servers.clone());
-                    *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
-                    let answer = github::ask(&a, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, github::LATEST, &probe, &servers));
+                    *using
+                        .lock()
+                        .expect("the agent is not held by a thread that panicked") =
+                        Some(a.clone());
+                    let answer = github::ask(&a, &codename, skyward_info::VERSION)
+                        .map_err(|e| unanswered(&e, github::LATEST, &probe, &servers));
                     tell(Event::SkywardChecked(answer));
                 }
                 // GitHub's API hands the zip out at a short-lived address
                 // of the file itself, which it gives again once one has
                 // run out and is turned down; the release's link on
                 // github.com is tried after it.
-                Task::UpdateSkyward { build, probe, codename, path } => {
+                Task::UpdateSkyward {
+                    build,
+                    probe,
+                    codename,
+                    path,
+                } => {
                     // A build that would not be written is not downloaded.
                     if let Some(end) = short_of_charge() {
                         tell(Event::Ended(end));
                         return;
                     }
                     let a = http::agent(servers.clone());
-                    *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+                    *using
+                        .lock()
+                        .expect("the agent is not held by a thread that panicked") =
+                        Some(a.clone());
                     let located = github::locate(&a, &build.url, skyward_info::VERSION)
                         .inspect_err(|e| {
-                            let _ = skyward_sys::kmsg(&format!("asking GitHub where {} is: {e:#}", build.name));
+                            let _ = skyward_sys::kmsg(&format!(
+                                "asking GitHub where {} is: {e:#}",
+                                build.name
+                            ));
                         })
                         .ok();
                     let mut located_again = false;
@@ -181,14 +246,31 @@ impl Worker {
                         match github::locate(a, &build.url, skyward_info::VERSION) {
                             Ok(fresh) => Again::From(build.sources(Some(fresh))),
                             Err(e) => {
-                                let _ = skyward_sys::kmsg(&format!("asking GitHub again where {} is: {e:#}", build.name));
+                                let _ = skyward_sys::kmsg(&format!(
+                                    "asking GitHub again where {} is: {e:#}",
+                                    build.name
+                                ));
                                 Again::Retry
                             }
                         }
                     };
                     let sum = Sum::Sha256(build.sha256.clone());
-                    let package = Package { name: &build.name, sum: &sum, length: Some(build.size), path: &path };
-                    let end = match fetch(&servers, &probe, build.sources(located), &package, &stopping, &using, &tell, &mut refused) {
+                    let package = Package {
+                        name: &build.name,
+                        sum: &sum,
+                        length: Some(build.size),
+                        path: &path,
+                    };
+                    let end = match fetch(
+                        &servers,
+                        &probe,
+                        build.sources(located),
+                        &package,
+                        &stopping,
+                        &using,
+                        &tell,
+                        &mut refused,
+                    ) {
                         // Stopping asked for as the last of it came is
                         // stopping still: nothing is written.
                         End::Downloaded if stopping.load(Ordering::Relaxed) => End::Stopped,
@@ -207,7 +289,11 @@ impl Worker {
                 }
             }
         })?;
-        Ok(Worker { stop, agent, worker })
+        Ok(Worker {
+            stop,
+            agent,
+            worker,
+        })
     }
 
     /// Readable while events wait.
@@ -223,7 +309,12 @@ impl Worker {
     /// Stop at once, cutting the connection in use.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(a) = self.agent.lock().expect("the agent is not held by a thread that panicked").take() {
+        if let Some(a) = self
+            .agent
+            .lock()
+            .expect("the agent is not held by a thread that panicked")
+            .take()
+        {
             a.shutdown();
         }
     }
@@ -233,9 +324,14 @@ impl Worker {
 /// first, or reaches nothing, where `probe` shows it, rather than how
 /// asking failed through such a network.
 fn unanswered(e: &anyhow::Error, server: &str, probe: &str, servers: &Servers) -> Unanswered {
-    let dns = servers.lock().expect("the DNS servers are not held by a thread that panicked").clone();
+    let dns = servers
+        .lock()
+        .expect("the DNS servers are not held by a thread that panicked")
+        .clone();
     let reach = reach::probe(probe, &dns);
-    let _ = skyward_sys::kmsg(&format!("asking {server}: {e:#}; the network joined {reach}"));
+    let _ = skyward_sys::kmsg(&format!(
+        "asking {server}: {e:#}; the network joined {reach}"
+    ));
     match reach {
         Reach::Online => Unanswered::Failed(format!("{e:#}")),
         Reach::Login(_) => Unanswered::Login,
@@ -291,7 +387,9 @@ fn fetch(
             return End::Stopped;
         }
         let a = http::agent(servers.clone());
-        *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+        *using
+            .lock()
+            .expect("the agent is not held by a thread that panicked") = Some(a.clone());
         let mut came = None::<u64>;
         let mut gained = false;
         let mut last = None;
@@ -306,11 +404,16 @@ fn fetch(
                 samples.retain(|(at, _)| now.duration_since(*at) <= RATE_OVER);
                 if waiting {
                     waiting = false;
-                    let _ = skyward_sys::kmsg(&format!("downloading {name} goes on from {}, at {done} bytes", host(&urls[url])));
+                    let _ = skyward_sys::kmsg(&format!(
+                        "downloading {name} goes on from {}, at {done} bytes",
+                        host(&urls[url])
+                    ));
                 }
             }
             let rate = match (samples.first(), samples.last()) {
-                (Some((t0, d0)), Some((t1, d1))) if t1 > t0 => ((d1 - d0) as f64 / t1.duration_since(*t0).as_secs_f64()) as u64,
+                (Some((t0, d0)), Some((t1, d1))) if t1 > t0 => {
+                    ((d1 - d0) as f64 / t1.duration_since(*t0).as_secs_f64()) as u64
+                }
                 _ => 0,
             };
             if told.elapsed() >= PROGRESS_EVERY {
@@ -319,7 +422,15 @@ fn fetch(
             }
             last = Some((p, rate));
         };
-        let result = download::fetch(&a, &urls[url], package.path, package.sum, package.length, stop, &mut progress);
+        let result = download::fetch(
+            &a,
+            &urls[url],
+            package.path,
+            package.sum,
+            package.length,
+            stop,
+            &mut progress,
+        );
         // How far it came shows in the end, whatever stopped it.
         if let Some((p, rate)) = last {
             tell(Event::Progress(p, rate));
@@ -332,7 +443,10 @@ fn fetch(
             return End::Stopped;
         }
         if let Some(room) = e.downcast_ref::<NoRoom>() {
-            return End::Failed(Failure::NoRoom { needed: room.needed, free: room.free });
+            return End::Failed(Failure::NoRoom {
+                needed: room.needed,
+                free: room.free,
+            });
         }
         if e.is::<Damaged>() {
             return End::Failed(Failure::Damaged);
@@ -348,8 +462,13 @@ fn fetch(
         // A network waited for fails every try the same way: the first is
         // logged.
         if !(offline && waiting) {
-            let network = reach.map(|reach| format!("; the network joined {reach}")).unwrap_or_default();
-            let _ = skyward_sys::kmsg(&format!("downloading {name} from {}: {e:#}{network}", host(&urls[url])));
+            let network = reach
+                .map(|reach| format!("; the network joined {reach}"))
+                .unwrap_or_default();
+            let _ = skyward_sys::kmsg(&format!(
+                "downloading {name} from {}: {e:#}{network}",
+                host(&urls[url])
+            ));
         }
         // What answers in a server's stead on such a network is not the
         // server turning the download down.
@@ -392,7 +511,10 @@ fn fetch(
 /// thread of its own, so that being told to stop meanwhile is heeded at
 /// once, and gives none.
 fn reaches(probe: &str, servers: &Servers, stop: &AtomicBool) -> Option<Reach> {
-    let dns = servers.lock().expect("the DNS servers are not held by a thread that panicked").clone();
+    let dns = servers
+        .lock()
+        .expect("the DNS servers are not held by a thread that panicked")
+        .clone();
     let page = probe.to_string();
     let (found, finding) = mpsc::channel();
     thread::spawn(move || {
@@ -406,7 +528,9 @@ fn reaches(probe: &str, servers: &Servers, stop: &AtomicBool) -> Option<Reach> {
         match finding.recv_timeout(STOP_POLL) {
             Ok(reach) => return Some(reach),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => panic!("the thread asking {probe} ended without telling what it found"),
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("the thread asking {probe} ended without telling what it found")
+            }
         }
     }
 }
@@ -449,7 +573,9 @@ fn write(path: &Path, codename: &str, tell: &dyn Fn(Event)) -> End {
             told = Some(Instant::now());
         }
     });
-    let _ = skyward_sys::kmsg(&format!("Skyward's build written to {slots:?}: {written:?}"));
+    let _ = skyward_sys::kmsg(&format!(
+        "Skyward's build written to {slots:?}: {written:?}"
+    ));
     match written {
         Ok(()) => End::Updated(slots),
         // The first part written is told at once, so nothing told is
@@ -515,7 +641,9 @@ mod tests {
     /// on.
     fn serving(deaf: usize) -> String {
         server(deaf, |method| {
-            let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n").into_bytes();
+            let mut answer =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n")
+                    .into_bytes();
             if method == "GET" {
                 answer.extend(body());
             }
@@ -526,7 +654,13 @@ mod tests {
     /// The address of a page nothing answers at: what a network that
     /// reaches nothing makes of the page that tells.
     fn nowhere() -> String {
-        format!("http://{}/generate_204", TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap())
+        format!(
+            "http://{}/generate_204",
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+        )
     }
 
     #[test]
@@ -535,16 +669,37 @@ mod tests {
         let path = dir.path().join("a.zip");
         let deaf = TRIES as usize + 2;
         let sum = Sum::Sha256(SUM.into());
-        let package = Package { name: "a.zip", sum: &sum, length: Some(LENGTH as u64), path: &path };
+        let package = Package {
+            name: "a.zip",
+            sum: &sum,
+            length: Some(LENGTH as u64),
+            path: &path,
+        };
         let told = Mutex::new(Vec::new());
         let tell = |event: Event| {
             if let Event::Waiting(waiting) = event {
                 told.lock().unwrap().push(waiting);
             }
         };
-        let end = fetch(&Servers::default(), &nowhere(), vec![serving(deaf)], &package, &AtomicBool::new(false), &Mutex::new(None), &tell, &mut |_| Again::Retry);
-        assert!(matches!(end, End::Downloaded), "more tries failed than a server that fails is given, and the download went on");
-        assert_eq!(*told.lock().unwrap(), vec![true; deaf], "the screen is told of each try the network failed");
+        let end = fetch(
+            &Servers::default(),
+            &nowhere(),
+            vec![serving(deaf)],
+            &package,
+            &AtomicBool::new(false),
+            &Mutex::new(None),
+            &tell,
+            &mut |_| Again::Retry,
+        );
+        assert!(
+            matches!(end, End::Downloaded),
+            "more tries failed than a server that fails is given, and the download went on"
+        );
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![true; deaf],
+            "the screen is told of each try the network failed"
+        );
         assert!(std::fs::read(&path).unwrap() == body());
     }
 
@@ -553,7 +708,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.zip");
         let sum = Sum::Sha256(SUM.into());
-        let package = Package { name: "a.zip", sum: &sum, length: Some(LENGTH as u64), path: &path };
+        let package = Package {
+            name: "a.zip",
+            sum: &sum,
+            length: Some(LENGTH as u64),
+            path: &path,
+        };
         let stop = AtomicBool::new(false);
         let began = Instant::now();
         let end = thread::scope(|s| {
@@ -561,20 +721,45 @@ mod tests {
                 thread::sleep(TRIES * BETWEEN + Duration::from_secs(2));
                 stop.store(true, Ordering::Relaxed);
             });
-            fetch(&Servers::default(), &nowhere(), vec![serving(usize::MAX)], &package, &stop, &Mutex::new(None), &|_| {}, &mut |_| Again::Retry)
+            fetch(
+                &Servers::default(),
+                &nowhere(),
+                vec![serving(usize::MAX)],
+                &package,
+                &stop,
+                &Mutex::new(None),
+                &|_| {},
+                &mut |_| Again::Retry,
+            )
         });
-        assert!(matches!(end, End::Stopped), "it waited past the tries a server that fails is given, until it was stopped");
-        assert!(began.elapsed() < TRIES * BETWEEN + Duration::from_secs(3), "stopping is heeded within the second");
+        assert!(
+            matches!(end, End::Stopped),
+            "it waited past the tries a server that fails is given, until it was stopped"
+        );
+        assert!(
+            began.elapsed() < TRIES * BETWEEN + Duration::from_secs(3),
+            "stopping is heeded within the second"
+        );
     }
 
     #[test]
-    fn on_the_phone_a_server_that_turns_a_download_down_fails_it_on_a_network_that_reaches_the_internet() {
+    fn on_the_phone_a_server_that_turns_a_download_down_fails_it_on_a_network_that_reaches_the_internet()
+     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.zip");
-        let url = server(0, |_| b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec());
-        let probe = server(0, |_| b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()) + "generate_204";
+        let url = server(0, |_| {
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        });
+        let probe = server(0, |_| {
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        }) + "generate_204";
         let sum = Sum::Sha256(SUM.into());
-        let package = Package { name: "a.zip", sum: &sum, length: Some(LENGTH as u64), path: &path };
+        let package = Package {
+            name: "a.zip",
+            sum: &sum,
+            length: Some(LENGTH as u64),
+            path: &path,
+        };
         let waited = AtomicBool::new(false);
         let tell = |event: Event| {
             if let Event::Waiting(true) = event {
@@ -582,13 +767,30 @@ mod tests {
             }
         };
         let mut asked = 0;
-        let end = fetch(&Servers::default(), &probe, vec![url], &package, &AtomicBool::new(false), &Mutex::new(None), &tell, &mut |_| {
-            asked += 1;
-            Again::Retry
-        });
-        let End::Failed(Failure::Other(why)) = end else { panic!("a download turned down ends as failed") };
+        let end = fetch(
+            &Servers::default(),
+            &probe,
+            vec![url],
+            &package,
+            &AtomicBool::new(false),
+            &Mutex::new(None),
+            &tell,
+            &mut |_| {
+                asked += 1;
+                Again::Retry
+            },
+        );
+        let End::Failed(Failure::Other(why)) = end else {
+            panic!("a download turned down ends as failed")
+        };
         assert_eq!(why, "the server answered 404");
-        assert_eq!(asked, TRIES, "each try is turned down, and no more are made");
-        assert!(!waited.load(Ordering::Relaxed), "the network is not waited for");
+        assert_eq!(
+            asked, TRIES,
+            "each try is turned down, and no more are made"
+        );
+        assert!(
+            !waited.load(Ordering::Relaxed),
+            "the network is not waited for"
+        );
     }
 }

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 const BINDERFS: &str = "/dev/binderfs";
@@ -63,13 +63,8 @@ pub fn prepare() -> Result<()> {
                     minor: 0,
                 };
                 device.name[..name.len()].copy_from_slice(name.as_bytes());
-                if unsafe {
-                    libc::ioctl(
-                        control.as_raw_fd(),
-                        BINDER_CTL_ADD as _,
-                        &mut device,
-                    )
-                } != 0
+                if unsafe { libc::ioctl(control.as_raw_fd(), BINDER_CTL_ADD as _, &mut device) }
+                    != 0
                 {
                     return Err(std::io::Error::last_os_error())
                         .with_context(|| format!("allocate {name} in binderfs"));

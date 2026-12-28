@@ -1,6 +1,6 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha512};
 use std::fs;
 use std::path::Path;
@@ -50,7 +50,13 @@ pub enum Unwrap<'a, K: Decryptor> {
 /// service on the phone is the one that can; naming it this way keeps the
 /// key handling testable away from a phone.
 pub trait Decryptor {
-    fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<u8>>;
+    fn gcm_decrypt(
+        &self,
+        key_blob: &[u8],
+        app_id: &[u8],
+        nonce: &[u8],
+        body: &[u8],
+    ) -> Result<Vec<u8>>;
 }
 
 /// One wrapped key as Android leaves it on disk.
@@ -64,20 +70,36 @@ pub struct StoredKey {
 
 impl StoredKey {
     pub fn load(dir: &Path) -> Result<StoredKey> {
-        let read = |name: &str| fs::read(dir.join(name)).with_context(|| format!("read {}", dir.join(name).display()));
-        let version = fs::read_to_string(dir.join(FN_VERSION)).with_context(|| format!("read {}", dir.join(FN_VERSION).display()))?;
+        let read = |name: &str| {
+            fs::read(dir.join(name)).with_context(|| format!("read {}", dir.join(name).display()))
+        };
+        let version = fs::read_to_string(dir.join(FN_VERSION))
+            .with_context(|| format!("read {}", dir.join(FN_VERSION).display()))?;
         if version.trim() != VERSION {
-            bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
+            bail!(
+                "{} is written in layout {}, Skyward reads layout {VERSION}",
+                dir.display(),
+                version.trim()
+            );
         }
         if dir.join(FN_STRETCHING).exists() {
-            let stretching = fs::read_to_string(dir.join(FN_STRETCHING)).context("read legacy key stretching")?;
+            let stretching = fs::read_to_string(dir.join(FN_STRETCHING))
+                .context("read legacy key stretching")?;
             // AOSP KeyStorage: nopassword has an empty secret and a HAL
             // blob; none uses the synthetic-password-derived secret as-is.
             match stretching.as_str() {
-                "nopassword" => anyhow::ensure!(dir.join(FN_KEY_BLOB).is_file() && dir.join(FN_SECDISCARDABLE).is_file(), "nopassword key lacks hardware binding"),
-                "none" => anyhow::ensure!(!dir.join(FN_KEY_BLOB).exists() && dir.join(FN_SECDISCARDABLE).is_file(),
-                    "legacy none key requires software wrapping with a secdiscardable"),
-                _ => bail!("{} uses unsupported legacy key stretching {stretching:?}", dir.display()),
+                "nopassword" => anyhow::ensure!(
+                    dir.join(FN_KEY_BLOB).is_file() && dir.join(FN_SECDISCARDABLE).is_file(),
+                    "nopassword key lacks hardware binding"
+                ),
+                "none" => anyhow::ensure!(
+                    !dir.join(FN_KEY_BLOB).exists() && dir.join(FN_SECDISCARDABLE).is_file(),
+                    "legacy none key requires software wrapping with a secdiscardable"
+                ),
+                _ => bail!(
+                    "{} uses unsupported legacy key stretching {stretching:?}",
+                    dir.display()
+                ),
             }
         }
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
@@ -88,7 +110,11 @@ impl StoredKey {
             true => Some(read(FN_KEY_BLOB)?),
             false => None,
         };
-        Ok(StoredKey { encrypted: read(FN_ENCRYPTED_KEY)?, key_blob, secdiscardable_hash })
+        Ok(StoredKey {
+            encrypted: read(FN_ENCRYPTED_KEY)?,
+            key_blob,
+            secdiscardable_hash,
+        })
     }
 
     /// Whether the key has a hardware wrapping blob. Modern CE keys use
@@ -109,14 +135,20 @@ impl StoredKey {
     /// What the phone's key service says the wrapping key may be used for.
     #[cfg(target_os = "android")]
     pub fn authorizations(&self, service: &crate::keymint::KeyMint) -> Result<Vec<(i32, i64)>> {
-        let blob = self.key_blob.as_ref().context("this key is wrapped by a secret, not by the key service")?;
+        let blob = self
+            .key_blob
+            .as_ref()
+            .context("this key is wrapped by a secret, not by the key service")?;
         service.authorizations(blob, &self.app_id(&[]))
     }
 
     /// The key itself.
     pub fn unwrap<K: Decryptor>(&self, how: Unwrap<K>) -> Result<Vec<u8>> {
         if self.encrypted.len() < NONCE_BYTES + TAG_BYTES {
-            bail!("the wrapped key is {} bytes, too few to hold anything", self.encrypted.len());
+            bail!(
+                "the wrapped key is {} bytes, too few to hold anything",
+                self.encrypted.len()
+            );
         }
         let (nonce, body) = self.encrypted.split_at(NONCE_BYTES);
         match how {
@@ -138,9 +170,11 @@ fn decrypt_with_secret(pre_key: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<
     let mut key = hash_with_prefix(KEYGEN_PREFIX, pre_key);
     key.truncate(KEY_BYTES);
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
-    cipher
-        .decrypt(Nonce::from_slice(nonce), body)
-        .map_err(|_| anyhow::anyhow!("the wrapped key did not come apart; the secret is not the one it was wrapped with"))
+    cipher.decrypt(Nonce::from_slice(nonce), body).map_err(|_| {
+        anyhow::anyhow!(
+            "the wrapped key did not come apart; the secret is not the one it was wrapped with"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -199,7 +233,11 @@ mod tests {
         let mut pre_key = hash.clone();
         pre_key.extend_from_slice(b"the user's secret");
         let s = stored(&blob, wrap(&pre_key, &[1; NONCE_BYTES], &key));
-        assert_eq!(s.unwrap(Unwrap::<NoService>::Secret(b"the user's secret")).unwrap(), key.to_vec());
+        assert_eq!(
+            s.unwrap(Unwrap::<NoService>::Secret(b"the user's secret"))
+                .unwrap(),
+            key.to_vec()
+        );
     }
 
     #[test]
@@ -208,7 +246,10 @@ mod tests {
         let mut pre_key = hash_with_prefix(SECDISCARDABLE_PREFIX, &blob);
         pre_key.extend_from_slice(b"right");
         let s = stored(&blob, wrap(&pre_key, &[1; NONCE_BYTES], &[0xCDu8; 64]));
-        let said = format!("{:#}", s.unwrap(Unwrap::<NoService>::Secret(b"wrong")).unwrap_err());
+        let said = format!(
+            "{:#}",
+            s.unwrap(Unwrap::<NoService>::Secret(b"wrong")).unwrap_err()
+        );
         assert!(said.contains("not the one it was wrapped with"), "{said}");
     }
 
@@ -218,8 +259,17 @@ mod tests {
         let mut pre_key = hash_with_prefix(SECDISCARDABLE_PREFIX, b"this directory");
         pre_key.extend_from_slice(b"s");
         let wrapped = wrap(&pre_key, &[2; NONCE_BYTES], &key);
-        assert_eq!(stored(b"this directory", wrapped.clone()).unwrap(Unwrap::<NoService>::Secret(b"s")).unwrap(), key.to_vec());
-        assert!(stored(b"another directory", wrapped).unwrap(Unwrap::<NoService>::Secret(b"s")).is_err());
+        assert_eq!(
+            stored(b"this directory", wrapped.clone())
+                .unwrap(Unwrap::<NoService>::Secret(b"s"))
+                .unwrap(),
+            key.to_vec()
+        );
+        assert!(
+            stored(b"another directory", wrapped)
+                .unwrap(Unwrap::<NoService>::Secret(b"s"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -241,7 +291,11 @@ mod tests {
         fs::write(dir.join(FN_VERSION), "1").unwrap();
         fs::write(dir.join(FN_ENCRYPTED_KEY), [0u8; 64]).unwrap();
         fs::write(dir.join(FN_STRETCHING), "scrypt 15 8 1").unwrap();
-        assert!(refusal(&dir).contains("unsupported legacy key stretching"), "{}", refusal(&dir));
+        assert!(
+            refusal(&dir).contains("unsupported legacy key stretching"),
+            "{}",
+            refusal(&dir)
+        );
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));
@@ -252,10 +306,18 @@ mod tests {
         let dir = tempdir("no-secdiscardable");
         let key = [0x22u8; 32];
         fs::write(dir.join(FN_VERSION), "1").unwrap();
-        fs::write(dir.join(FN_ENCRYPTED_KEY), wrap(b"only the secret", &[3; NONCE_BYTES], &key)).unwrap();
+        fs::write(
+            dir.join(FN_ENCRYPTED_KEY),
+            wrap(b"only the secret", &[3; NONCE_BYTES], &key),
+        )
+        .unwrap();
         let s = StoredKey::load(&dir).unwrap();
         assert!(s.secdiscardable_hash.is_empty());
-        assert_eq!(s.unwrap(Unwrap::<NoService>::Secret(b"only the secret")).unwrap(), key.to_vec());
+        assert_eq!(
+            s.unwrap(Unwrap::<NoService>::Secret(b"only the secret"))
+                .unwrap(),
+            key.to_vec()
+        );
     }
 
     #[test]
@@ -264,11 +326,17 @@ mod tests {
         fs::write(dir.join(FN_VERSION), "1").unwrap();
         fs::write(dir.join(FN_ENCRYPTED_KEY), [0u8; 64]).unwrap();
         fs::write(dir.join(FN_STRETCHING), "nopassword").unwrap();
-        assert!(StoredKey::load(&dir).is_err(), "hardware binding is required");
+        assert!(
+            StoredKey::load(&dir).is_err(),
+            "hardware binding is required"
+        );
         fs::write(dir.join(FN_KEY_BLOB), b"hardware blob").unwrap();
         fs::write(dir.join(FN_SECDISCARDABLE), b"discardable").unwrap();
         let key = StoredKey::load(&dir).unwrap();
-        assert_eq!(key.app_id(&[]), hash_with_prefix(SECDISCARDABLE_PREFIX, b"discardable"));
+        assert_eq!(
+            key.app_id(&[]),
+            hash_with_prefix(SECDISCARDABLE_PREFIX, b"discardable")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -281,14 +349,29 @@ mod tests {
         fs::write(dir.join(FN_VERSION), "1").unwrap();
         fs::write(dir.join(FN_STRETCHING), "none").unwrap();
         fs::write(dir.join(FN_SECDISCARDABLE), b"discardable").unwrap();
-        fs::write(dir.join(FN_ENCRYPTED_KEY), wrap(&pre_key, &[5; NONCE_BYTES], &[0xAB; 64])).unwrap();
+        fs::write(
+            dir.join(FN_ENCRYPTED_KEY),
+            wrap(&pre_key, &[5; NONCE_BYTES], &[0xAB; 64]),
+        )
+        .unwrap();
         let stored = StoredKey::load(&dir).unwrap();
         assert!(!stored.hardware_bound());
-        assert_eq!(stored.unwrap(Unwrap::<NoService>::Secret(&secret)).unwrap(), [0xAB; 64]);
+        assert_eq!(
+            stored.unwrap(Unwrap::<NoService>::Secret(&secret)).unwrap(),
+            [0xAB; 64]
+        );
         assert!(stored.unwrap(Unwrap::<NoService>::Secret(&[])).is_err());
-        assert!(stored.unwrap(Unwrap::<NoService>::Secret(b"wrong")).is_err());
+        assert!(
+            stored
+                .unwrap(Unwrap::<NoService>::Secret(b"wrong"))
+                .is_err()
+        );
         assert!(stored.unwrap(Unwrap::Hardware(&NoService)).is_err());
-        fs::write(dir.join(FN_KEY_BLOB), b"unsupported authenticated hardware layout").unwrap();
+        fs::write(
+            dir.join(FN_KEY_BLOB),
+            b"unsupported authenticated hardware layout",
+        )
+        .unwrap();
         assert!(StoredKey::load(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -297,12 +380,16 @@ mod tests {
     fn refusal(dir: &Path) -> String {
         match StoredKey::load(dir) {
             Err(e) => format!("{e:#}"),
-            Ok(_) => panic!("{} was read where it should have been refused", dir.display()),
+            Ok(_) => panic!(
+                "{} was read where it should have been refused",
+                dir.display()
+            ),
         }
     }
 
     fn tempdir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("skyward-keystore-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("skyward-keystore-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

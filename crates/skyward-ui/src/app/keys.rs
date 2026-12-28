@@ -154,7 +154,13 @@ impl App {
             self.say(self.state.lang.pick(texts::toast::PATTERN_SHORT), now);
             return Vec::new();
         }
-        self.unlock(self.state.pattern.iter().map(|i| (b'1' + *i as u8) as char).collect())
+        self.unlock(
+            self.state
+                .pattern
+                .iter()
+                .map(|i| (b'1' + *i as u8) as char)
+                .collect(),
+        )
     }
 
     /// A volume key: the first lights the control the keys were last on
@@ -167,7 +173,12 @@ impl App {
             return Vec::new();
         }
         if self.adjusting {
-            if let Some(Spot { stop: Stop::Hit(Action::Slider(which)), rect, .. }) = self.lit_on(Pane::Detail) {
+            if let Some(Spot {
+                stop: Stop::Hit(Action::Slider(which)),
+                rect,
+                ..
+            }) = self.lit_on(Pane::Detail)
+            {
                 let level = self.level(which) + if down { -SLIDER_STEP } else { SLIDER_STEP };
                 self.set_level(&self.theme(), which, rect, level);
                 if which == Slider::Vibration && self.state.vibrate {
@@ -183,14 +194,18 @@ impl App {
         self.keys = true;
         self.dirty = true;
         let scroll = self.pane_resting(pane);
-        let shows = self.lit_on(pane).is_some_and(|spot| self.shows_on(pane, &spot, scroll));
+        let shows = self
+            .lit_on(pane)
+            .is_some_and(|spot| self.shows_on(pane, &spot, scroll));
         if !shows {
             *self.pane_focus_mut(pane) = Focus::Unset;
             if self.lit_on(pane).is_none()
                 && self.split_active()
                 && self.stack.len() == 2
                 && pane == Pane::Detail
-                && self.pane_spots(Pane::Detail).is_some_and(<[Spot]>::is_empty)
+                && self
+                    .pane_spots(Pane::Detail)
+                    .is_some_and(<[Spot]>::is_empty)
             {
                 self.set_focus_pane(Pane::Sidebar);
                 self.lit_on(Pane::Sidebar);
@@ -231,11 +246,24 @@ impl App {
         let held = |k: usize| matches!(spots[k].group, Group::Fixed | Group::Strip);
         let docked = |k: usize| spots[k].group == Group::Dock;
         // The page's own controls not wholly above the band, or below it.
-        let from_top = |k: usize| page(k) && self.place_on(pane, &spots[k], scroll).is_some_and(|r| r.y + r.h > top);
-        let from_bottom = |k: usize| page(k) && self.place_on(pane, &spots[k], scroll).is_some_and(|r| r.y < bottom);
+        let from_top = |k: usize| {
+            page(k)
+                && self
+                    .place_on(pane, &spots[k], scroll)
+                    .is_some_and(|r| r.y + r.h > top)
+        };
+        let from_bottom = |k: usize| {
+            page(k)
+                && self
+                    .place_on(pane, &spots[k], scroll)
+                    .is_some_and(|r| r.y < bottom)
+        };
         // A page padded only for its search bar's fold holds no unseen content
         // past its last control, so stepping past it wraps or crosses at once.
-        let fold_only = self.pane_frame(pane).and_then(|fr| fr.fold).is_some_and(|f| max <= f.span.ceil());
+        let fold_only = self
+            .pane_frame(pane)
+            .and_then(|fr| fr.fold)
+            .is_some_and(|f| max <= f.span.ceil());
         enum To {
             Spot(usize),
             Scroll,
@@ -253,8 +281,13 @@ impl App {
             };
             match cur {
                 Some(i) if page(i) => (i + 1..n).find(|&k| page(k)).map_or_else(past, To::Spot),
-                Some(i) if docked(i) => (i + 1..n).find(|&k| docked(k)).map_or(if scroll < max { To::Scroll } else { To::Round }, To::Spot),
-                Some(i) => (i + 1..n).find(|&k| held(k)).or_else(|| (0..n).find(|&k| from_top(k))).map_or_else(past, To::Spot),
+                Some(i) if docked(i) => (i + 1..n)
+                    .find(|&k| docked(k))
+                    .map_or(if scroll < max { To::Scroll } else { To::Round }, To::Spot),
+                Some(i) => (i + 1..n)
+                    .find(|&k| held(k))
+                    .or_else(|| (0..n).find(|&k| from_top(k)))
+                    .map_or_else(past, To::Spot),
                 None => (0..n).find(|&k| from_top(k)).map_or_else(past, To::Spot),
             }
         } else {
@@ -268,10 +301,23 @@ impl App {
                 }
             };
             match cur {
-                Some(i) if page(i) => (0..i).rev().find(|&k| page(k)).map_or_else(before, To::Spot),
-                Some(i) if docked(i) => (0..i).rev().find(|&k| docked(k)).or_else(|| (0..n).rev().find(|&k| from_bottom(k))).map_or_else(before, To::Spot),
-                Some(i) => (0..i).rev().find(|&k| held(k)).map_or(if scroll > 0.0 { To::Scroll } else { To::Round }, To::Spot),
-                None => (0..n).rev().find(|&k| from_bottom(k)).map_or_else(before, To::Spot),
+                Some(i) if page(i) => (0..i)
+                    .rev()
+                    .find(|&k| page(k))
+                    .map_or_else(before, To::Spot),
+                Some(i) if docked(i) => (0..i)
+                    .rev()
+                    .find(|&k| docked(k))
+                    .or_else(|| (0..n).rev().find(|&k| from_bottom(k)))
+                    .map_or_else(before, To::Spot),
+                Some(i) => (0..i)
+                    .rev()
+                    .find(|&k| held(k))
+                    .map_or(if scroll > 0.0 { To::Scroll } else { To::Round }, To::Spot),
+                None => (0..n)
+                    .rev()
+                    .find(|&k| from_bottom(k))
+                    .map_or_else(before, To::Spot),
             }
         };
         match to {
@@ -292,7 +338,9 @@ impl App {
                     Pane::Sidebar => Pane::Detail,
                     Pane::Detail => Pane::Sidebar,
                 };
-                let crossed = self.split_active() && self.stack.len() == 2 && self.pane_spots(sibling).is_some_and(|sp| !sp.is_empty());
+                let crossed = self.split_active()
+                    && self.stack.len() == 2
+                    && self.pane_spots(sibling).is_some_and(|sp| !sp.is_empty());
                 let (next_pane, next_spots) = if crossed {
                     let sp = self.cached_spots(sibling).expect("checked above").to_vec();
                     self.set_focus_pane(sibling);
@@ -306,8 +354,16 @@ impl App {
                 // Going round or crossing panes, go to the top or end, as far as
                 // its control there shows.
                 let s = next_spots[if down { 0 } else { next_spots.len() - 1 }];
-                let end = if down { 0.0 } else { self.pane_max_scroll(next_pane) };
-                let target = if self.shows_on(next_pane, &s, end) { end } else { self.reveal_on(next_pane, &s, end) };
+                let end = if down {
+                    0.0
+                } else {
+                    self.pane_max_scroll(next_pane)
+                };
+                let target = if self.shows_on(next_pane, &s, end) {
+                    end
+                } else {
+                    self.reveal_on(next_pane, &s, end)
+                };
                 self.pane_seek_to(next_pane, target, now);
                 *self.pane_focus_mut(next_pane) = Focus::On(s);
             }
@@ -323,17 +379,32 @@ impl App {
         let (top, bottom) = self.band_on(pane, scroll);
         let half = (bottom - top) / 2.0;
         let max = self.pane_max_scroll(pane);
-        let target = if down { (scroll + half).min(max) } else { (scroll - half).max(0.0) };
+        let target = if down {
+            (scroll + half).min(max)
+        } else {
+            (scroll - half).max(0.0)
+        };
         // A page coming to rest with its search bar part folded folds it
         // whole or not at all, as one let go there does.
-        let target = self.pane_frame(pane).map_or(target, |fr| fr.settle(target).min(max));
+        let target = self
+            .pane_frame(pane)
+            .map_or(target, |fr| fr.settle(target).min(max));
         self.pane_seek_to(pane, target, now);
         if cur.is_some_and(|i| self.shows_on(pane, &spots[i], target)) {
             return;
         }
         let band = self.band_on(pane, target);
-        let in_view = |k: &usize| spots[*k].group == Group::Page && self.place_on(pane, &spots[*k], target).is_some_and(|r| within(r, band));
-        let next = if down { (0..spots.len()).find(in_view) } else { (0..spots.len()).rev().find(in_view) };
+        let in_view = |k: &usize| {
+            spots[*k].group == Group::Page
+                && self
+                    .place_on(pane, &spots[*k], target)
+                    .is_some_and(|r| within(r, band))
+        };
+        let next = if down {
+            (0..spots.len()).find(in_view)
+        } else {
+            (0..spots.len()).rev().find(in_view)
+        };
         *self.pane_focus_mut(pane) = next.map_or(Focus::Off, |k| Focus::On(spots[k]));
     }
 
@@ -372,23 +443,51 @@ impl App {
     /// strip's first, or else the `<` or the top strip's first.
     fn first_in_view_on(&self, pane: Pane, spots: &[Spot], scroll: f32) -> Option<usize> {
         let band = self.band_on(pane, scroll);
-        let in_view = |s: &Spot| s.group == Group::Page && self.place_on(pane, s, scroll).is_some_and(|r| within(r, band));
-        let k = spots.iter().position(|s| s.group == Group::Menu).or_else(|| spots.iter().position(in_view));
+        let in_view = |s: &Spot| {
+            s.group == Group::Page
+                && self
+                    .place_on(pane, s, scroll)
+                    .is_some_and(|r| within(r, band))
+        };
+        let k = spots
+            .iter()
+            .position(|s| s.group == Group::Menu)
+            .or_else(|| spots.iter().position(in_view));
         k.or_else(|| spots.iter().position(|s| s.group == Group::Dock))
-            .or_else(|| spots.iter().position(|s| matches!(s.group, Group::Fixed | Group::Strip)))
+            .or_else(|| {
+                spots
+                    .iter()
+                    .position(|s| matches!(s.group, Group::Fixed | Group::Strip))
+            })
     }
 
     /// Where on screen `s` in `pane` is with `pane` `offset` pixels down;
     /// nowhere for a search bar folded away.
     fn place_on(&self, pane: Pane, s: &Spot, offset: f32) -> Option<Rect> {
-        let fr = self.pane_frame(pane).expect("a control is placed on the pane drawn");
+        let fr = self
+            .pane_frame(pane)
+            .expect("a control is placed on the pane drawn");
         let dy = match s.group {
             Group::Fixed | Group::Menu => 0.0,
-            Group::Strip => pinned_top(&self.pane_theme(pane), fr.pinned.as_ref().expect("the strip holds its controls"), offset),
+            Group::Strip => pinned_top(
+                &self.pane_theme(pane),
+                fr.pinned.as_ref().expect("the strip holds its controls"),
+                offset,
+            ),
             Group::Page => return fr.shown(s.rect, offset),
-            Group::Dock => self.h as f32 - fr.dock.as_ref().expect("the dock holds its controls").canvas.h as f32,
+            Group::Dock => {
+                self.h as f32
+                    - fr.dock
+                        .as_ref()
+                        .expect("the dock holds its controls")
+                        .canvas
+                        .h as f32
+            }
         };
-        Some(Rect { y: s.rect.y + dy, ..s.rect })
+        Some(Rect {
+            y: s.rect.y + dy,
+            ..s.rect
+        })
     }
 
     /// The band of the screen `pane`'s own controls show in with `pane` at
@@ -401,7 +500,10 @@ impl App {
             Some(p) => pinned_top(&t, p, scroll) + p.canvas.h as f32,
             None => widgets::bar_bottom(&t),
         };
-        (top, self.h as f32 - fr.dock.as_ref().map_or(0.0, |d| d.canvas.h as f32))
+        (
+            top,
+            self.h as f32 - fr.dock.as_ref().map_or(0.0, |d| d.canvas.h as f32),
+        )
     }
 
     #[cfg(test)]
@@ -411,7 +513,10 @@ impl App {
 
     /// Whether `s` in `pane` shows, in part at least, at `scroll`.
     pub(super) fn shows_on(&self, pane: Pane, s: &Spot, scroll: f32) -> bool {
-        s.group != Group::Page || self.place_on(pane, s, scroll).is_some_and(|r| within(r, self.band_on(pane, scroll)))
+        s.group != Group::Page
+            || self
+                .place_on(pane, s, scroll)
+                .is_some_and(|r| within(r, self.band_on(pane, scroll)))
     }
 
     #[cfg(test)]
@@ -425,7 +530,9 @@ impl App {
     /// the page's top, and a page scrolled down to show any other control
     /// goes on to fold the bar away whole.
     pub(super) fn reveal_on(&self, pane: Pane, s: &Spot, scroll: f32) -> f32 {
-        let fr = self.pane_frame(pane).expect("a control is revealed on the pane drawn");
+        let fr = self
+            .pane_frame(pane)
+            .expect("a control is revealed on the pane drawn");
         let fold = fr.fold.filter(|_| s.group == Group::Page);
         if fold.is_some_and(|f| f.bar == s.rect) {
             return 0.0;
@@ -433,7 +540,9 @@ impl App {
         let margin = self.pane_theme(pane).m.margin;
         let (top, bottom) = self.band_on(pane, scroll);
         let (top, bottom) = (top + margin, bottom - margin);
-        let r = self.place_on(pane, s, scroll).expect("only a search bar folded away has no place");
+        let r = self
+            .place_on(pane, s, scroll)
+            .expect("only a search bar folded away has no place");
         let d = if r.y < top {
             r.y - top
         } else if r.y + r.h > bottom {
@@ -442,7 +551,13 @@ impl App {
             0.0
         };
         let target = scroll + d;
-        let target = fold.map_or(target, |f| if target > 0.0 && target < f.span { f.span } else { target });
+        let target = fold.map_or(target, |f| {
+            if target > 0.0 && target < f.span {
+                f.span
+            } else {
+                target
+            }
+        });
         target.clamp(0.0, self.pane_max_scroll(pane))
     }
 
@@ -458,10 +573,23 @@ impl App {
         let t = self.pane_theme(pane);
         let keypad = pane == Pane::Detail
             && self.screen() == Screen::Decrypt
-            && matches!(self.state.data, Data::Locked { keys: Keys::Digits, .. });
+            && matches!(
+                self.state.data,
+                Data::Locked {
+                    keys: Keys::Digits,
+                    ..
+                }
+            );
         let (r, radius) = focus::lit(&t, spot.stop, self.place_on(pane, &spot, offset)?, keypad);
-        let held = matches!(self.button, Some((_, Press::Power { .. } | Press::Slide { .. })));
-        let alpha = if held || self.adjusting { LIGHT_HELD_ALPHA } else { LIGHT_ALPHA };
+        let held = matches!(
+            self.button,
+            Some((_, Press::Power { .. } | Press::Slide { .. }))
+        );
+        let alpha = if held || self.adjusting {
+            LIGHT_HELD_ALPHA
+        } else {
+            LIGHT_ALPHA
+        };
         Some((spot.group, r, radius, t.pal.accent.with_alpha(alpha)))
     }
 
@@ -479,13 +607,24 @@ mod tests {
     fn the_keys_unfold_the_search_bar_to_light_it() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let span = app.frame(&f, &i).fold.expect("the home page's search bar folds").span;
+        let span = app
+            .frame(&f, &i)
+            .fold
+            .expect("the home page's search bar folds")
+            .span;
         scroll_to(&mut app, &f, span, 0);
         app.tick(3000);
         press(&mut app, Key::VolumeDown, 3000);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))), "a bar folded away is not in view");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::About))),
+            "a bar folded away is not in view"
+        );
         press(&mut app, Key::VolumeUp, 3000);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
         for ms in (3000..5000).step_by(8) {
             app.tick(ms);
         }
@@ -522,7 +661,10 @@ mod tests {
         app.frame(&f, &i);
         assert_eq!(app.light(0.0), None, "a page opens to the touch");
         app.touchscreen_missing();
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
         assert!(app.light(0.0).is_some(), "lit before any key is pressed");
         assert!(app.take_dirty(), "and shown");
     }
@@ -534,21 +676,42 @@ mod tests {
         app.frame(&f, &i);
         assert!(!app.keys, "a page opens to the touch");
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))), "the first press lights the first control in view");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search))),
+            "the first press lights the first control in view"
+        );
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::About)))
+        );
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Install))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Install)))
+        );
         press(&mut app, Key::VolumeUp, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::About)))
+        );
         press(&mut app, Key::VolumeUp, 0);
         press(&mut app, Key::VolumeUp, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))), "up from the first goes round to the last");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Reboot))),
+            "up from the first goes round to the last"
+        );
         app.tick(5000);
         let reboot = app.lit().expect("lit");
         assert!(app.shows(&reboot, app.top().1), "scrolled into view");
         press(&mut app, Key::VolumeDown, 6000);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))), "down from the last goes round to the first");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search))),
+            "down from the last goes round to the first"
+        );
         app.tick(10_000);
         assert_eq!(app.top().1, 0.0, "at the top of the page again");
     }
@@ -560,19 +723,38 @@ mod tests {
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Settings)));
         assert!(app.key(Key::Power, 0).is_empty());
-        assert_eq!(app.screen(), Screen::Home, "nothing happens as the key goes down");
+        assert_eq!(
+            app.screen(),
+            Screen::Home,
+            "nothing happens as the key goes down"
+        );
         app.key_up(Key::Power, 0);
-        assert_eq!(app.screen(), Screen::Settings, "the row opens its page as the key comes up");
+        assert_eq!(
+            app.screen(),
+            Screen::Settings,
+            "the row opens its page as the key comes up"
+        );
         let first = lit(&mut app, &f, &i);
-        assert!(first.is_some() && first != Some(Stop::Back), "the page's first control is lit, not the `<`: {first:?}");
+        assert!(
+            first.is_some() && first != Some(Stop::Back),
+            "the page's first control is lit, not the `<`: {first:?}"
+        );
         app.key(Key::Back, 0);
         assert_eq!(app.screen(), Screen::Home);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Settings))), "back on the page, the keys are where they left it");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Settings))),
+            "back on the page, the keys are where they left it"
+        );
         light_on(&mut app, &f, &i, Stop::Hit(Action::Open(Screen::Settings)));
         press(&mut app, Key::Power, 0);
         assert_eq!(lit(&mut app, &f, &i), first);
         press(&mut app, Key::VolumeUp, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Back), "up from the page's first control comes to the `<`");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Back),
+            "up from the page's first control comes to the `<`"
+        );
         press(&mut app, Key::Power, 0);
         assert_eq!(app.screen(), Screen::Home, "the `<` goes back");
     }
@@ -581,13 +763,23 @@ mod tests {
     fn past_the_last_control_the_keys_scroll_on_half_a_screen_a_press() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Installing, W, H, PPD);
-        app.state.install = Install::Finished { outcome: Outcome::Ran { wipe_cache: false }, damage: None };
+        app.state.install = Install::Finished {
+            outcome: Outcome::Ran { wipe_cache: false },
+            damage: None,
+        };
         app.state.script_output = (0..300).map(|k| format!("- line {k}")).collect();
         app.frame(&f, &i);
         let (max, (top, bottom)) = (app.max_scroll(), app.band(0.0));
         let half = (bottom - top) / 2.0;
-        assert!(max > half * 4.0, "the script's output runs on below the controls: {max}");
-        let last = *app.spots().expect("drawn").last().expect("controls on the page");
+        assert!(
+            max > half * 4.0,
+            "the script's output runs on below the controls: {max}"
+        );
+        let last = *app
+            .spots()
+            .expect("drawn")
+            .last()
+            .expect("controls on the page");
         light_on(&mut app, &f, &i, last.stop);
         let mut at = app.resting();
         let mut presses = 0;
@@ -598,14 +790,26 @@ mod tests {
             presses += 1;
             assert!(presses < 40);
             if !app.shows(&last, at) {
-                assert_eq!(lit(&mut app, &f, &i), None, "with no control in view, nothing is lit");
+                assert_eq!(
+                    lit(&mut app, &f, &i),
+                    None,
+                    "with no control in view, nothing is lit"
+                );
             }
         }
         press(&mut app, Key::VolumeDown, 0);
         let first = app.spots().expect("drawn")[0].stop;
-        assert_eq!((lit(&mut app, &f, &i), app.resting()), (Some(first), 0.0), "past the end the light goes round to the top");
+        assert_eq!(
+            (lit(&mut app, &f, &i), app.resting()),
+            (Some(first), 0.0),
+            "past the end the light goes round to the top"
+        );
         press(&mut app, Key::VolumeUp, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(last.stop), "and up from it round to the last control");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(last.stop),
+            "and up from it round to the last control"
+        );
         assert!(app.shows(&last, app.resting()), "which shows");
         let resting = app.resting();
         app.tick(5000);
@@ -617,27 +821,58 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Reboot, W, H, PPD);
         app.frame(&f, &i);
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Confirm(Confirm::Reboot)));
+        light_on(
+            &mut app,
+            &f,
+            &i,
+            Stop::Hit(Action::Confirm(Confirm::Reboot)),
+        );
         assert!(press(&mut app, Key::Power, 0).is_empty());
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("请按住电源键"), "a short press says how");
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("请按住电源键"),
+            "a short press says how"
+        );
         app.key(Key::Power, 1000);
-        assert_eq!(app.deadline(1000), Some(1000 + CHORD_MS), "it waits for volume down first");
+        assert_eq!(
+            app.deadline(1000),
+            Some(1000 + CHORD_MS),
+            "it waits for volume down first"
+        );
         app.tick(1000 + CHORD_MS);
-        assert_eq!(app.deadline(1000 + CHORD_MS), Some(0), "then the knob moves while the key is held");
+        assert_eq!(
+            app.deadline(1000 + CHORD_MS),
+            Some(0),
+            "then the knob moves while the key is held"
+        );
         app.tick(1000 + SLIDE_MS / 2);
-        assert!((app.state.confirm - 0.5).abs() < 0.01, "half way after half the time: {}", app.state.confirm);
-        assert!(app.key_up(Key::Power, 1000 + SLIDE_MS / 2).is_empty(), "let go short of the end, nothing happens");
+        assert!(
+            (app.state.confirm - 0.5).abs() < 0.01,
+            "half way after half the time: {}",
+            app.state.confirm
+        );
+        assert!(
+            app.key_up(Key::Power, 1000 + SLIDE_MS / 2).is_empty(),
+            "let go short of the end, nothing happens"
+        );
         assert_eq!(app.state.confirm, 0.0, "and the knob goes back");
         app.key(Key::Power, 3000);
         app.tick(3000 + SLIDE_MS * 2);
         assert_eq!(app.state.confirm, 1.0, "the knob stops at the end");
-        assert_eq!(app.key_up(Key::Power, 3000 + SLIDE_MS * 2), vec![Effect::Reboot(TARGETS[0])], "let go there, it confirms");
+        assert_eq!(
+            app.key_up(Key::Power, 3000 + SLIDE_MS * 2),
+            vec![Effect::Reboot(TARGETS[0])],
+            "let go there, it confirms"
+        );
         assert_eq!(app.state.confirm, 0.0);
         app.key(Key::Power, 6000);
         app.tick(6000 + SLIDE_MS);
         app.touch(Touch::Down(0, W as f32 / 2.0, 200.0), &f, 6000 + SLIDE_MS);
         assert_eq!(app.state.confirm, 0.0, "a touch lets the knob go");
-        assert!(app.key_up(Key::Power, 6000 + SLIDE_MS).is_empty(), "and the key comes up to nothing");
+        assert!(
+            app.key_up(Key::Power, 6000 + SLIDE_MS).is_empty(),
+            "and the key comes up to nothing"
+        );
     }
 
     #[test]
@@ -645,24 +880,55 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
         app.frame(&f, &i);
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Slider(Slider::Brightness)));
+        light_on(
+            &mut app,
+            &f,
+            &i,
+            Stop::Hit(Action::Slider(Slider::Brightness)),
+        );
         assert_eq!(app.state.brightness, START_BRIGHTNESS);
         let place = slider_place(START_BRIGHTNESS);
         press(&mut app, Key::Power, 0);
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("按音量键调节亮度，按电源键完成"));
-        assert!(press(&mut app, Key::VolumeUp, 0).is_empty(), "the panel shows the brightness");
-        assert!((app.state.brightness - brightness_at(place + SLIDER_STEP)).abs() < 1e-5, "up moves it a step along its scale");
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("按音量键调节亮度，按电源键完成")
+        );
+        assert!(
+            press(&mut app, Key::VolumeUp, 0).is_empty(),
+            "the panel shows the brightness"
+        );
+        assert!(
+            (app.state.brightness - brightness_at(place + SLIDER_STEP)).abs() < 1e-5,
+            "up moves it a step along its scale"
+        );
         press(&mut app, Key::VolumeDown, 0);
-        assert!((app.state.brightness - START_BRIGHTNESS).abs() < 1e-5, "down moves it a step back");
+        assert!(
+            (app.state.brightness - START_BRIGHTNESS).abs() < 1e-5,
+            "down moves it a step back"
+        );
         for _ in 0..(place / SLIDER_STEP).ceil() as usize {
             press(&mut app, Key::VolumeDown, 0);
         }
-        assert_eq!(app.state.brightness, MIN_BRIGHTNESS, "no lower than the slider's floor");
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Slider(Slider::Brightness))), "the light stays on the slider");
+        assert_eq!(
+            app.state.brightness, MIN_BRIGHTNESS,
+            "no lower than the slider's floor"
+        );
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Slider(Slider::Brightness))),
+            "the light stays on the slider"
+        );
         press(&mut app, Key::Power, 0);
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(app.state.brightness, MIN_BRIGHTNESS, "let go, the slider keeps its level");
-        assert_ne!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Slider(Slider::Brightness))), "and the keys move the light again");
+        assert_eq!(
+            app.state.brightness, MIN_BRIGHTNESS,
+            "let go, the slider keeps its level"
+        );
+        assert_ne!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Slider(Slider::Brightness))),
+            "and the keys move the light again"
+        );
     }
 
     #[test]
@@ -670,117 +936,180 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
         app.frame(&f, &i);
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Slider(Slider::Vibration)));
+        light_on(
+            &mut app,
+            &f,
+            &i,
+            Stop::Hit(Action::Slider(Slider::Vibration)),
+        );
         press(&mut app, Key::Power, 0);
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("按音量键调节振动强度，按电源键完成"));
-        assert_eq!(press(&mut app, Key::VolumeDown, 0), vec![Effect::Haptic], "each step taps at the strength reached");
-        assert_eq!(app.state.vibration, 0.0, "it starts a step from its left end, the lightest");
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("按音量键调节振动强度，按电源键完成")
+        );
+        assert_eq!(
+            press(&mut app, Key::VolumeDown, 0),
+            vec![Effect::Haptic],
+            "each step taps at the strength reached"
+        );
+        assert_eq!(
+            app.state.vibration, 0.0,
+            "it starts a step from its left end, the lightest"
+        );
         for _ in 0..20 {
             press(&mut app, Key::VolumeUp, 0);
         }
-        assert_eq!(app.state.vibration, 1.0, "up to its right end, the strongest");
+        assert_eq!(
+            app.state.vibration, 1.0,
+            "up to its right end, the strongest"
+        );
         press(&mut app, Key::Power, 0);
-        assert!(press(&mut app, Key::VolumeDown, 0).is_empty(), "let go, the keys move the light");
+        assert!(
+            press(&mut app, Key::VolumeDown, 0).is_empty(),
+            "let go, the keys move the light"
+        );
         assert_eq!(app.state.vibration, 1.0);
     }
 
     #[test]
-fn the_keys_join_a_patterns_dots_and_end_it_on_the_last_one_joined() {
-    let (f, i) = (fonts(), info());
-    let mut app = App::new(Screen::Decrypt, W, H, PPD);
-    app.data_waiting(Some((0, Keys::Pattern)));
-    app.frame(&f, &i);
-    press(&mut app, Key::VolumeDown, 0);
-    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(0)), "the grid's first dot is lit first");
-    assert!(press(&mut app, Key::Power, 0).is_empty());
-    assert_eq!(app.state.pattern, [0]);
-    assert_eq!(
-        app.toast.as_ref().map(|t| t.0.as_str()),
-        Some("连接完成后，在最后一个点上再按一次电源键")
-    );
-    press(&mut app, Key::Power, 0);
-    assert!(app.state.pattern.is_empty(), "ended at one dot, the pattern is wiped");
-    assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("请至少连接 4 个点"));
-    press(&mut app, Key::Power, 0);
-    press(&mut app, Key::VolumeDown, 0);
-    press(&mut app, Key::VolumeDown, 0);
-    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(2)));
-    press(&mut app, Key::Power, 0);
-    assert_eq!(app.state.pattern, [0, 1, 2], "the dot passed straight over is joined on the way");
-    for _ in 0..6 {
+    fn the_keys_join_a_patterns_dots_and_end_it_on_the_last_one_joined() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        app.data_waiting(Some((0, Keys::Pattern)));
+        app.frame(&f, &i);
         press(&mut app, Key::VolumeDown, 0);
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Dot(0)),
+            "the grid's first dot is lit first"
+        );
+        assert!(press(&mut app, Key::Power, 0).is_empty());
+        assert_eq!(app.state.pattern, [0]);
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("连接完成后，在最后一个点上再按一次电源键")
+        );
+        press(&mut app, Key::Power, 0);
+        assert!(
+            app.state.pattern.is_empty(),
+            "ended at one dot, the pattern is wiped"
+        );
+        assert_eq!(
+            app.toast.as_ref().map(|t| t.0.as_str()),
+            Some("请至少连接 4 个点")
+        );
+        press(&mut app, Key::Power, 0);
+        press(&mut app, Key::VolumeDown, 0);
+        press(&mut app, Key::VolumeDown, 0);
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(2)));
+        press(&mut app, Key::Power, 0);
+        assert_eq!(
+            app.state.pattern,
+            [0, 1, 2],
+            "the dot passed straight over is joined on the way"
+        );
+        for _ in 0..6 {
+            press(&mut app, Key::VolumeDown, 0);
+        }
+        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(8)));
+        press(&mut app, Key::Power, 0);
+        assert_eq!(app.state.pattern, [0, 1, 2, 5, 8]);
+        press(&mut app, Key::VolumeUp, 0);
+        press(&mut app, Key::VolumeUp, 0);
+        press(&mut app, Key::Power, 0);
+        assert_eq!(
+            app.state.pattern,
+            [0, 1, 2, 5, 8, 7, 6],
+            "two along the row joins the one between first"
+        );
+        press(&mut app, Key::VolumeDown, 0);
+        assert!(
+            press(&mut app, Key::Power, 0).is_empty(),
+            "a dot joined already is not joined again"
+        );
+        press(&mut app, Key::VolumeUp, 0);
+        assert_eq!(
+            press(&mut app, Key::Power, 0),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "1236987".into()
+            }],
+            "the last one joined ends it"
+        );
     }
-    assert_eq!(lit(&mut app, &f, &i), Some(Stop::Dot(8)));
-    press(&mut app, Key::Power, 0);
-    assert_eq!(app.state.pattern, [0, 1, 2, 5, 8]);
-    press(&mut app, Key::VolumeUp, 0);
-    press(&mut app, Key::VolumeUp, 0);
-    press(&mut app, Key::Power, 0);
-    assert_eq!(
-        app.state.pattern,
-        [0, 1, 2, 5, 8, 7, 6],
-        "two along the row joins the one between first"
-    );
-    press(&mut app, Key::VolumeDown, 0);
-    assert!(
-        press(&mut app, Key::Power, 0).is_empty(),
-        "a dot joined already is not joined again"
-    );
-    press(&mut app, Key::VolumeUp, 0);
-    assert_eq!(
-        press(&mut app, Key::Power, 0),
-        vec![Effect::Unlock {
-            user: 0,
-            code: "1236987".into()
-        }],
-        "the last one joined ends it"
-    );
-}
-
 
     #[test]
-fn the_keys_type_a_screen_locks_code_on_its_keypad() {
-    let (f, i) = (fonts(), info());
-    let mut app = App::new(Screen::Decrypt, W, H, PPD);
-    app.data_waiting(Some((0, Keys::Digits)));
-    app.frame(&f, &i);
-    for ch in ['2', '5', '8', '0'] {
-        light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Char(ch))));
-        press(&mut app, Key::Power, 0);
+    fn the_keys_type_a_screen_locks_code_on_its_keypad() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        app.data_waiting(Some((0, Keys::Digits)));
+        app.frame(&f, &i);
+        for ch in ['2', '5', '8', '0'] {
+            light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Char(ch))));
+            press(&mut app, Key::Power, 0);
+        }
+        assert_eq!(app.state.code, "2580");
+        light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Enter)));
+        assert_eq!(
+            press(&mut app, Key::Power, 0),
+            vec![Effect::Unlock {
+                user: 0,
+                code: "2580".into()
+            }]
+        );
     }
-    assert_eq!(app.state.code, "2580");
-    light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Enter)));
-    assert_eq!(
-        press(&mut app, Key::Power, 0),
-        vec![Effect::Unlock {
-            user: 0,
-            code: "2580".into()
-        }]
-    );
-}
-
 
     #[test]
     fn the_power_key_held_on_an_entry_opens_what_can_be_done_with_it() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Files));
-        app.set_files("/".into(), Ok(vec![entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
+        app.set_files(
+            "/".into(),
+            Ok(vec![
+                entry("vendor", folder(12)),
+                entry("init.rc", FileKind::File),
+            ]),
+            LISTED,
+        );
         app.frame(&f, &i);
         press(&mut app, Key::VolumeDown, 0);
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::OpenEntry(0))));
         assert!(app.key(Key::Power, 1000).is_empty());
-        assert_eq!(app.deadline(1000), Some(1000 + CHORD_MS), "it waits for volume down first");
+        assert_eq!(
+            app.deadline(1000),
+            Some(1000 + CHORD_MS),
+            "it waits for volume down first"
+        );
         assert!(app.tick(1000 + CHORD_MS).is_empty());
-        assert_eq!(app.deadline(1000 + CHORD_MS), Some(1000 + LONG_PRESS_MS), "the press is timed from when it went down");
+        assert_eq!(
+            app.deadline(1000 + CHORD_MS),
+            Some(1000 + LONG_PRESS_MS),
+            "the press is timed from when it went down"
+        );
         assert!(app.tick(1000 + LONG_PRESS_MS - 1).is_empty());
-        assert_eq!(app.tick(1000 + LONG_PRESS_MS), vec![Effect::Haptic], "held long enough, the folder's page opens");
+        assert_eq!(
+            app.tick(1000 + LONG_PRESS_MS),
+            vec![Effect::Haptic],
+            "held long enough, the folder's page opens"
+        );
         assert_eq!(app.screen(), Screen::FileInfo);
-        assert_eq!(app.state.file.as_ref().map(|e| e.name.as_str()), Some("vendor"));
-        assert!(app.key_up(Key::Power, 1000 + LONG_PRESS_MS + 100).is_empty(), "and the key comes up to nothing");
+        assert_eq!(
+            app.state.file.as_ref().map(|e| e.name.as_str()),
+            Some("vendor")
+        );
+        assert!(
+            app.key_up(Key::Power, 1000 + LONG_PRESS_MS + 100)
+                .is_empty(),
+            "and the key comes up to nothing"
+        );
         app.key(Key::Back, 2000);
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::OpenEntry(0))));
-        assert_eq!(press(&mut app, Key::Power, 3000), vec![Effect::ReadDir("/vendor".into())], "a short press goes into the folder");
+        assert_eq!(
+            press(&mut app, Key::Power, 3000),
+            vec![Effect::ReadDir("/vendor".into())],
+            "a short press goes into the folder"
+        );
     }
 
     #[test]
@@ -788,78 +1117,177 @@ fn the_keys_type_a_screen_locks_code_on_its_keypad() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Files));
-        app.set_files("/".into(), Ok(vec![entry("vendor", folder(12)), entry("init.rc", FileKind::File)]), LISTED);
+        app.set_files(
+            "/".into(),
+            Ok(vec![
+                entry("vendor", folder(12)),
+                entry("init.rc", FileKind::File),
+            ]),
+            LISTED,
+        );
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Button(Action::OpenFolderMenu));
         assert!(press(&mut app, Key::Power, 0).is_empty());
-        assert!(app.state.folder_menu, "the power key works the bar's second button");
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::TickEntries)), "the light goes to the first choice of the list it opens");
+        assert!(
+            app.state.folder_menu,
+            "the power key works the bar's second button"
+        );
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::TickEntries)),
+            "the light goes to the first choice of the list it opens"
+        );
         assert!(press(&mut app, Key::Power, 0).is_empty());
         assert!(app.state.ticked.is_some() && !app.state.folder_menu);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::TickEntry(0))), "the light goes to the first entry to tick");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::TickEntry(0))),
+            "the light goes to the first entry to tick"
+        );
         press(&mut app, Key::Power, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::TickEntry(0))), "and stays on an entry it ticked");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::TickEntry(0))),
+            "and stays on an entry it ticked"
+        );
         press(&mut app, Key::VolumeDown, 0);
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::TickEntry(1))));
         press(&mut app, Key::Power, 0);
-        let ticked: Vec<&str> = app.state.ticked.as_ref().expect("still ticking").iter().map(String::as_str).collect();
-        assert_eq!(ticked, ["init.rc", "vendor"], "the power key ticks the entry lit");
+        let ticked: Vec<&str> = app
+            .state
+            .ticked
+            .as_ref()
+            .expect("still ticking")
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            ticked,
+            ["init.rc", "vendor"],
+            "the power key ticks the entry lit"
+        );
         app.frame(&f, &i);
-        light_on(&mut app, &f, &i, Stop::Hit(Action::PickTicked(FileOp::Copy)));
+        light_on(
+            &mut app,
+            &f,
+            &i,
+            Stop::Hit(Action::PickTicked(FileOp::Copy)),
+        );
         for action in [Action::PickTicked(FileOp::Move), Action::DeleteTicked] {
             press(&mut app, Key::VolumeDown, 0);
-            assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(action)), "past the entries, the bar's buttons in turn");
+            assert_eq!(
+                lit(&mut app, &f, &i),
+                Some(Stop::Hit(action)),
+                "past the entries, the bar's buttons in turn"
+            );
         }
         light_on(&mut app, &f, &i, Stop::Button(Action::TickAll));
         press(&mut app, Key::Power, 0);
-        assert_eq!(app.state.ticked.as_ref().map(|ticked| ticked.len()), Some(0), "with all ticked, the button unticks them");
+        assert_eq!(
+            app.state.ticked.as_ref().map(|ticked| ticked.len()),
+            Some(0),
+            "with all ticked, the button unticks them"
+        );
         assert_eq!(lit(&mut app, &f, &i), Some(Stop::Button(Action::TickAll)));
         light_on(&mut app, &f, &i, Stop::Hit(Action::TickEntry(1)));
         press(&mut app, Key::Power, 0);
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Hit(Action::DeleteTicked));
         press(&mut app, Key::Power, 0);
-        assert_eq!(app.screen(), Screen::DeleteEntries, "the bar's last button asks before deleting");
+        assert_eq!(
+            app.screen(),
+            Screen::DeleteEntries,
+            "the bar's last button asks before deleting"
+        );
         app.key(Key::Back, 1000);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::DeleteTicked)), "back on the folder, the keys are where they left it");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::DeleteTicked)),
+            "back on the folder, the keys are where they left it"
+        );
         light_on(&mut app, &f, &i, Stop::Hit(Action::TickEntry(1)));
         app.key(Key::Back, 2000);
         assert_eq!(app.state.ticked, None);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::OpenEntry(1))), "the ticking over, the light stays on its entry");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::OpenEntry(1))),
+            "the ticking over, the light stays on its entry"
+        );
     }
 
     #[test]
     fn the_keys_go_round_the_folders_list_and_name_a_folder_to_make() {
         let (f, i) = (fonts(), info());
         let mut app = in_sdcard(&f, &i);
-        let listed: Vec<FileRow> = (0..40).map(|k| entry(&format!("file-{k:02}"), FileKind::File)).collect();
+        let listed: Vec<FileRow> = (0..40)
+            .map(|k| entry(&format!("file-{k:02}"), FileKind::File))
+            .collect();
         app.set_files("/sdcard".into(), Ok(listed), LISTED);
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Button(Action::OpenFolderMenu));
         press(&mut app, Key::Power, 0);
         let choice = |action: Action| Some(Stop::Hit(action));
         assert_eq!(lit(&mut app, &f, &i), choice(Action::TickEntries));
-        for stop in [choice(Action::NewFolder), choice(Action::NewFile), Some(Stop::Back), choice(Action::TickEntries)] {
+        for stop in [
+            choice(Action::NewFolder),
+            choice(Action::NewFile),
+            Some(Stop::Back),
+            choice(Action::TickEntries),
+        ] {
             press(&mut app, Key::VolumeDown, 0);
-            assert_eq!(lit(&mut app, &f, &i), stop, "down the list, to the `<`, and round");
+            assert_eq!(
+                lit(&mut app, &f, &i),
+                stop,
+                "down the list, to the `<`, and round"
+            );
         }
-        for stop in [Some(Stop::Back), choice(Action::NewFile), choice(Action::NewFolder)] {
+        for stop in [
+            Some(Stop::Back),
+            choice(Action::NewFile),
+            choice(Action::NewFolder),
+        ] {
             press(&mut app, Key::VolumeUp, 0);
             assert_eq!(lit(&mut app, &f, &i), stop, "and back up the same way");
         }
-        assert_eq!(app.top().1, 0.0, "the folder under the list stays where it is");
-        let light = app.light(0.0).expect("the keys light the choice they are on");
-        let at = app.frame(&f, &i).menu.as_ref().expect("the list is open").hits[1].rect;
+        assert_eq!(
+            app.top().1,
+            0.0,
+            "the folder under the list stays where it is"
+        );
+        let light = app
+            .light(0.0)
+            .expect("the keys light the choice they are on");
+        let at = app
+            .frame(&f, &i)
+            .menu
+            .as_ref()
+            .expect("the list is open")
+            .hits[1]
+            .rect;
         assert_eq!(light.0, Group::Menu);
-        assert!(light.1.x > at.x && light.1.y > at.y && light.1.x + light.1.w < at.x + at.w && light.1.y + light.1.h < at.y + at.h, "within the choice");
+        assert!(
+            light.1.x > at.x
+                && light.1.y > at.y
+                && light.1.x + light.1.w < at.x + at.w
+                && light.1.y + light.1.h < at.y + at.h,
+            "within the choice"
+        );
         app.key(Key::Back, 0);
         assert!(!app.state.folder_menu);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Button(Action::OpenFolderMenu)), "back closes the list, and the light returns to its button");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Button(Action::OpenFolderMenu)),
+            "back closes the list, and the light returns to its button"
+        );
         press(&mut app, Key::Power, 0);
         app.frame(&f, &i);
         light_on(&mut app, &f, &i, Stop::Hit(Action::NewFolder));
         assert!(press(&mut app, Key::Power, 0).is_empty());
-        assert_eq!(app.screen(), Screen::NewFolder, "the power key takes the choice lit");
+        assert_eq!(
+            app.screen(),
+            Screen::NewFolder,
+            "the power key takes the choice lit"
+        );
         app.frame(&f, &i);
         for ch in ['a', 'b'] {
             light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Char(ch))));
@@ -867,8 +1295,15 @@ fn the_keys_type_a_screen_locks_code_on_its_keypad() {
             app.frame(&f, &i);
         }
         light_on(&mut app, &f, &i, Stop::Hit(Action::Type(Cap::Enter)));
-        let make = Effect::MakeFolder { into: "/sdcard".into(), name: "ab".into() };
-        assert_eq!(press(&mut app, Key::Power, 0), vec![make], "the keys type the name and ask for the folder");
+        let make = Effect::MakeFolder {
+            into: "/sdcard".into(),
+            name: "ab".into(),
+        };
+        assert_eq!(
+            press(&mut app, Key::Power, 0),
+            vec![make],
+            "the keys type the name and ask for the folder"
+        );
     }
 
     #[test]
@@ -884,11 +1319,18 @@ fn the_keys_type_a_screen_locks_code_on_its_keypad() {
         app.touch(Touch::Up(0), &f, 0);
         assert!(app.light(0.0).is_none(), "a touch puts the light out");
         press(&mut app, Key::VolumeDown, 0);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))), "the keys come back where they were");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::About))),
+            "the keys come back where they were"
+        );
         app.touch(Touch::Down(0, W as f32 / 2.0, 200.0), &f, 0);
         app.touch(Touch::Up(0), &f, 0);
         press(&mut app, Key::Power, 0);
-        assert!(!app.display_on(), "with the light out, power turns the panel off");
+        assert!(
+            !app.display_on(),
+            "with the light out, power turns the panel off"
+        );
         press(&mut app, Key::VolumeDown, 1000);
         assert!(!app.display_on(), "a volume key leaves the panel dark");
         press(&mut app, Key::Power, 1100);
@@ -902,18 +1344,43 @@ fn the_keys_type_a_screen_locks_code_on_its_keypad() {
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.frame(&f, &i);
         app.key(Key::VolumeDown, 0);
-        assert_eq!(app.deadline(0), Some(CHORD_MS), "it waits for the power key first");
+        assert_eq!(
+            app.deadline(0),
+            Some(CHORD_MS),
+            "it waits for the power key first"
+        );
         app.tick(CHORD_MS);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
-        assert_eq!(app.deadline(CHORD_MS), Some(REPEAT_DELAY_MS), "and repeats as from when it went down");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
+        assert_eq!(
+            app.deadline(CHORD_MS),
+            Some(REPEAT_DELAY_MS),
+            "and repeats as from when it went down"
+        );
         app.tick(REPEAT_DELAY_MS - 1);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))), "not held long enough yet");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search))),
+            "not held long enough yet"
+        );
         app.tick(REPEAT_DELAY_MS);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::About))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::About)))
+        );
         app.tick(REPEAT_DELAY_MS + REPEAT_MS);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Install))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Install)))
+        );
         app.key_up(Key::VolumeDown, REPEAT_DELAY_MS + REPEAT_MS + 10);
         app.tick(REPEAT_DELAY_MS + REPEAT_MS * 5);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Install))), "let go, it stops");
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Install))),
+            "let go, it stops"
+        );
     }
 }

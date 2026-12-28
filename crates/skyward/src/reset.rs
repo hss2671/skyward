@@ -34,7 +34,16 @@ const SHARED_KEY: &str = "unencrypted";
 const SYSTEMS: &str = "skyward";
 
 /// The apps installed and what the system made of them.
-const APPS: [&str; 8] = ["app", "app-asec", "app-ephemeral", "app-lib", "app-metadata", "app-private", "app-staging", "dalvik-cache"];
+const APPS: [&str; 8] = [
+    "app",
+    "app-asec",
+    "app-ephemeral",
+    "app-lib",
+    "app-metadata",
+    "app-private",
+    "app-staging",
+    "dalvik-cache",
+];
 
 /// The owner's apps' own data, in the folder the system has kept it in
 /// since before phones had more users.
@@ -103,11 +112,15 @@ fn held(folder: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn name(path: &Path) -> &str {
-    path.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
 }
 
 fn is_folder(path: &Path) -> Result<bool> {
-    Ok(fs::symlink_metadata(path).with_context(|| format!("look at {}", path.display()))?.is_dir())
+    Ok(fs::symlink_metadata(path)
+        .with_context(|| format!("look at {}", path.display()))?
+        .is_dir())
 }
 
 /// Whether a name in a folder that holds one entry for each user is the
@@ -148,7 +161,11 @@ pub fn sorted(root: &Path, keep_systems: bool) -> Result<Sorted> {
             n if APPS.contains(&n) => out.apps.push(entry),
             n if folder && PER_USER.contains(&n) => per_user(&entry, &mut out.settings)?,
             EARLY if folder => early(&entry, &mut out.settings)?,
-            SYSTEM if folder => out.settings.extend(held(&entry)?.into_iter().filter(|e| !SYSTEM_KEPT.iter().any(|kept| name(e).starts_with(kept)))),
+            SYSTEM if folder => out.settings.extend(
+                held(&entry)?
+                    .into_iter()
+                    .filter(|e| !SYSTEM_KEPT.iter().any(|kept| name(e).starts_with(kept))),
+            ),
             MISC if folder => misc(&entry, &mut out.settings)?,
             _ => out.settings.push(entry),
         }
@@ -175,7 +192,10 @@ pub fn storage(storage: &Path, keeps: Keeps) -> Result<Vec<PathBuf>> {
                         }
                     }
                 }
-                Keeps::Backups => out.extend(skyward_files::all_but(&entry, Path::new(skyward_backup::FOLDER))?),
+                Keeps::Backups => out.extend(skyward_files::all_but(
+                    &entry,
+                    Path::new(skyward_backup::FOLDER),
+                )?),
             },
             (SHARED_APP_FILES, true) => out.extend(held(&entry)?),
             _ => out.push(entry),
@@ -191,7 +211,11 @@ pub fn other_users(root: &Path) -> Result<Vec<u32>> {
     if !early.is_dir() {
         return Ok(Vec::new());
     }
-    let mut users: Vec<u32> = held(&early)?.iter().filter_map(|p| name(p).parse().ok()).filter(|&user: &u32| user != 0).collect();
+    let mut users: Vec<u32> = held(&early)?
+        .iter()
+        .filter_map(|p| name(p).parse().ok())
+        .filter(|&user: &u32| user != 0)
+        .collect();
     users.sort_unstable();
     Ok(users)
 }
@@ -212,7 +236,8 @@ fn early(folder: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// Whether a file an older key store keeps for the owner is one the
 /// owner's lock is kept behind.
 fn lock_key(name: &str) -> bool {
-    name == OWNER_KEY || (name.trim_start_matches('.').starts_with(SYSTEM_KEYS) && name.contains(PROTECTOR_KEYS))
+    name == OWNER_KEY
+        || (name.trim_start_matches('.').starts_with(SYSTEM_KEYS) && name.contains(PROTECTOR_KEYS))
 }
 
 /// What goes of the key store's folder: all but the database, which is
@@ -222,7 +247,9 @@ fn key_store(folder: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in held(folder)? {
         match name(&entry) {
             n if n.starts_with(KEY_DATABASE) => {}
-            OWNER_KEY_FILES if is_folder(&entry)? => out.extend(held(&entry)?.into_iter().filter(|e| !lock_key(name(e)))),
+            OWNER_KEY_FILES if is_folder(&entry)? => {
+                out.extend(held(&entry)?.into_iter().filter(|e| !lock_key(name(e))))
+            }
             _ => out.push(entry),
         }
     }
@@ -335,7 +362,10 @@ mod tests {
     }
 
     fn under(root: &Path, paths: &[PathBuf]) -> Vec<String> {
-        paths.iter().map(|p| p.strip_prefix(root).unwrap().to_str().unwrap().to_string()).collect()
+        paths
+            .iter()
+            .map(|p| p.strip_prefix(root).unwrap().to_str().unwrap().to_string())
+            .collect()
     }
 
     #[test]
@@ -345,7 +375,15 @@ mod tests {
         let sorted = sorted(at, true).unwrap();
         assert_eq!(
             under(at, &sorted.apps),
-            ["app", "app-staging", "dalvik-cache", "data/com.example.notes", "user/999", "user_de/0/com.example.notes", "user_de/999"],
+            [
+                "app",
+                "app-staging",
+                "dalvik-cache",
+                "data/com.example.notes",
+                "user/999",
+                "user_de/0/com.example.notes",
+                "user_de/999"
+            ],
             "the owner's folders stay, emptied; another user's go whole"
         );
         assert_eq!(
@@ -384,7 +422,10 @@ mod tests {
         let root = phone();
         let at = root.path();
         let sorted = sorted(at, false).unwrap();
-        assert!(sorted.settings.contains(&at.join("skyward")), "the second system goes unless it is kept");
+        assert!(
+            sorted.settings.contains(&at.join("skyward")),
+            "the second system goes unless it is kept"
+        );
         for path in sorted.apps.iter().chain(&sorted.settings) {
             match is_folder(path).unwrap() {
                 true => fs::remove_dir_all(path).unwrap(),
@@ -454,7 +495,12 @@ mod tests {
         ] {
             fs::create_dir_all(at.join(folder)).unwrap();
         }
-        for file in ["0/Android/data/.nomedia", "0/DCIM/Camera/IMG_0001.jpg", "0/Skyward/backups/20261021-200110/backup.toml", "0/notes.txt"] {
+        for file in [
+            "0/Android/data/.nomedia",
+            "0/DCIM/Camera/IMG_0001.jpg",
+            "0/Skyward/backups/20261021-200110/backup.toml",
+            "0/notes.txt",
+        ] {
             fs::write(at.join(file), b"x").unwrap();
         }
         root
@@ -466,11 +512,21 @@ mod tests {
         let at = root.path();
         assert_eq!(
             under(at, &storage(at, Keeps::Storage).unwrap()),
-            ["0/Android/data/.nomedia", "0/Android/data/com.example.notes", "0/Android/media/com.example.chat", "999", "obb/com.example.game"],
+            [
+                "0/Android/data/.nomedia",
+                "0/Android/data/com.example.notes",
+                "0/Android/media/com.example.chat",
+                "999",
+                "obb/com.example.game"
+            ],
             "the folders apps keep theirs in stay, emptied"
         );
         fs::remove_dir_all(at.join("0/Android")).unwrap();
-        assert_eq!(under(at, &storage(at, Keeps::Storage).unwrap()), ["999", "obb/com.example.game"], "a storage no app wrote to");
+        assert_eq!(
+            under(at, &storage(at, Keeps::Storage).unwrap()),
+            ["999", "obb/com.example.game"],
+            "a storage no app wrote to"
+        );
     }
 
     #[test]
@@ -479,7 +535,14 @@ mod tests {
         let at = root.path();
         assert_eq!(
             under(at, &storage(at, Keeps::Backups).unwrap()),
-            ["0/Android", "0/DCIM", "0/Skyward/screenshots", "0/notes.txt", "999", "obb/com.example.game"]
+            [
+                "0/Android",
+                "0/DCIM",
+                "0/Skyward/screenshots",
+                "0/notes.txt",
+                "999",
+                "obb/com.example.game"
+            ]
         );
     }
 
@@ -487,7 +550,10 @@ mod tests {
     fn the_other_users_are_those_with_a_folder_read_before_they_sign_in() {
         let root = phone();
         assert_eq!(other_users(root.path()).unwrap(), [999]);
-        assert!(other_users(&root.path().join("media")).unwrap().is_empty(), "a partition the system has not set up");
+        assert!(
+            other_users(&root.path().join("media")).unwrap().is_empty(),
+            "a partition the system has not set up"
+        );
     }
 
     #[test]

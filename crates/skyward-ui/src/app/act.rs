@@ -7,9 +7,15 @@ impl App {
     pub(super) fn act(&mut self, action: Action, now: u64) -> Vec<Effect> {
         let l = self.state.lang;
         match action {
-            action @ (Action::ModuleOpen(_) | Action::ModuleToggle | Action::ModuleRemove
-                | Action::ModuleRefresh | Action::ModulePick | Action::ModuleCancel | Action::InstallAsModule
-                | Action::ModuleManager(_) | Action::ModulePage(_)) => return self.module_action(action, now),
+            action @ (Action::ModuleOpen(_)
+            | Action::ModuleToggle
+            | Action::ModuleRemove
+            | Action::ModuleRefresh
+            | Action::ModulePick
+            | Action::ModuleCancel
+            | Action::InstallAsModule
+            | Action::ModuleManager(_)
+            | Action::ModulePage(_)) => return self.module_action(action, now),
             Action::Open(s) => {
                 if s == Screen::Search && self.screen() == Screen::Home && !self.split_active() {
                     // The bar moves up from where it stands unfolded: a
@@ -42,8 +48,12 @@ impl App {
             }
             Action::ServeHere => {
                 let path = std::path::Path::new(&self.state.files.path);
-                if self.state.file_serve_selecting && path.starts_with("/sdcard")
-                    && path.components().all(|c| !matches!(c, std::path::Component::ParentDir)) {
+                if self.state.file_serve_selecting
+                    && path.starts_with("/sdcard")
+                    && path
+                        .components()
+                        .all(|c| !matches!(c, std::path::Component::ParentDir))
+                {
                     self.state.file_serve_folder = self.state.files.path.clone();
                     return self.act(Action::ServeCancel, now);
                 }
@@ -95,7 +105,10 @@ impl App {
                     .as_mut()
                     .expect("the WLAN switch shows on a phone whose WLAN is brought up");
                 let on = matches!(w.power, Power::Off | Power::Failed(_));
-                *w = Wlan { power: if on { Power::Starting } else { Power::Off }, ..Wlan::default() };
+                *w = Wlan {
+                    power: if on { Power::Starting } else { Power::Off },
+                    ..Wlan::default()
+                };
                 self.state.wlan_on = on;
                 self.state.asked_join = None;
                 self.refresh();
@@ -114,7 +127,9 @@ impl App {
             }
             Action::Toggle(switch) => {
                 if switch == Switch::FileServe {
-                    if self.state.wlan.is_none() { return Vec::new(); }
+                    if self.state.wlan.is_none() {
+                        return Vec::new();
+                    }
                     self.state.file_serve_error = None;
                     self.state.file_serve_url = None;
                     self.state.file_serve_count = 0;
@@ -131,7 +146,9 @@ impl App {
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
-                    Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
+                    Switch::Wlan | Switch::SystemTimeZone => {
+                        unreachable!("the switch is turned above")
+                    }
                 };
                 *on = !*on;
                 let now_on = *on;
@@ -146,12 +163,23 @@ impl App {
                 if self.state.mount_failure.take().is_some() {
                     self.refresh();
                 }
-                let row = &self.state.mounts.as_ref().expect("a partition toggled is one the page lists")[i];
+                let row = &self
+                    .state
+                    .mounts
+                    .as_ref()
+                    .expect("a partition toggled is one the page lists")[i];
                 let base = row.base.clone();
-                return vec![if row.mounted { Effect::Unmount(base) } else { Effect::Mount(base) }];
+                return vec![if row.mounted {
+                    Effect::Unmount(base)
+                } else {
+                    Effect::Mount(base)
+                }];
             }
             Action::RebootTarget(i) => {
-                if TARGETS.get(i).is_none_or(|t| *t == Target::Fastboot && !self.state.fastbootd) {
+                if TARGETS
+                    .get(i)
+                    .is_none_or(|t| *t == Target::Fastboot && !self.state.fastbootd)
+                {
                     return Vec::new();
                 }
                 self.state.reboot = i;
@@ -165,7 +193,10 @@ impl App {
                 self.refresh();
             }
             Action::WipeItem(item) => {
-                let k = WIPES.iter().position(|&w| w == item).expect("the page offers only what it lists");
+                let k = WIPES
+                    .iter()
+                    .position(|&w| w == item)
+                    .expect("the page offers only what it lists");
                 self.state.wipe[k] = !self.state.wipe[k];
                 self.refresh();
             }
@@ -228,7 +259,10 @@ impl App {
             }
             Action::PickEntry(op) => {
                 let path = self.entry_path();
-                self.state.clip = Some(Clip { op, paths: vec![path] });
+                self.state.clip = Some(Clip {
+                    op,
+                    paths: vec![path],
+                });
                 return self.back(now);
             }
             Action::OpenFolderMenu => {
@@ -243,19 +277,36 @@ impl App {
                 self.close_menu();
                 self.state.new_name.clear();
                 self.state.layer = Layer::Letters;
-                self.open(if action == Action::NewFolder { Screen::NewFolder } else { Screen::NewFile });
+                self.open(if action == Action::NewFolder {
+                    Screen::NewFolder
+                } else {
+                    Screen::NewFile
+                });
             }
             Action::TickEntry(i) => {
                 let name = self.state.files.entry(i).name.clone();
-                let ticked = self.state.ticked.as_mut().expect("an entry is ticked while the folder has its entries ticked");
+                let ticked = self
+                    .state
+                    .ticked
+                    .as_mut()
+                    .expect("an entry is ticked while the folder has its entries ticked");
                 if !ticked.remove(&name) {
                     ticked.insert(name);
                 }
                 self.refresh();
             }
             Action::TickAll => {
-                let entries = self.state.files.entries.as_ref().expect("entries are ticked in a folder that was read");
-                let ticked = self.state.ticked.as_mut().expect("all are ticked while the folder has its entries ticked");
+                let entries = self
+                    .state
+                    .files
+                    .entries
+                    .as_ref()
+                    .expect("entries are ticked in a folder that was read");
+                let ticked = self
+                    .state
+                    .ticked
+                    .as_mut()
+                    .expect("all are ticked while the folder has its entries ticked");
                 if ticked.len() == entries.len() {
                     ticked.clear();
                 } else {
@@ -284,10 +335,18 @@ impl App {
             // folder they are in stay put: they stay picked for another
             // folder.
             Action::Paste => {
-                let clip = self.state.clip.clone().expect("only picked entries are pasted");
+                let clip = self
+                    .state
+                    .clip
+                    .clone()
+                    .expect("only picked entries are pasted");
                 let folder = std::path::Path::new(&self.state.files.path);
                 let named = |path: &String| file_name(path).unwrap_or_else(|| path.clone());
-                let staying = clip.op == FileOp::Move && clip.paths.iter().all(|p| std::path::Path::new(p).parent() == Some(folder));
+                let staying = clip.op == FileOp::Move
+                    && clip
+                        .paths
+                        .iter()
+                        .all(|p| std::path::Path::new(p).parent() == Some(folder));
                 if let Some(around) = clip.paths.iter().find(|p| folder.starts_with(p)) {
                     self.say(&texts::toast::inside_itself(l, named(around)), now);
                 } else if let (true, [one]) = (staying, &clip.paths[..]) {
@@ -295,7 +354,12 @@ impl App {
                 } else if staying {
                     self.say(l.pick(texts::toast::ALL_ALREADY_THERE), now);
                 } else {
-                    return vec![Effect::Paste { op: clip.op, paths: clip.paths, into: self.state.files.path.clone(), clash: None }];
+                    return vec![Effect::Paste {
+                        op: clip.op,
+                        paths: clip.paths,
+                        into: self.state.files.path.clone(),
+                        clash: None,
+                    }];
                 }
             }
             Action::Unpick => {
@@ -303,24 +367,48 @@ impl App {
                 self.refresh();
             }
             Action::RenameEntry => {
-                self.state.new_name = self.state.file.as_ref().expect("the file page shows an entry").name.as_str().into();
+                self.state.new_name = self
+                    .state
+                    .file
+                    .as_ref()
+                    .expect("the file page shows an entry")
+                    .name
+                    .as_str()
+                    .into();
                 self.state.layer = Layer::Letters;
                 self.open(Screen::Rename);
             }
             Action::EditEntry => return vec![Effect::OpenText(self.entry_path())],
             Action::InstallEntry => {
-                let size = self.state.file.as_ref().expect("the file page shows an entry").size;
+                let size = self
+                    .state
+                    .file
+                    .as_ref()
+                    .expect("the file page shows an entry")
+                    .size;
                 return self.install_opened(self.entry_path(), size, now);
             }
             Action::SaveText | Action::LeaveEditor { save: true } => {
                 self.leaving_saved = action != Action::SaveText;
-                let ed = self.state.editor.as_ref().expect("the editor page shows a file");
-                return vec![Effect::SaveText { path: ed.path.clone(), bytes: ed.bytes() }];
+                let ed = self
+                    .state
+                    .editor
+                    .as_ref()
+                    .expect("the editor page shows a file");
+                return vec![Effect::SaveText {
+                    path: ed.path.clone(),
+                    bytes: ed.bytes(),
+                }];
             }
             Action::LeaveEditor { save: false } => self.leave_editor(),
             Action::OpenPermissions => self.open(Screen::Permissions),
             Action::ModeBit(bit) => {
-                let mode = self.state.file.as_ref().expect("the permissions page shows an entry").mode;
+                let mode = self
+                    .state
+                    .file
+                    .as_ref()
+                    .expect("the permissions page shows an entry")
+                    .mode;
                 return vec![Effect::SetMode {
                     path: self.entry_path(),
                     mode: (mode ^ bit) & 0o7777,
@@ -332,7 +420,9 @@ impl App {
                 self.refresh();
             }
             Action::Resolve(choice) => {
-                let Clash { clip, into, taken, .. } = self.state.clash.take().expect("a choice answers a clash");
+                let Clash {
+                    clip, into, taken, ..
+                } = self.state.clash.take().expect("a choice answers a clash");
                 self.leave(true);
                 self.stack.pop();
                 self.settle_page();
@@ -342,10 +432,19 @@ impl App {
                     self.state.clip = None;
                     return Vec::new();
                 }
-                return vec![Effect::Paste { op: clip.op, paths: clip.paths, into, clash: Some(choice) }];
+                return vec![Effect::Paste {
+                    op: clip.op,
+                    paths: clip.paths,
+                    into,
+                    clash: Some(choice),
+                }];
             }
             Action::StopJob => {
-                let job = self.state.job.as_mut().expect("only work under way is stopped");
+                let job = self
+                    .state
+                    .job
+                    .as_mut()
+                    .expect("only work under way is stopped");
                 if job.outcome.is_none() && !job.stopping {
                     job.stopping = true;
                     self.refresh();
@@ -353,7 +452,11 @@ impl App {
                 }
             }
             Action::StopRelabel => {
-                let job = self.state.relabel.as_mut().expect("only work under way is stopped");
+                let job = self
+                    .state
+                    .relabel
+                    .as_mut()
+                    .expect("only work under way is stopped");
                 if job.outcome.is_none() && !job.stopping {
                     job.stopping = true;
                     self.refresh();
@@ -366,7 +469,9 @@ impl App {
                 self.open(Screen::Filesystem);
             }
             Action::ChooseFs(choice) => {
-                let row = self.fs_row().expect("the page of a partition shows one that was read");
+                let row = self
+                    .fs_row()
+                    .expect("the page of a partition shows one that was read");
                 let action = match choice {
                     FsChoice::Repair => FsAction::Repair,
                     FsChoice::Remake(k) => FsAction::Remake(row.others[k].clone()),
@@ -405,20 +510,32 @@ impl App {
                 self.open(Screen::RestoreBackup);
             }
             Action::RestorePart(k) => {
-                let (_, parts) = self.state.restore.as_mut().expect("the restore page shows a backup");
+                let (_, parts) = self
+                    .state
+                    .restore
+                    .as_mut()
+                    .expect("the restore page shows a backup");
                 parts[k].toggle();
                 self.refresh();
             }
             Action::NameBackup(field) => self.name_backup(field),
             Action::TypeIntoBackup(field) => {
-                let naming = self.state.naming.as_mut().expect("the fields are on the page that names a backup");
+                let naming = self
+                    .state
+                    .naming
+                    .as_mut()
+                    .expect("the fields are on the page that names a backup");
                 if naming.field != field {
                     naming.field = field;
                     self.refresh();
                 }
             }
             Action::StopBackup => {
-                let job = self.state.backup_job.as_mut().expect("only work under way is stopped");
+                let job = self
+                    .state
+                    .backup_job
+                    .as_mut()
+                    .expect("only work under way is stopped");
                 if job.outcome.is_none() && !job.stopping {
                     job.stopping = true;
                     self.refresh();
@@ -476,8 +593,15 @@ impl App {
             }
             Action::OpenEntry(i) => {
                 let entry = self.state.files.entry(i).clone();
-                if self.state.module_selecting && !matches!(entry.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. }) {
-                    if entry.kind == FileKind::File && entry.name.to_ascii_lowercase().ends_with(".zip") {
+                if self.state.module_selecting
+                    && !matches!(
+                        entry.kind,
+                        FileKind::Folder { .. } | FileKind::Link { folder: true, .. }
+                    )
+                {
+                    if entry.kind == FileKind::File
+                        && entry.name.to_ascii_lowercase().ends_with(".zip")
+                    {
                         self.module_package(self.state.files.inside(&entry.name));
                         return self.arrive_at(Screen::ModuleInstall);
                     }
@@ -490,7 +614,12 @@ impl App {
                         self.state.files.leave(scroll);
                         return vec![Effect::ReadDir(self.state.files.inside(&entry.name))];
                     }
-                    FileKind::File if matches!(files::file_type(&entry.name), FileType::Text | FileType::Code) => {
+                    FileKind::File
+                        if matches!(
+                            files::file_type(&entry.name),
+                            FileType::Text | FileType::Code
+                        ) =>
+                    {
                         return vec![Effect::OpenText(self.state.files.inside(&entry.name))];
                     }
                     _ if installs(&entry) => {
@@ -530,14 +659,18 @@ impl App {
                         self.state.folder_mut(screen).leave(scroll);
                         return vec![Effect::ReadPlace(place, path)];
                     }
-                    FileKind::File | FileKind::Link { folder: false, .. } => return self.install_file(place, path, entry.size, now),
+                    FileKind::File | FileKind::Link { folder: false, .. } => {
+                        return self.install_file(place, path, entry.size, now);
+                    }
                     FileKind::Special => unreachable!("a place lists no special files"),
                 }
             }
             Action::OpenAncestor(depth) => {
                 let screen = self.screen();
                 if let Some(path) = self.state.folder(screen).ancestor(depth) {
-                    if self.state.file_serve_selecting && !std::path::Path::new(&path).starts_with("/sdcard") {
+                    if self.state.file_serve_selecting
+                        && !std::path::Path::new(&path).starts_with("/sdcard")
+                    {
                         return Vec::new();
                     }
                     return vec![match screen {
@@ -547,7 +680,11 @@ impl App {
                 }
             }
             Action::JoinNetwork(i) => {
-                let w = self.state.wlan.as_ref().expect("networks show on a phone whose WLAN is brought up");
+                let w = self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .expect("networks show on a phone whose WLAN is brought up");
                 // A scan may have changed the list since the page was drawn.
                 let Some(network) = w.networks.get(i).cloned() else {
                     return Vec::new();
@@ -560,14 +697,36 @@ impl App {
                 let kept = self.state.saved.of(&network).map(|n| n.password.clone());
                 match (network.security, kept) {
                     (Security::Wep, _) => self.say(l.pick(texts::toast::WEP_UNSUPPORTED), now),
-                    (Security::Enterprise, _) => self.say(l.pick(texts::toast::ENTERPRISE_UNSUPPORTED), now),
-                    (_, Some(password)) => return vec![self.join_wlan(network.ssid, network.name, network.security, password, true)],
+                    (Security::Enterprise, _) => {
+                        self.say(l.pick(texts::toast::ENTERPRISE_UNSUPPORTED), now)
+                    }
+                    (_, Some(password)) => {
+                        return vec![self.join_wlan(
+                            network.ssid,
+                            network.name,
+                            network.security,
+                            password,
+                            true,
+                        )];
+                    }
                     (s, None) if s.password() => self.ask_password(network),
-                    (_, None) => return vec![self.join_wlan(network.ssid, network.name, network.security, Secret::default(), false)],
+                    (_, None) => {
+                        return vec![self.join_wlan(
+                            network.ssid,
+                            network.name,
+                            network.security,
+                            Secret::default(),
+                            false,
+                        )];
+                    }
                 }
             }
             Action::NetworkDetails(i) => {
-                let w = self.state.wlan.as_ref().expect("networks show on a phone whose WLAN is brought up");
+                let w = self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .expect("networks show on a phone whose WLAN is brought up");
                 let Some(network) = w.networks.get(i).cloned() else {
                     return Vec::new();
                 };
@@ -576,14 +735,28 @@ impl App {
             }
             // A network out of range is shown as it was joined.
             Action::SavedDetails(i) => {
-                let Some(kept) = self.state.saved.all().get(i) else { return Vec::new() };
-                self.state.details =
-                    Some(Network { ssid: kept.ssid.clone(), name: kept.name(), signal: 0, frequency: 0, bands: Default::default(), security: kept.security });
+                let Some(kept) = self.state.saved.all().get(i) else {
+                    return Vec::new();
+                };
+                self.state.details = Some(Network {
+                    ssid: kept.ssid.clone(),
+                    name: kept.name(),
+                    signal: 0,
+                    frequency: 0,
+                    bands: Default::default(),
+                    security: kept.security,
+                });
                 self.open(Screen::WlanNetwork);
             }
             Action::OpenJoined | Action::JoinedDetails => {
-                let w = self.state.wlan.as_ref().expect("a network is chosen on a phone whose WLAN is brought up");
-                let Some(j) = w.joined.clone() else { return Vec::new() };
+                let w = self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .expect("a network is chosen on a phone whose WLAN is brought up");
+                let Some(j) = w.joined.clone() else {
+                    return Vec::new();
+                };
                 // As found, where it still is; as it was chosen otherwise.
                 let found = w.networks.iter().find(|n| n.ssid == j.ssid).cloned();
                 let network = found.unwrap_or(Network {
@@ -602,8 +775,14 @@ impl App {
                 }
             }
             Action::LeaveNetwork => {
-                let w = self.state.wlan.as_ref().expect("a network is left on a phone whose WLAN is brought up");
-                let Some(ssid) = w.joined.as_ref().map(|j| j.ssid.clone()) else { return Vec::new() };
+                let w = self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .expect("a network is left on a phone whose WLAN is brought up");
+                let Some(ssid) = w.joined.as_ref().map(|j| j.ssid.clone()) else {
+                    return Vec::new();
+                };
                 if !self.state.left.contains(&ssid) {
                     self.state.left.push(ssid);
                 }
@@ -613,8 +792,18 @@ impl App {
                 return fx;
             }
             Action::ForgetNetwork => {
-                let ssid = self.state.details.as_ref().expect("a network is forgotten on its details page").ssid.clone();
-                let w = self.state.wlan.as_ref().expect("a network is forgotten on a phone whose WLAN is brought up");
+                let ssid = self
+                    .state
+                    .details
+                    .as_ref()
+                    .expect("a network is forgotten on its details page")
+                    .ssid
+                    .clone();
+                let w = self
+                    .state
+                    .wlan
+                    .as_ref()
+                    .expect("a network is forgotten on a phone whose WLAN is brought up");
                 let joined = w.joined.as_ref().is_some_and(|j| j.ssid == ssid);
                 self.state.saved.forget(&ssid);
                 self.state.left.retain(|left| *left != ssid);
@@ -627,14 +816,23 @@ impl App {
             }
             Action::Rescan => return vec![Effect::ScanWlan],
             Action::AddNetwork => {
-                self.state.adding = Some(Adding { name: Line::default(), security: Security::Open, field: Field::Name, choosing: false });
+                self.state.adding = Some(Adding {
+                    name: Line::default(),
+                    security: Security::Open,
+                    field: Field::Name,
+                    choosing: false,
+                });
                 self.state.password.clear();
                 self.state.show_password = false;
                 self.state.layer = Layer::Letters;
                 self.open(Screen::WlanAdd);
             }
             Action::TypeInto(field) => {
-                let a = self.state.adding.as_mut().expect("the fields are on the page that adds a network");
+                let a = self
+                    .state
+                    .adding
+                    .as_mut()
+                    .expect("the fields are on the page that adds a network");
                 if a.field != field {
                     a.field = field;
                     self.refresh();
@@ -691,7 +889,11 @@ impl App {
             // The package goes to internal storage, which the decrypt page
             // opens, over a network the WLAN page joins.
             Action::Download => {
-                let release = self.state.newest().expect("the download is offered for the newest system").clone();
+                let release = self
+                    .state
+                    .newest()
+                    .expect("the download is offered for the newest system")
+                    .clone();
                 if !self.state.data.storage_open() {
                     self.open(Screen::Decrypt);
                     return self.arrive_at(Screen::Decrypt);
@@ -701,13 +903,23 @@ impl App {
                     return self.arrive_at(Screen::Wlan);
                 }
                 if !self.state.downloading() {
-                    self.state.download = Some(DownloadJob { progress: None, rate: 0, waiting: false, outcome: None, stopping: false });
+                    self.state.download = Some(DownloadJob {
+                        progress: None,
+                        rate: 0,
+                        waiting: false,
+                        outcome: None,
+                        stopping: false,
+                    });
                     self.refresh();
                     return vec![Effect::Download(release)];
                 }
             }
             Action::StopDownload => {
-                let job = self.state.download.as_mut().expect("only a download under way is stopped");
+                let job = self
+                    .state
+                    .download
+                    .as_mut()
+                    .expect("only a download under way is stopped");
                 if job.outcome.is_none() && !job.stopping {
                     job.stopping = true;
                     self.refresh();
@@ -755,7 +967,13 @@ impl App {
                     return Vec::new();
                 }
                 if !self.state.updating_skyward() {
-                    self.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome: None, stopping: false });
+                    self.state.skyward_job = Some(SkywardJob {
+                        stage: None,
+                        rate: 0,
+                        waiting: false,
+                        outcome: None,
+                        stopping: false,
+                    });
                     self.refresh();
                     return vec![Effect::UpdateSkyward(build)];
                 }
@@ -763,8 +981,15 @@ impl App {
             // Only the download stops: writing, once begun, goes on to its
             // end.
             Action::StopSkywardUpdate => {
-                let job = self.state.skyward_job.as_mut().expect("only an update under way is stopped");
-                if job.outcome.is_none() && !job.stopping && !matches!(job.stage, Some(SkywardStage::Write { .. })) {
+                let job = self
+                    .state
+                    .skyward_job
+                    .as_mut()
+                    .expect("only an update under way is stopped");
+                if job.outcome.is_none()
+                    && !job.stopping
+                    && !matches!(job.stage, Some(SkywardStage::Write { .. }))
+                {
                     job.stopping = true;
                     self.refresh();
                     return vec![Effect::StopSkywardUpdate];
@@ -853,11 +1078,16 @@ impl App {
             Cap::Enter => match self.screen() {
                 Screen::ModuleSearch => return self.back(now),
                 Screen::Search => {
-                    if let Some(first) = search::find_on(&self.state.search, l, |screen| self.state.offers(screen)).first() {
+                    if let Some(first) =
+                        search::find_on(&self.state.search, l, |screen| self.state.offers(screen))
+                            .first()
+                    {
                         return self.act(Action::Open(first.screen), now);
                     }
                 }
-                Screen::Decrypt if self.state.code.is_empty() => self.say(l.pick(texts::toast::ENTER_LOCK), now),
+                Screen::Decrypt if self.state.code.is_empty() => {
+                    self.say(l.pick(texts::toast::ENTER_LOCK), now)
+                }
                 Screen::Decrypt => {
                     let code = std::mem::take(&mut self.state.code);
                     return self.unlock(code);
@@ -866,7 +1096,12 @@ impl App {
                 // the user's words; an unchanged one leaves the page.
                 Screen::Rename => {
                     let name = self.state.new_name.to_string();
-                    let current = &self.state.file.as_ref().expect("the file page shows an entry").name;
+                    let current = &self
+                        .state
+                        .file
+                        .as_ref()
+                        .expect("the file page shows an entry")
+                        .name;
                     let taken = self
                         .state
                         .files
@@ -891,14 +1126,21 @@ impl App {
                 // folder shown must not list already.
                 screen @ (Screen::NewFolder | Screen::NewFile) => {
                     let name = self.state.new_name.to_string();
-                    let taken = self.state.files.entries.as_ref().is_ok_and(|entries| entries.iter().any(|e| e.name == name));
+                    let taken = self
+                        .state
+                        .files
+                        .entries
+                        .as_ref()
+                        .is_ok_and(|entries| entries.iter().any(|e| e.name == name));
                     let into = self.state.files.path.clone();
                     match name.as_str() {
                         "" => self.say(l.pick(texts::toast::ENTER_NAME), now),
                         "." | ".." => self.say(l.pick(texts::toast::NAME_DOTS), now),
                         _ if name.contains('/') => self.say(l.pick(texts::toast::NAME_SLASH), now),
                         _ if taken => self.say_taken(now),
-                        _ if screen == Screen::NewFolder => return vec![Effect::MakeFolder { into, name }],
+                        _ if screen == Screen::NewFolder => {
+                            return vec![Effect::MakeFolder { into, name }];
+                        }
                         _ => return vec![Effect::MakeFile { into, name }],
                     }
                 }
@@ -907,13 +1149,23 @@ impl App {
                 // down here; one it can goes, and the WLAN page shows how
                 // joining goes.
                 Screen::WlanPassword => {
-                    let network = self.state.joining.clone().expect("the password page is for a network");
+                    let network = self
+                        .state
+                        .joining
+                        .clone()
+                        .expect("the password page is for a network");
                     match refused(l, network.security, &self.state.password) {
                         Some(why) => self.say(why, now),
                         None => {
                             let password = Secret(self.state.password.take());
                             let mut fx = self.back(now);
-                            fx.push(self.join_wlan(network.ssid, network.name, network.security, password, false));
+                            fx.push(self.join_wlan(
+                                network.ssid,
+                                network.name,
+                                network.security,
+                                password,
+                                false,
+                            ));
                             return fx;
                         }
                     }
@@ -923,9 +1175,18 @@ impl App {
                 Screen::WlanAdd => {
                     let a = self.state.adding.as_mut().expect("the page adds a network");
                     let (field, why) = match a.name.len() {
-                        0 => (Field::Name, Some(l.pick(texts::toast::ENTER_NETWORK_NAME).to_string())),
-                        n if n > SSID_MAX => (Field::Name, Some(texts::toast::network_name_long(l, SSID_MAX))),
-                        _ if a.security.password() => (Field::Password, refused(l, a.security, &self.state.password).map(str::to_string)),
+                        0 => (
+                            Field::Name,
+                            Some(l.pick(texts::toast::ENTER_NETWORK_NAME).to_string()),
+                        ),
+                        n if n > SSID_MAX => (
+                            Field::Name,
+                            Some(texts::toast::network_name_long(l, SSID_MAX)),
+                        ),
+                        _ if a.security.password() => (
+                            Field::Password,
+                            refused(l, a.security, &self.state.password).map(str::to_string),
+                        ),
                         _ => (Field::Name, None),
                     };
                     match why {
@@ -943,7 +1204,13 @@ impl App {
                                 false => Secret::default(),
                             };
                             let mut fx = self.back(now);
-                            fx.push(self.join_wlan(name.clone().into_bytes(), name, security, password, false));
+                            fx.push(self.join_wlan(
+                                name.clone().into_bytes(),
+                                name,
+                                security,
+                                password,
+                                false,
+                            ));
                             return fx;
                         }
                     }
@@ -955,7 +1222,10 @@ impl App {
         // while its keys do.
         if matches!(cap, Cap::Char(_) | Cap::Space | Cap::Backspace) && self.state.layer == layer {
             let t = self.theme();
-            self.refresh_rows(0, (t.m.h as f32 - widgets::keyboard_height(&t)).floor() as u32);
+            self.refresh_rows(
+                0,
+                (t.m.h as f32 - widgets::keyboard_height(&t)).floor() as u32,
+            );
         } else {
             self.refresh();
         }
@@ -966,18 +1236,27 @@ impl App {
     pub(super) fn confirmed(&mut self, which: Confirm, now: u64) -> Vec<Effect> {
         let (l, mut fx) = (self.state.lang, Vec::new());
         match which {
-            Confirm::DeleteModule | Confirm::InstallModule => return self.module_confirmed(which, now),
+            Confirm::DeleteModule | Confirm::InstallModule => {
+                return self.module_confirmed(which, now);
+            }
             // Each of the reboot page's two controls restarts only to what
             // the page showed with it: a knob slid while the choice moved
             // between emergency download and the rest restarts nothing.
             Confirm::Reboot | Confirm::Edl => {
                 let target = TARGETS[self.state.reboot];
-                if reboot_confirm(target) == which && (target != Target::Fastboot || self.state.fastbootd) {
+                if reboot_confirm(target) == which
+                    && (target != Target::Fastboot || self.state.fastbootd)
+                {
                     fx.push(Effect::Reboot(target));
                 }
             }
             Confirm::Wipe => {
-                let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect();
+                let chosen: Vec<Wipe> = WIPES
+                    .iter()
+                    .zip(self.state.wipe)
+                    .filter(|(_, on)| *on)
+                    .map(|(&w, _)| w)
+                    .collect();
                 match chosen.is_empty() {
                     true => self.say(l.pick(texts::toast::CHOOSE_WIPE), now),
                     false => fx.push(Effect::Wipe(chosen)),
@@ -1021,15 +1300,30 @@ impl App {
                     })
                 };
                 let (name, note) = (s.backup_name.clone(), s.backup_note.clone());
-                let backup = Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify, name, note };
+                let backup = Effect::Backup {
+                    parts: s.backup,
+                    place: s.backup_to,
+                    compress: s.compress,
+                    verify: s.verify,
+                    name,
+                    note,
+                };
                 match refused {
                     Some(why) => self.say(l.pick(why), now),
                     None => fx.push(backup),
                 }
             }
             Confirm::Restore => {
-                let (entry, parts) = self.state.restore.as_ref().expect("the restore page shows a backup");
-                let restore = Effect::Restore { place: entry.place, name: entry.name.clone(), parts: *parts };
+                let (entry, parts) = self
+                    .state
+                    .restore
+                    .as_ref()
+                    .expect("the restore page shows a backup");
+                let restore = Effect::Restore {
+                    place: entry.place,
+                    name: entry.name.clone(),
+                    parts: *parts,
+                };
                 // The files of the data partition and of internal storage go
                 // back into a data partition that is open: one erased is
                 // made again by the system, as it next starts.
@@ -1045,20 +1339,32 @@ impl App {
                 }
             }
             Confirm::DeleteBackup => {
-                let (entry, _) = self.state.restore.as_ref().expect("the restore page shows a backup");
+                let (entry, _) = self
+                    .state
+                    .restore
+                    .as_ref()
+                    .expect("the restore page shows a backup");
                 fx.push(Effect::DeleteBackup {
                     place: entry.place,
                     name: entry.name.clone(),
                 });
             }
             Confirm::Slot => match (&self.state.boot_slots, self.state.next_slot) {
-                (Some(Ok(slots)), Some(pick)) if pick != slots.active => fx.push(Effect::SetSlot(pick)),
-                (Some(Ok(slots)), _) => self.say(&texts::toast::slot_already_next(l, slots.active.letter()), now),
+                (Some(Ok(slots)), Some(pick)) if pick != slots.active => {
+                    fx.push(Effect::SetSlot(pick))
+                }
+                (Some(Ok(slots)), _) => self.say(
+                    &texts::toast::slot_already_next(l, slots.active.letter()),
+                    now,
+                ),
                 _ => self.say(l.pick(texts::slot::UNREADABLE), now),
             },
             Confirm::FactoryReset => {
                 if let (Some(keep), false) = (self.state.reset_keep, self.reset_waits(now)) {
-                    fx.push(Effect::FactoryReset { keep, systems: self.state.keeps_systems() });
+                    fx.push(Effect::FactoryReset {
+                        keep,
+                        systems: self.state.keeps_systems(),
+                    });
                 }
             }
             Confirm::Merge => {
@@ -1076,12 +1382,16 @@ impl App {
                 Data::Open | Data::Locked { .. } => fx.push(Effect::Relabel),
                 Data::Opening => self.say(l.pick(DATA_OPENING), now),
                 Data::Erased => self.say(l.pick(DATA_ERASED), now),
-                Data::Closed | Data::Failed(_) => self.say(l.pick(texts::toast::OPEN_DATA_FIRST), now),
+                Data::Closed | Data::Failed(_) => {
+                    self.say(l.pick(texts::toast::OPEN_DATA_FIRST), now)
+                }
             },
             // The data partition is reached through its own key whether or
             // not it is open, but not while it is being opened or erased.
             Confirm::Filesystem => {
-                let row = self.fs_row().expect("the page of a partition shows one that was read");
+                let row = self
+                    .fs_row()
+                    .expect("the page of a partition shows one that was read");
                 let data = row.name == DATA_PARTITION;
                 match (&self.state.fs_action, &self.state.data) {
                     (_, Data::Opening) if data => self.say(l.pick(DATA_OPENING), now),
@@ -1096,13 +1406,21 @@ impl App {
                 if let Install::Choosing(choice) = &self.state.install
                     && let Some(FlashTarget { name, place, .. }) = choice.chosen().cloned()
                 {
-                    fx.push(Effect::Flash { partition: name.clone(), place, pick: choice.pick });
-                    self.state.install = Install::Flashing { partition: name, stage: None };
+                    fx.push(Effect::Flash {
+                        partition: name.clone(),
+                        place,
+                        pick: choice.pick,
+                    });
+                    self.state.install = Install::Flashing {
+                        partition: name,
+                        stage: None,
+                    };
                     self.refresh();
                 }
             }
             Confirm::SwitchSystem => {
-                if let (Some(Ok(systems)), Some(pick)) = (&self.state.systems, self.state.system_pick)
+                if let (Some(Ok(systems)), Some(pick)) =
+                    (&self.state.systems, self.state.system_pick)
                     && pick != starting(systems)
                 {
                     fx.push(Effect::SwitchSystem(pick));
@@ -1133,7 +1451,6 @@ impl App {
         }
         fx
     }
-
 }
 
 #[cfg(test)]
@@ -1145,21 +1462,50 @@ mod tests {
     fn wireless_controls_have_a_page_and_folder_selection_does_not_install_files() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
-        assert!(!app.frame(&f, &i).hits.iter().any(|hit| hit.action == Action::Open(Screen::Serve)));
+        assert!(
+            !app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::Open(Screen::Serve))
+        );
         app.set_wlan(skyward_net::wlan::Wlan::default(), 0);
-        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == Action::Open(Screen::Serve)));
+        assert!(
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::Open(Screen::Serve))
+        );
         app.act(Action::Open(Screen::Serve), 0);
         app.state.data = Data::Open;
-        assert!(app.frame(&f, &i).hits.iter().any(|hit| hit.action == Action::ServePick));
+        assert!(
+            app.frame(&f, &i)
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::ServePick)
+        );
         app.act(Action::Toggle(Switch::FileServe), 0);
         assert!(app.state.file_serve);
         app.set_file_serve_url(Some("http://192.168.1.2:8080/".into()));
         app.set_file_serve_status(7, None);
         assert_eq!(app.state.file_serve_count, 7);
-        assert_eq!(app.act(Action::ServePick, 0), vec![Effect::ReadDir("/sdcard".into())]);
+        assert_eq!(
+            app.act(Action::ServePick, 0),
+            vec![Effect::ReadDir("/sdcard".into())]
+        );
         assert!(!app.state.file_serve);
-        assert!(app.frame(&f, &i).dock.as_ref().unwrap().hits.iter().any(|hit| hit.action == Action::ServeHere));
-        assert!(app.act(Action::OpenAncestor(0), 0).is_empty(), "share selection cannot climb outside internal storage");
+        assert!(
+            app.frame(&f, &i)
+                .dock
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::ServeHere)
+        );
+        assert!(
+            app.act(Action::OpenAncestor(0), 0).is_empty(),
+            "share selection cannot climb outside internal storage"
+        );
         app.state.files.path = "/sdcard/Download".into();
         app.act(Action::ServeHere, 0);
         assert_eq!(app.state.file_serve_folder, "/sdcard/Download");
@@ -1174,14 +1520,19 @@ mod tests {
         assert!(app.state.file_serve_error.is_none());
     }
 
-
     #[test]
     fn search_finds_by_pinyin_typed_on_its_own_keyboard() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Search, &f, &i);
         type_text(&mut app, &f, &i, "bf");
         assert_eq!(app.state.search, "bf");
-        let opens: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::Open(_))).collect();
+        let opens: Vec<Action> = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .map(|h| h.action)
+            .filter(|a| matches!(a, Action::Open(_)))
+            .collect();
         assert_eq!(opens, [Action::Open(Screen::Backup)]);
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
         assert_eq!(app.state.search, "b");
@@ -1189,7 +1540,11 @@ mod tests {
         assert_eq!(app.state.search, "");
         type_text(&mut app, &f, &i, "xpsj");
         tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        assert_eq!(app.screen(), Screen::ScreenOff, "return opens the first result");
+        assert_eq!(
+            app.screen(),
+            Screen::ScreenOff,
+            "return opens the first result"
+        );
         app.key(Key::Back, 0);
         assert_eq!(app.screen(), Screen::Search);
     }

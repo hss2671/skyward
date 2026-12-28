@@ -1,6 +1,6 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use skyward_config::DeviceConfig;
-use skyward_sys::{prop, ToldOnce};
+use skyward_sys::{ToldOnce, prop};
 use skyward_vab::{Slot, SnapshotState};
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -80,7 +80,10 @@ impl DeviceInfo {
             battery,
             slot: None,
             snapshot: SnapshotState::None,
-            boot: Boot { unlocked: None, verified: None },
+            boot: Boot {
+                unlocked: None,
+                verified: None,
+            },
         }
     }
 }
@@ -98,8 +101,14 @@ impl FromStr for PatchLevel {
 
     fn from_str(s: &str) -> Result<Self> {
         let parts: Vec<&str> = s.split('-').collect();
-        let [y, m, d] = parts.as_slice() else { bail!("security patch {s:?} is not YYYY-MM-DD") };
-        let level = PatchLevel { year: parse(y, "patch year")?, month: parse(m, "patch month")?, day: parse(d, "patch day")? };
+        let [y, m, d] = parts.as_slice() else {
+            bail!("security patch {s:?} is not YYYY-MM-DD")
+        };
+        let level = PatchLevel {
+            year: parse(y, "patch year")?,
+            month: parse(m, "patch month")?,
+            day: parse(d, "patch day")?,
+        };
         if !(1..=12).contains(&level.month) || !(1..=31).contains(&level.day) {
             bail!("security patch {s:?} is not a date");
         }
@@ -215,7 +224,10 @@ const SERVICES: &str = "init.svc.";
 /// The properties exported with the logs as the phone has them set, in the
 /// order of their names.
 pub fn reported_props() -> Vec<(String, String)> {
-    let mut set: Vec<(String, String)> = REPORTED_PROPS.iter().filter_map(|name| Some((name.to_string(), prop(name)?))).collect();
+    let mut set: Vec<(String, String)> = REPORTED_PROPS
+        .iter()
+        .filter_map(|name| Some((name.to_string(), prop(name)?)))
+        .collect();
     set.extend(skyward_sys::props(SERVICES));
     set.sort();
     set
@@ -243,13 +255,27 @@ impl DeviceInfo {
             ("panel", self.panel.map(|(w, h)| format!("{w}x{h}"))),
             ("system", self.os_version.clone()),
             ("android", self.android.clone()),
-            ("security patch", self.security_patch.map(|p| format!("{:04}-{:02}-{:02}", p.year, p.month, p.day))),
+            (
+                "security patch",
+                self.security_patch
+                    .map(|p| format!("{:04}-{:02}-{:02}", p.year, p.month, p.day)),
+            ),
             ("kernel", self.kernel.clone()),
             ("storage", self.storage.map(storage)),
-            ("battery", self.battery.as_ref().map(|b| format!("{}%, {:?}", b.level, b.charge))),
+            (
+                "battery",
+                self.battery
+                    .as_ref()
+                    .map(|b| format!("{}%, {:?}", b.level, b.charge)),
+            ),
             ("slot", self.slot.map(|slot| slot.letter().to_string())),
             ("update", Some(format!("{:?}", self.snapshot))),
-            ("bootloader", self.boot.unlocked.map(|unlocked| if unlocked { "unlocked" } else { "locked" }.to_string())),
+            (
+                "bootloader",
+                self.boot
+                    .unlocked
+                    .map(|unlocked| if unlocked { "unlocked" } else { "locked" }.to_string()),
+            ),
             ("verified boot", self.boot.verified.clone()),
         ];
         let mut text = format!("Skyward {VERSION}\n");
@@ -284,7 +310,9 @@ pub fn kept_records(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut records = Vec::new();
     for entry in entries {
         let entry = entry.with_context(|| format!("list {}", folder.display()))?;
-        let kind = entry.file_type().with_context(|| format!("look at {}", entry.path().display()))?;
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("look at {}", entry.path().display()))?;
         if kind.is_file() {
             records.push(entry.path());
         }
@@ -312,7 +340,9 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
     Ok(DeviceInfo {
         // The system names the exact edition; the configured model covers a
         // system whose partitions are not mounted.
-        model: system.get("ro.product.marketname").unwrap_or_else(|| cfg.device.model.clone()),
+        model: system
+            .get("ro.product.marketname")
+            .unwrap_or_else(|| cfg.device.model.clone()),
         codename: cfg.device.codename.clone(),
         soc: cfg.device.soc.clone(),
         cpu: Some(cpu(Path::new(CPU))?),
@@ -323,7 +353,10 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         android: system.get("ro.build.version.release"),
         locale: system.get("ro.product.locale"),
         time_zone: system.get(TIME_ZONE).filter(|zone| !zone.is_empty()),
-        security_patch: system.get("ro.build.version.security_patch").map(|s| s.parse()).transpose()?,
+        security_patch: system
+            .get("ro.build.version.security_patch")
+            .map(|s| s.parse())
+            .transpose()?,
         kernel: Some(kernel_release()?),
         storage: Some(storage()?),
         battery,
@@ -335,9 +368,17 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
 
 /// Treat explicit locked flags as authoritative; a verification failure
 /// alone must never grant permission to edit the boot chain.
-fn boot_unlocked(flash: Option<&str>, vbmeta: Option<&str>, verified: Option<&str>) -> Option<bool> {
-    if flash == Some("1") || vbmeta == Some("locked") { return Some(false); }
-    if flash == Some("0") || vbmeta == Some("unlocked") { return Some(true); }
+fn boot_unlocked(
+    flash: Option<&str>,
+    vbmeta: Option<&str>,
+    verified: Option<&str>,
+) -> Option<bool> {
+    if flash == Some("1") || vbmeta == Some("locked") {
+        return Some(false);
+    }
+    if flash == Some("0") || vbmeta == Some("unlocked") {
+        return Some(true);
+    }
     match verified {
         Some("orange") => Some(true),
         Some("green" | "yellow") => Some(false),
@@ -382,8 +423,13 @@ pub fn kept_time_zone(data: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    let kept = KeptProps::decode(bytes.as_slice()).with_context(|| format!("read {} as init's kept properties", path.display()))?;
-    let zone = kept.properties.into_iter().find(|p| p.name.as_deref() == Some(TIME_ZONE)).and_then(|p| p.value);
+    let kept = KeptProps::decode(bytes.as_slice())
+        .with_context(|| format!("read {} as init's kept properties", path.display()))?;
+    let zone = kept
+        .properties
+        .into_iter()
+        .find(|p| p.name.as_deref() == Some(TIME_ZONE))
+        .and_then(|p| p.value);
     Ok(zone.filter(|zone| !zone.is_empty()))
 }
 
@@ -413,8 +459,15 @@ impl SystemProps {
             None => legacy_installed_props(),
         };
         let why = read.as_ref().err().map(|e| format!("{e:#}"));
-        if PROPS_UNREAD.lock().expect("nothing panics while it is held").untold(why.as_deref()) {
-            skyward_sys::kmsg(&format!("the installed system's properties could not be read, and the phone's details go without them: {}", why.unwrap_or_default()))?;
+        if PROPS_UNREAD
+            .lock()
+            .expect("nothing panics while it is held")
+            .untold(why.as_deref())
+        {
+            skyward_sys::kmsg(&format!(
+                "the installed system's properties could not be read, and the phone's details go without them: {}",
+                why.unwrap_or_default()
+            ))?;
         }
         Ok(SystemProps::Installed(read.unwrap_or_default()))
     }
@@ -429,7 +482,16 @@ impl SystemProps {
 
 /// The order init reads build.prop files in at boot; later files override
 /// earlier ones.
-const PROP_ORDER: [&str; 8] = ["system", "system_ext", "system_dlkm", "vendor", "vendor_dlkm", "odm_dlkm", "odm", "product"];
+const PROP_ORDER: [&str; 8] = [
+    "system",
+    "system_ext",
+    "system_dlkm",
+    "vendor",
+    "vendor_dlkm",
+    "odm_dlkm",
+    "odm",
+    "product",
+];
 
 /// What init names the properties the bootloader passes.
 const BOOT_PROPS: &str = "ro.boot.";
@@ -442,10 +504,18 @@ const BOOT_PROPS: &str = "ro.boot.";
 /// they come first here too, the same in a recovery as in the system.
 pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
     let base = |m: &skyward_vab::Mounted| -> String {
-        m.partition.strip_suffix(slot.suffix()).expect("mounted partitions carry the slot suffix").to_string()
+        m.partition
+            .strip_suffix(slot.suffix())
+            .expect("mounted partitions carry the slot suffix")
+            .to_string()
     };
     let mut parts = skyward_vab::mounted_partitions(slot)?;
-    parts.sort_by_key(|m| PROP_ORDER.iter().position(|b| *b == base(m)).unwrap_or(PROP_ORDER.len()));
+    parts.sort_by_key(|m| {
+        PROP_ORDER
+            .iter()
+            .position(|b| *b == base(m))
+            .unwrap_or(PROP_ORDER.len())
+    });
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
     for m in &parts {
         let files: &[&str] = match base(m).as_str() {
@@ -471,7 +541,12 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
 /// The system can use either the old root or system-as-root layout.
 pub fn legacy_installed_props() -> Result<HashMap<String, String>> {
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
-    for file in ["/system_root/build.prop", "/system_root/system/build.prop", "/vendor/default.prop", "/vendor/build.prop"] {
+    for file in [
+        "/system_root/build.prop",
+        "/system_root/system/build.prop",
+        "/vendor/default.prop",
+        "/vendor/build.prop",
+    ] {
         let path = Path::new(file);
         if path.is_file() {
             rsproperties::load_properties_from_file(path, None, "u:r:init:s0", &mut props)
@@ -483,7 +558,10 @@ pub fn legacy_installed_props() -> Result<HashMap<String, String>> {
 
 fn read(path: impl AsRef<Path>) -> Result<String> {
     let p = path.as_ref();
-    Ok(fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?.trim().to_string())
+    Ok(fs::read_to_string(p)
+        .with_context(|| format!("read {}", p.display()))?
+        .trim()
+        .to_string())
 }
 
 /// `None` when the file does not exist; any other failure is an error.
@@ -519,7 +597,10 @@ fn cpu(root: &Path) -> Result<Cpu> {
             max_khz = Some(max_khz.map_or(khz, |m| m.max(khz)));
         }
     }
-    Ok(Cpu { cores: ids.len() as u32, max_khz })
+    Ok(Cpu {
+        cores: ids.len() as u32,
+        max_khz,
+    })
 }
 
 /// Kernel cpulist syntax: comma-separated ids and inclusive ranges (`0-3,6`).
@@ -558,23 +639,44 @@ fn kernel_release() -> Result<String> {
         return Err(std::io::Error::last_os_error()).context("uname");
     }
     let release = unsafe { CStr::from_ptr(u.release.as_ptr()) };
-    Ok(release.to_str().context("kernel release is not UTF-8")?.to_string())
+    Ok(release
+        .to_str()
+        .context("kernel release is not UTF-8")?
+        .to_string())
 }
 
 fn storage() -> Result<Storage> {
     let link = Path::new(skyward_block::BY_NAME).join("userdata");
     let dev = fs::canonicalize(&link).with_context(|| format!("resolve {}", link.display()))?;
-    let name = dev.file_name().ok_or_else(|| anyhow!("{} has no device name", dev.display()))?;
-    let sectors: u64 = parse(&read(Path::new(SYS_BLOCK).join(name).join("size"))?, "block size")?;
+    let name = dev
+        .file_name()
+        .ok_or_else(|| anyhow!("{} has no device name", dev.display()))?;
+    let sectors: u64 = parse(
+        &read(Path::new(SYS_BLOCK).join(name).join("size"))?,
+        "block size",
+    )?;
     let data = Path::new("/data");
-    let free = if is_mountpoint(data)? { Some(skyward_block::mount::space(data).context("read the room in /data")?.free) } else { None };
-    Ok(Storage { total: sectors * 512, free })
+    let free = if is_mountpoint(data)? {
+        Some(
+            skyward_block::mount::space(data)
+                .context("read the room in /data")?
+                .free,
+        )
+    } else {
+        None
+    };
+    Ok(Storage {
+        total: sectors * 512,
+        free,
+    })
 }
 
 /// A directory is a mountpoint when it lives on a different filesystem from
 /// its parent.
 fn is_mountpoint(path: &Path) -> Result<bool> {
-    let parent = path.parent().ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
     let here = fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
     let up = fs::metadata(parent).with_context(|| format!("stat {}", parent.display()))?;
     Ok(here.dev() != up.dev())
@@ -593,7 +695,9 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", root.display())),
     };
-    let mut dirs: Vec<_> = entries.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
+    let mut dirs: Vec<_> = entries
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
     dirs.sort();
     let mut first = None;
     let mut plugged = false;
@@ -626,7 +730,12 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
         // turbo and super, which the stock SystemUI all counts quick.
-        quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")?.is_some_and(|k| (1..=4).contains(&k)),
+        quick: parse_opt::<u8>(
+            root.with_file_name("qcom-battery")
+                .join("quick_charge_type"),
+            "quick_charge_type",
+        )?
+        .is_some_and(|k| (1..=4).contains(&k)),
         plugged,
     }))
 }
@@ -659,8 +768,14 @@ mod tests {
         assert_eq!(boot_unlocked(Some("0"), None, None), Some(true));
         assert_eq!(boot_unlocked(None, Some("unlocked"), None), Some(true));
         assert_eq!(boot_unlocked(None, None, Some("orange")), Some(true));
-        assert_eq!(boot_unlocked(Some("1"), Some("unlocked"), Some("orange")), Some(false));
-        assert_eq!(boot_unlocked(None, Some("locked"), Some("orange")), Some(false));
+        assert_eq!(
+            boot_unlocked(Some("1"), Some("unlocked"), Some("orange")),
+            Some(false)
+        );
+        assert_eq!(
+            boot_unlocked(None, Some("locked"), Some("orange")),
+            Some(false)
+        );
         assert_eq!(boot_unlocked(None, None, Some("red")), None);
         assert_eq!(boot_unlocked(None, None, None), None);
     }
@@ -680,7 +795,10 @@ mod tests {
             model: "Xiaomi 13 Ultra".into(),
             codename: "ishtar".into(),
             soc: None,
-            cpu: Some(Cpu { cores: 8, max_khz: Some(3_187_200) }),
+            cpu: Some(Cpu {
+                cores: 8,
+                max_khz: Some(3_187_200),
+            }),
             ram_kib: Some(15_472_464),
             panel: Some((1440, 3200)),
             screen: Some(6.73),
@@ -688,52 +806,96 @@ mod tests {
             android: Some("16".into()),
             locale: Some("zh-CN".into()),
             time_zone: Some("Asia/Shanghai".into()),
-            security_patch: Some(PatchLevel { year: 2026, month: 4, day: 1 }),
+            security_patch: Some(PatchLevel {
+                year: 2026,
+                month: 4,
+                day: 1,
+            }),
             kernel: None,
-            storage: Some(Storage { total: 494_384_795_648, free: None }),
+            storage: Some(Storage {
+                total: 494_384_795_648,
+                free: None,
+            }),
             battery: None,
             slot: Some(Slot::B),
             snapshot: SnapshotState::Merging,
-            boot: Boot { unlocked: Some(true), verified: Some("orange".into()) },
+            boot: Boot {
+                unlocked: Some(true),
+                verified: Some("orange".into()),
+            },
         };
-        let props = [("init.svc.logd".to_string(), "running".to_string()), ("ro.bootmode".to_string(), "recovery".to_string())];
+        let props = [
+            ("init.svc.logd".to_string(), "running".to_string()),
+            ("ro.bootmode".to_string(), "recovery".to_string()),
+        ];
         let report = info.report(&props);
         let lines: Vec<&str> = report.lines().collect();
-        assert_eq!(lines, [
-            &format!("Skyward {VERSION}"),
-            "model: Xiaomi 13 Ultra",
-            "codename: ishtar",
-            "cpu: 8 cores, up to 3187200 kHz",
-            "ram: 15472464 KiB",
-            "panel: 1440x3200",
-            "system: OS3.0.305.0.WMACNXM",
-            "android: 16",
-            "security patch: 2026-04-01",
-            "storage: 494384795648 bytes",
-            "slot: B",
-            "update: Merging",
-            "bootloader: unlocked",
-            "verified boot: orange",
-            "",
-            "[init.svc.logd]: [running]",
-            "[ro.bootmode]: [recovery]",
-        ]);
-        assert!(!info.report(&[]).contains("\n\n"), "with no properties, the phone's details alone");
-        let named: Vec<&str> = REPORTED_PROPS.into_iter().filter(|name| name.contains("serial")).collect();
-        assert!(named.is_empty(), "no property that tells one phone from another is exported");
-        assert!(REPORTED_PROPS.is_sorted(), "in the order they are exported in");
+        assert_eq!(
+            lines,
+            [
+                &format!("Skyward {VERSION}"),
+                "model: Xiaomi 13 Ultra",
+                "codename: ishtar",
+                "cpu: 8 cores, up to 3187200 kHz",
+                "ram: 15472464 KiB",
+                "panel: 1440x3200",
+                "system: OS3.0.305.0.WMACNXM",
+                "android: 16",
+                "security patch: 2026-04-01",
+                "storage: 494384795648 bytes",
+                "slot: B",
+                "update: Merging",
+                "bootloader: unlocked",
+                "verified boot: orange",
+                "",
+                "[init.svc.logd]: [running]",
+                "[ro.bootmode]: [recovery]",
+            ]
+        );
+        assert!(
+            !info.report(&[]).contains("\n\n"),
+            "with no properties, the phone's details alone"
+        );
+        let named: Vec<&str> = REPORTED_PROPS
+            .into_iter()
+            .filter(|name| name.contains("serial"))
+            .collect();
+        assert!(
+            named.is_empty(),
+            "no property that tells one phone from another is exported"
+        );
+        assert!(
+            REPORTED_PROPS.is_sorted(),
+            "in the order they are exported in"
+        );
     }
 
     #[test]
     fn the_records_the_kernel_kept_are_the_files_its_folder_shows() {
         let at = tempfile::tempdir().unwrap();
-        assert!(kept_records(&at.path().join("pstore")).unwrap().is_empty(), "a kernel that keeps none shows no folder");
-        assert!(kept_records(at.path()).unwrap().is_empty(), "nothing kept across the last restart");
+        assert!(
+            kept_records(&at.path().join("pstore")).unwrap().is_empty(),
+            "a kernel that keeps none shows no folder"
+        );
+        assert!(
+            kept_records(at.path()).unwrap().is_empty(),
+            "nothing kept across the last restart"
+        );
         fs::write(at.path().join("dmesg-ramoops-0"), b"Kernel panic").unwrap();
-        fs::write(at.path().join("console-ramoops-0"), b"the messages up to the restart").unwrap();
+        fs::write(
+            at.path().join("console-ramoops-0"),
+            b"the messages up to the restart",
+        )
+        .unwrap();
         fs::create_dir(at.path().join("folder")).unwrap();
         let records = kept_records(at.path()).unwrap();
-        assert_eq!(records, [at.path().join("console-ramoops-0"), at.path().join("dmesg-ramoops-0")]);
+        assert_eq!(
+            records,
+            [
+                at.path().join("console-ramoops-0"),
+                at.path().join("dmesg-ramoops-0")
+            ]
+        );
     }
 
     #[test]
@@ -747,24 +909,61 @@ mod tests {
     #[test]
     fn the_time_zone_the_system_is_set_to_is_read_from_what_init_keeps() {
         use prost::Message;
-        let record = |name: &str, value: &str| KeptProp { name: Some(name.into()), value: Some(value.into()) };
+        let record = |name: &str, value: &str| KeptProp {
+            name: Some(name.into()),
+            value: Some(value.into()),
+        };
         let data = tempfile::tempdir().unwrap();
-        assert_eq!(kept_time_zone(data.path()).unwrap(), None, "a data partition made afresh");
+        assert_eq!(
+            kept_time_zone(data.path()).unwrap(),
+            None,
+            "a data partition made afresh"
+        );
         let file = data.path().join(KEPT_PROPS);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let kept = KeptProps { properties: vec![record("persist.sys.locale", "tr-TR"), record(TIME_ZONE, "Europe/Istanbul"), record("persist.sys.timezone_confidence", "100")] };
+        let kept = KeptProps {
+            properties: vec![
+                record("persist.sys.locale", "tr-TR"),
+                record(TIME_ZONE, "Europe/Istanbul"),
+                record("persist.sys.timezone_confidence", "100"),
+            ],
+        };
         fs::write(&file, kept.encode_to_vec()).unwrap();
-        assert_eq!(kept_time_zone(data.path()).unwrap().as_deref(), Some("Europe/Istanbul"));
-        fs::write(&file, KeptProps { properties: vec![record("persist.sys.locale", "tr-TR"), record(TIME_ZONE, "")] }.encode_to_vec()).unwrap();
-        assert_eq!(kept_time_zone(data.path()).unwrap(), None, "a system that has set none");
+        assert_eq!(
+            kept_time_zone(data.path()).unwrap().as_deref(),
+            Some("Europe/Istanbul")
+        );
+        fs::write(
+            &file,
+            KeptProps {
+                properties: vec![record("persist.sys.locale", "tr-TR"), record(TIME_ZONE, "")],
+            }
+            .encode_to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            kept_time_zone(data.path()).unwrap(),
+            None,
+            "a system that has set none"
+        );
         fs::write(&file, [0xff, 0xff, 0xff]).unwrap();
-        assert!(kept_time_zone(data.path()).is_err(), "a file that is not init's");
+        assert!(
+            kept_time_zone(data.path()).is_err(),
+            "a file that is not init's"
+        );
     }
 
     #[test]
     fn patch_level_parses_dates_only() {
         let p: PatchLevel = "2026-10-01".parse().unwrap();
-        assert_eq!(p, PatchLevel { year: 2026, month: 10, day: 1 });
+        assert_eq!(
+            p,
+            PatchLevel {
+                year: 2026,
+                month: 10,
+                day: 1
+            }
+        );
         assert!("2026-13-01".parse::<PatchLevel>().is_err());
         assert!("2026-10".parse::<PatchLevel>().is_err());
         assert!("October 2026".parse::<PatchLevel>().is_err());
@@ -782,17 +981,29 @@ mod tests {
         let supplies = class.path().join("power_supply");
         let bat = supplies.join("battery");
         fs::create_dir_all(&bat).unwrap();
-        for (name, value) in [("type", "Battery"), ("status", "Charging"), ("capacity", "96"), ("temp", "377")] {
+        for (name, value) in [
+            ("type", "Battery"),
+            ("status", "Charging"),
+            ("capacity", "96"),
+            ("temp", "377"),
+        ] {
             fs::write(bat.join(name), format!("{value}\n")).unwrap();
         }
         let b = battery(&supplies).unwrap().expect("a battery");
-        assert_eq!((b.level, b.temp, b.quick), (96, Some(377), false), "a phone that does not tell charges as it may");
+        assert_eq!(
+            (b.level, b.temp, b.quick),
+            (96, Some(377), false),
+            "a phone that does not tell charges as it may"
+        );
         let qcom = class.path().join("qcom-battery");
         fs::create_dir_all(&qcom).unwrap();
         fs::write(qcom.join("quick_charge_type"), "0\n").unwrap();
         assert!(!battery(&supplies).unwrap().expect("a battery").quick);
         fs::write(qcom.join("quick_charge_type"), "3\n").unwrap();
-        assert!(battery(&supplies).unwrap().expect("a battery").quick, "turbo charging is quick");
+        assert!(
+            battery(&supplies).unwrap().expect("a battery").quick,
+            "turbo charging is quick"
+        );
     }
 
     #[test]
@@ -807,18 +1018,43 @@ mod tests {
                 fs::write(dir.join(file), format!("{value}\n")).unwrap();
             }
         };
-        supply("battery", &[("type", "Battery"), ("status", "Discharging"), ("capacity", "80")]);
+        supply(
+            "battery",
+            &[
+                ("type", "Battery"),
+                ("status", "Discharging"),
+                ("capacity", "80"),
+            ],
+        );
         supply("usb", &[("type", "USB"), ("online", "0")]);
         supply("wireless", &[("type", "Wireless"), ("online", "0")]);
-        supply("ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1", &[("type", "USB"), ("online", "0")]);
-        assert!(!battery(&supplies).unwrap().expect("a battery").plugged, "on its battery alone");
+        supply(
+            "ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1",
+            &[("type", "USB"), ("online", "0")],
+        );
+        assert!(
+            !battery(&supplies).unwrap().expect("a battery").plugged,
+            "on its battery alone"
+        );
         supply("usb", &[("type", "USB_PD"), ("online", "1")]);
-        supply("ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1", &[("online", "1")]);
-        assert!(battery(&supplies).unwrap().expect("a battery").plugged, "on a charger's cable");
+        supply(
+            "ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1",
+            &[("online", "1")],
+        );
+        assert!(
+            battery(&supplies).unwrap().expect("a battery").plugged,
+            "on a charger's cable"
+        );
         supply("usb", &[("type", "USB"), ("online", "0")]);
-        supply("ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1", &[("online", "0")]);
+        supply(
+            "ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1",
+            &[("online", "0")],
+        );
         supply("wireless", &[("online", "1")]);
-        assert!(battery(&supplies).unwrap().expect("a battery").plugged, "on a wireless charger");
+        assert!(
+            battery(&supplies).unwrap().expect("a battery").plugged,
+            "on a wireless charger"
+        );
     }
 
     #[test]
@@ -826,8 +1062,17 @@ mod tests {
         use std::io::Error;
         assert!(said_online(Ok("1\n".into())).unwrap());
         assert!(!said_online(Ok("0\n".into())).unwrap());
-        assert!(!said_online(Err(Error::from(ErrorKind::WouldBlock))).unwrap(), "Qualcomm's USB-C connector early in a boot");
-        assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
-        assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
+        assert!(
+            !said_online(Err(Error::from(ErrorKind::WouldBlock))).unwrap(),
+            "Qualcomm's USB-C connector early in a boot"
+        );
+        assert!(
+            !said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(),
+            "a supply without the file"
+        );
+        assert!(
+            said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(),
+            "anything else is an error"
+        );
     }
 }

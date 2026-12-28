@@ -4,7 +4,7 @@
 pub mod archive;
 pub mod store;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use skyward_files::Ownership;
 use std::io::Write;
@@ -106,14 +106,20 @@ pub struct Item {
 impl Manifest {
     /// The layout a backup holding `items` is in.
     pub fn layout(items: &[Item]) -> u32 {
-        if items.iter().all(|i| i.unread.is_empty()) { FORMAT } else { FORMAT_WITH_UNREAD }
+        if items.iter().all(|i| i.unread.is_empty()) {
+            FORMAT
+        } else {
+            FORMAT_WITH_UNREAD
+        }
     }
 
     /// The manifest in the backup's `folder`.
     pub fn read(folder: &Path) -> Result<Manifest> {
         let path = folder.join(MANIFEST);
-        let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let manifest: Manifest = toml::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let manifest: Manifest =
+            toml::from_str(&text).with_context(|| format!("read {}", path.display()))?;
         ensure!(
             (FORMAT_WITHOUT_STORAGE..=FORMAT_WITH_UNREAD).contains(&manifest.format),
             "{} is in layout {}, which this recovery does not read",
@@ -128,8 +134,10 @@ impl Manifest {
         let path = folder.join(MANIFEST);
         let text = toml::to_string(self).context("write the manifest")?;
         let mut file = skyward_files::make_file(&path, ownership)?;
-        file.write_all(text.as_bytes()).with_context(|| format!("write {}", path.display()))?;
-        file.sync_all().with_context(|| format!("write {}", path.display()))
+        file.write_all(text.as_bytes())
+            .with_context(|| format!("write {}", path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("write {}", path.display()))
     }
 
     /// Call the backup in `folder` `name` and note `note` of it, either
@@ -173,8 +181,19 @@ mod tests {
     fn a_manifest_reads_back_as_written() {
         let at = std::env::temp_dir().join(format!("skyward-manifest-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
-        let stored = |name: &str, size| Stored { files: vec![format!("{name}.000")], size, stored: size / 2, compressed: true, sha256: "ab".repeat(32) };
-        let item = |part, name: &str, size| Item { part, name: name.into(), stored: stored(name, size), unread: Vec::new() };
+        let stored = |name: &str, size| Stored {
+            files: vec![format!("{name}.000")],
+            size,
+            stored: size / 2,
+            compressed: true,
+            sha256: "ab".repeat(32),
+        };
+        let item = |part, name: &str, size| Item {
+            part,
+            name: name.into(),
+            stored: stored(name, size),
+            unread: Vec::new(),
+        };
         let mut m = Manifest {
             format: FORMAT,
             device: "ishtar".into(),
@@ -185,7 +204,11 @@ mod tests {
             data_key: Some("00112233445566778899aabbccddeeff".into()),
             name: Some("Before OS4".into()),
             note: Some("Stock, rooted; the banking app still signed in".into()),
-            items: vec![item(Part::Boot, "boot", 201_326_592), item(Part::Data, "data", 9_000_000_000), item(Part::Media, "media", 40_000_000_000)],
+            items: vec![
+                item(Part::Boot, "boot", 201_326_592),
+                item(Part::Data, "data", 9_000_000_000),
+                item(Part::Media, "media", 40_000_000_000),
+            ],
         };
         assert_eq!(Manifest::layout(&m.items), FORMAT);
         m.write(&at, Ownership::Kept).unwrap();
@@ -194,8 +217,16 @@ mod tests {
         assert_eq!(m.size(), 100_663_296 + 4_500_000_000 + 20_000_000_000);
         // Some of the data partition's files did not read.
         m.items[1].unread = vec![
-            archive::Unread { path: "extm".into(), why: archive::Why::NoKey, said: None },
-            archive::Unread { path: "misc/x".into(), why: archive::Why::Failed, said: Some("open it: Permission denied (os error 13)".into()) },
+            archive::Unread {
+                path: "extm".into(),
+                why: archive::Why::NoKey,
+                said: None,
+            },
+            archive::Unread {
+                path: "misc/x".into(),
+                why: archive::Why::Failed,
+                said: Some("open it: Permission denied (os error 13)".into()),
+            },
         ];
         m.format = Manifest::layout(&m.items);
         assert_eq!(m.format, FORMAT_WITH_UNREAD);
@@ -207,15 +238,31 @@ mod tests {
 
     #[test]
     fn a_backup_in_the_layout_before_reads_and_one_in_a_later_layout_does_not() {
-        let at = std::env::temp_dir().join(format!("skyward-manifest-layouts-{}", std::process::id()));
+        let at =
+            std::env::temp_dir().join(format!("skyward-manifest-layouts-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
         let before = "format = 1\ndevice = \"ishtar\"\nmade = 1792561872\nslot = \"_b\"\nsystem = \"OS3.0.305.0.WMACNXM\"\ndata_key = \"0011\"\n\n[[items]]\npart = \"data\"\nname = \"data\"\nfiles = [\"data.tar.000\"]\nsize = 9\nstored = 9\ncompressed = false\nsha256 = \"ab\"\n";
         std::fs::write(at.join(MANIFEST), before).unwrap();
         let m = Manifest::read(&at).unwrap();
-        assert_eq!((m.format, m.android.as_deref(), m.parts()), (FORMAT_WITHOUT_STORAGE, None, [false, false, true, false, false]));
-        std::fs::write(at.join(MANIFEST), before.replace("format = 1", "format = 4")).unwrap();
+        assert_eq!(
+            (m.format, m.android.as_deref(), m.parts()),
+            (
+                FORMAT_WITHOUT_STORAGE,
+                None,
+                [false, false, true, false, false]
+            )
+        );
+        std::fs::write(
+            at.join(MANIFEST),
+            before.replace("format = 1", "format = 4"),
+        )
+        .unwrap();
         let e = Manifest::read(&at).unwrap_err();
-        assert!(e.to_string().ends_with("is in layout 4, which this recovery does not read"), "{e:#}");
+        assert!(
+            e.to_string()
+                .ends_with("is in layout 4, which this recovery does not read"),
+            "{e:#}"
+        );
         std::fs::remove_dir_all(&at).unwrap();
     }
 
@@ -225,44 +272,74 @@ mod tests {
 
     #[test]
     fn a_backup_made_before_backups_had_names_reads_as_one_with_none() {
-        let at = std::env::temp_dir().join(format!("skyward-manifest-unnamed-{}", std::process::id()));
+        let at =
+            std::env::temp_dir().join(format!("skyward-manifest-unnamed-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join(MANIFEST), UNNAMED).unwrap();
         let m = Manifest::read(&at).unwrap();
         assert_eq!((m.name, m.note), (None, None));
-        assert_eq!((m.format, m.made, m.items[0].name.as_str()), (FORMAT, 1_792_561_872, "boot"), "a part's own name is not the backup's");
+        assert_eq!(
+            (m.format, m.made, m.items[0].name.as_str()),
+            (FORMAT, 1_792_561_872, "boot"),
+            "a part's own name is not the backup's"
+        );
         std::fs::remove_dir_all(&at).unwrap();
     }
 
     #[test]
     fn a_backup_is_called_anew_where_it_is_and_keeps_all_else() {
-        let at = std::env::temp_dir().join(format!("skyward-manifest-called-{}", std::process::id()));
+        let at =
+            std::env::temp_dir().join(format!("skyward-manifest-called-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join(MANIFEST), UNNAMED).unwrap();
         let unnamed = Manifest::read(&at).unwrap();
         let called = Manifest::call(&at, Some("  Before   OS4 "), Some("Stock,\nrooted")).unwrap();
-        assert_eq!((called.name.as_deref(), called.note.as_deref()), (Some("Before OS4"), Some("Stock, rooted")), "each on one line");
+        assert_eq!(
+            (called.name.as_deref(), called.note.as_deref()),
+            (Some("Before OS4"), Some("Stock, rooted")),
+            "each on one line"
+        );
         assert_eq!(Manifest::read(&at).unwrap(), called);
-        assert_eq!(Manifest { name: None, note: None, ..called }, unnamed, "nothing else of it changes");
-        let names: Vec<_> = std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(
+            Manifest {
+                name: None,
+                note: None,
+                ..called
+            },
+            unnamed,
+            "nothing else of it changes"
+        );
+        let names: Vec<_> = std::fs::read_dir(&at)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, [MANIFEST], "nothing is left beside the manifest");
         // The name changes and the note goes.
         let called = Manifest::call(&at, Some("Daily"), Some(" ")).unwrap();
         assert_eq!((called.name.as_deref(), called.note), (Some("Daily"), None));
         let text = std::fs::read_to_string(at.join(MANIFEST)).unwrap();
-        assert!(text.contains("\nname = \"Daily\"\n") && !text.contains("note"), "{text}");
+        assert!(
+            text.contains("\nname = \"Daily\"\n") && !text.contains("note"),
+            "{text}"
+        );
         // With neither it reads as one never called anything.
         assert_eq!(Manifest::call(&at, None, None).unwrap(), unnamed);
         assert_eq!(Manifest::read(&at).unwrap(), unnamed);
         std::fs::remove_file(at.join(MANIFEST)).unwrap();
-        assert!(Manifest::call(&at, Some("x"), None).is_err(), "a folder with no manifest holds no backup to call anything");
+        assert!(
+            Manifest::call(&at, Some("x"), None).is_err(),
+            "a folder with no manifest holds no backup to call anything"
+        );
         std::fs::remove_dir_all(&at).unwrap();
     }
 
     #[test]
     fn a_name_is_kept_on_one_line_without_the_spaces_around_it() {
         assert_eq!(label("  Before OS4  ").as_deref(), Some("Before OS4"));
-        assert_eq!(label("two\nlines\tand  spaces").as_deref(), Some("two lines and spaces"));
+        assert_eq!(
+            label("two\nlines\tand  spaces").as_deref(),
+            Some("two lines and spaces")
+        );
         assert_eq!(label("升级前").as_deref(), Some("升级前"));
         assert_eq!((label(""), label(" \n ")), (None, None));
     }

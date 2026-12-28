@@ -2471,6 +2471,7 @@ dependencies = [
  "hex",
  "httparse",
  "libc",
+ "lzma-rs",
  "procfs",
  "skyward-backup",
  "skyward-binder",
@@ -2571,6 +2572,8 @@ dependencies = [
  "sha2 0.10.9",
  "skyward-binder",
  "skyward-block",
+ "skyward-sys",
+ "tempfile",
 ]
 
 [[package]]

@@ -54,8 +54,26 @@ pub enum EditKey {
 
 /// The keys of the two rows, in the order each row shows them.
 pub const KEYS: [[EditKey; 8]; 2] = [
-    [EditKey::Undo, EditKey::Redo, EditKey::Find, EditKey::Top, EditKey::PageUp, EditKey::PageDown, EditKey::Bottom, EditKey::HideKeys],
-    [EditKey::Tab, EditKey::Home, EditKey::Left, EditKey::Up, EditKey::Down, EditKey::Right, EditKey::End, EditKey::Delete],
+    [
+        EditKey::Undo,
+        EditKey::Redo,
+        EditKey::Find,
+        EditKey::Top,
+        EditKey::PageUp,
+        EditKey::PageDown,
+        EditKey::Bottom,
+        EditKey::HideKeys,
+    ],
+    [
+        EditKey::Tab,
+        EditKey::Home,
+        EditKey::Left,
+        EditKey::Up,
+        EditKey::Down,
+        EditKey::Right,
+        EditKey::End,
+        EditKey::Delete,
+    ],
 ];
 
 /// What a control of the editor page that is not a key does.
@@ -99,7 +117,12 @@ pub enum Bar {
     /// Finding `query` and replacing it with `with`, the keyboard typing
     /// into `field`; `hits` are the matches, each a line and the
     /// characters of it from one place to another.
-    Find { query: Line, with: Line, field: Field, hits: Vec<(usize, usize, usize)> },
+    Find {
+        query: Line,
+        with: Line,
+        field: Field,
+        hits: Vec<(usize, usize, usize)>,
+    },
     /// Going to the line whose number is typed.
     Goto { line: Line },
 }
@@ -190,7 +213,9 @@ pub struct Editor {
 /// The byte a character stands for, where the file held it outside text.
 fn stray(ch: char) -> Option<u8> {
     let n = ch as u32;
-    (STRAY + 0x80..=STRAY + 0xff).contains(&n).then(|| (n - STRAY) as u8)
+    (STRAY + 0x80..=STRAY + 0xff)
+        .contains(&n)
+        .then(|| (n - STRAY) as u8)
 }
 
 /// How many columns `ch` takes from column `x` of a row: a tab to the next
@@ -214,7 +239,8 @@ fn notation(ch: char) -> Option<String> {
         return Some(format!("<{byte:02x}>"));
     }
     ch.is_control().then(|| {
-        let letter = char::from_u32((ch as u32 & 0x7f) ^ 0x40).expect("seven bits make a character");
+        let letter =
+            char::from_u32((ch as u32 & 0x7f) ^ 0x40).expect("seven bits make a character");
         format!("^{letter}")
     })
 }
@@ -249,7 +275,10 @@ fn gutter(lines: usize) -> usize {
 /// Where text put in at `at` ends.
 fn end_of(at: Pos, text: &str) -> Pos {
     match text.rsplit_once('\n') {
-        Some((before, last)) => (at.0 + before.matches('\n').count() + 1, last.chars().count()),
+        Some((before, last)) => (
+            at.0 + before.matches('\n').count() + 1,
+            last.chars().count(),
+        ),
         None => (at.0, at.1 + text.chars().count()),
     }
 }
@@ -273,10 +302,15 @@ fn decode(bytes: &[u8]) -> Option<(String, bool)> {
         text.push_str(chunk.valid());
         for &b in chunk.invalid() {
             strays = true;
-            text.push(char::from_u32(STRAY + b as u32).expect("the private range holds characters"));
+            text.push(
+                char::from_u32(STRAY + b as u32).expect("the private range holds characters"),
+            );
         }
     }
-    let genuine = strays && bytes.utf8_chunks().any(|chunk| chunk.valid().chars().any(|ch| stray(ch).is_some()));
+    let genuine = strays
+        && bytes
+            .utf8_chunks()
+            .any(|chunk| chunk.valid().chars().any(|ch| stray(ch).is_some()));
     (!genuine).then_some((text, strays))
 }
 
@@ -286,13 +320,20 @@ impl Editor {
     /// start; none if what it holds is not text.
     pub fn open(path: String, bytes: &[u8], width: usize, view: usize) -> Option<Editor> {
         let (text, strays) = decode(bytes)?;
-        Some(Editor { stray: strays, ..Editor::new(path, &text, width, view) })
+        Some(Editor {
+            stray: strays,
+            ..Editor::new(path, &text, width, view)
+        })
     }
 
     /// The file at `path` holding `text`.
     pub fn new(path: String, text: &str, width: usize, view: usize) -> Editor {
-        let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
-        let lines: Vec<String> = text.split(if crlf { "\r\n" } else { "\n" }).map(str::to_string).collect();
+        let crlf =
+            text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
+        let lines: Vec<String> = text
+            .split(if crlf { "\r\n" } else { "\n" })
+            .map(str::to_string)
+            .collect();
         let mut ed = Editor {
             path,
             lines,
@@ -328,7 +369,11 @@ impl Editor {
     fn rewrap(&mut self) {
         self.gutter = gutter(self.lines.len());
         self.cols = self.width.saturating_sub(self.gutter).max(1);
-        self.rows = self.lines.iter().map(|l| breaks(l, self.cols).len()).collect();
+        self.rows = self
+            .lines
+            .iter()
+            .map(|l| breaks(l, self.cols).len())
+            .collect();
     }
 
     /// The card is `width` columns wide and shows `view` rows: wrap to it.
@@ -558,7 +603,9 @@ impl Editor {
         let mut put: Vec<String> = text.split('\n').map(str::to_string).collect();
         let end = end_of(from, text);
         put[0].insert_str(0, &head);
-        put.last_mut().expect("a split gives a piece at least").push_str(&tail);
+        put.last_mut()
+            .expect("a split gives a piece at least")
+            .push_str(&tail);
         let rows: Vec<usize> = put.iter().map(|l| breaks(l, self.cols).len()).collect();
         self.lines.splice(from.0..=to.0, put);
         self.rows.splice(from.0..=to.0, rows);
@@ -569,7 +616,10 @@ impl Editor {
     }
 
     fn mark(&self) -> Mark {
-        Mark { cursor: (self.line, self.at), anchor: self.anchor }
+        Mark {
+            cursor: (self.line, self.at),
+            anchor: self.anchor,
+        }
     }
 
     fn set_mark(&mut self, mark: Mark) {
@@ -588,7 +638,10 @@ impl Editor {
         }
         let before = self.mark();
         let end = self.splice(from, to, text);
-        self.set_mark(Mark { cursor: end, anchor: None });
+        self.set_mark(Mark {
+            cursor: end,
+            anchor: None,
+        });
         let after = self.mark();
         let rev = self.next;
         self.next += 1;
@@ -598,7 +651,8 @@ impl Editor {
                     // A word typed after a gap is undone apart from what
                     // was typed before the gap.
                     Kind::Typed => {
-                        let new_word = last.inserted.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace);
+                        let new_word = last.inserted.ends_with(char::is_whitespace)
+                            && !text.starts_with(char::is_whitespace);
                         removed.is_empty() && end_of(last.at, &last.inserted) == from && !new_word
                     }
                     Kind::Erased => last.inserted.is_empty() && last.at == to,
@@ -620,7 +674,15 @@ impl Editor {
                 last.after = after;
                 last.rev.1 = rev;
             }
-            None => self.undo.push(Change { at: from, removed, inserted: text.to_string(), kind, before, after, rev: (self.rev, rev) }),
+            None => self.undo.push(Change {
+                at: from,
+                removed,
+                inserted: text.to_string(),
+                kind,
+                before,
+                after,
+                rev: (self.rev, rev),
+            }),
         }
         self.rev = rev;
         self.redo.clear();
@@ -631,8 +693,14 @@ impl Editor {
 
     /// Take back the last change; whether there was one.
     pub fn undo(&mut self) -> bool {
-        let Some(change) = self.undo.pop() else { return false };
-        self.splice(change.at, end_of(change.at, &change.inserted), &change.removed);
+        let Some(change) = self.undo.pop() else {
+            return false;
+        };
+        self.splice(
+            change.at,
+            end_of(change.at, &change.inserted),
+            &change.removed,
+        );
         self.set_mark(change.before);
         self.rev = change.rev.0;
         self.redo.push(change);
@@ -642,8 +710,14 @@ impl Editor {
 
     /// Make the change last taken back again; whether there was one.
     pub fn redo(&mut self) -> bool {
-        let Some(change) = self.redo.pop() else { return false };
-        self.splice(change.at, end_of(change.at, &change.removed), &change.inserted);
+        let Some(change) = self.redo.pop() else {
+            return false;
+        };
+        self.splice(
+            change.at,
+            end_of(change.at, &change.removed),
+            &change.inserted,
+        );
         self.set_mark(change.after);
         self.rev = change.rev.1;
         self.undo.push(change);
@@ -661,7 +735,8 @@ impl Editor {
 
     /// Where typing goes: in place of the selection, or at the cursor.
     fn target(&self) -> (Pos, Pos) {
-        self.selection().unwrap_or(((self.line, self.at), (self.line, self.at)))
+        self.selection()
+            .unwrap_or(((self.line, self.at), (self.line, self.at)))
     }
 
     /// Type `ch` at the cursor, in place of what is selected.
@@ -675,7 +750,11 @@ impl Editor {
     /// line broken does.
     pub fn newline(&mut self) {
         let (from, to) = self.target();
-        let indent: String = self.lines[from.0].chars().take(from.1).take_while(|&ch| ch == ' ' || ch == '\t').collect();
+        let indent: String = self.lines[from.0]
+            .chars()
+            .take(from.1)
+            .take_while(|&ch| ch == ' ' || ch == '\t')
+            .collect();
         self.edit(from, to, &format!("\n{indent}"), Kind::Other);
     }
 
@@ -689,7 +768,12 @@ impl Editor {
         if self.at > 0 {
             self.edit((self.line, self.at - 1), cursor, "", Kind::Erased);
         } else if self.line > 0 {
-            self.edit((self.line - 1, self.len(self.line - 1)), cursor, "", Kind::Erased);
+            self.edit(
+                (self.line - 1, self.len(self.line - 1)),
+                cursor,
+                "",
+                Kind::Erased,
+            );
         }
     }
 
@@ -735,7 +819,10 @@ impl Editor {
         let (line, r) = self.line_of(row);
         let text = &self.lines[line];
         let b = breaks(text, self.cols);
-        let end = b.get(r + 1).copied().unwrap_or_else(|| text.chars().count());
+        let end = b
+            .get(r + 1)
+            .copied()
+            .unwrap_or_else(|| text.chars().count());
         let mut at = b[r];
         let mut reach = 0;
         for ch in text.chars().skip(at).take(end - at) {
@@ -758,7 +845,10 @@ impl Editor {
         }
         let text = &self.lines[line];
         let b = breaks(text, self.cols);
-        let end = b.get(r + 1).copied().unwrap_or_else(|| text.chars().count());
+        let end = b
+            .get(r + 1)
+            .copied()
+            .unwrap_or_else(|| text.chars().count());
         let mut reach = 0;
         for (n, ch) in text.chars().enumerate().skip(b[r]).take(end - b[r]) {
             reach += advance(ch, reach);
@@ -781,13 +871,22 @@ impl Editor {
             if !in_word(chars[n]) {
                 return Some(((line, n), (line, n + 1)));
             }
-            let from = chars[..n].iter().rposition(|&ch| !in_word(ch)).map_or(0, |k| k + 1);
-            let to = chars[n..].iter().position(|&ch| !in_word(ch)).map_or(chars.len(), |k| n + k);
+            let from = chars[..n]
+                .iter()
+                .rposition(|&ch| !in_word(ch))
+                .map_or(0, |k| k + 1);
+            let to = chars[n..]
+                .iter()
+                .position(|&ch| !in_word(ch))
+                .map_or(chars.len(), |k| n + k);
             Some(((line, from), (line, to)))
         });
         match word {
             Some((from, to)) => {
-                self.set_mark(Mark { cursor: to, anchor: Some(from) });
+                self.set_mark(Mark {
+                    cursor: to,
+                    anchor: Some(from),
+                });
                 self.join = false;
             }
             None => self.place(row, x),
@@ -797,7 +896,10 @@ impl Editor {
 
     /// Select all of the text; the view stays where it is.
     pub fn select_all(&mut self) {
-        self.set_mark(Mark { cursor: self.last(), anchor: Some((0, 0)) });
+        self.set_mark(Mark {
+            cursor: self.last(),
+            anchor: Some((0, 0)),
+        });
         self.join = false;
         self.bubble = true;
     }
@@ -805,9 +907,14 @@ impl Editor {
     /// Take hold of an end of the selection to move it: its `end`, or its
     /// start. The other end stays where it is.
     pub fn grab(&mut self, end: bool) {
-        let Some((from, to)) = self.selection() else { return };
+        let Some((from, to)) = self.selection() else {
+            return;
+        };
         let (cursor, anchor) = if end { (to, from) } else { (from, to) };
-        self.set_mark(Mark { cursor, anchor: Some(anchor) });
+        self.set_mark(Mark {
+            cursor,
+            anchor: Some(anchor),
+        });
         self.bubble = false;
     }
 
@@ -916,7 +1023,10 @@ impl Editor {
     /// indented by; from there, to the line's very start.
     pub fn home(&mut self) {
         self.drop_selection();
-        let indent = self.lines[self.line].chars().take_while(|ch| ch.is_whitespace()).count();
+        let indent = self.lines[self.line]
+            .chars()
+            .take_while(|ch| ch.is_whitespace())
+            .count();
         self.at = if self.at == indent { 0 } else { indent };
         self.tail = false;
         self.goal = None;
@@ -934,13 +1044,19 @@ impl Editor {
 
     /// Move the cursor to the start of the text.
     pub fn to_top(&mut self) {
-        self.set_mark(Mark { cursor: (0, 0), anchor: None });
+        self.set_mark(Mark {
+            cursor: (0, 0),
+            anchor: None,
+        });
         self.settled();
     }
 
     /// Move the cursor to the end of the text.
     pub fn to_bottom(&mut self) {
-        self.set_mark(Mark { cursor: self.last(), anchor: None });
+        self.set_mark(Mark {
+            cursor: self.last(),
+            anchor: None,
+        });
         self.settled();
     }
 
@@ -978,16 +1094,27 @@ impl Editor {
     /// Open the bar that finds and replaces, looking for what is selected
     /// within a line.
     pub fn open_find(&mut self) {
-        let query = Line::from(self.selected().filter(|text| !text.contains('\n')).unwrap_or_default());
+        let query = Line::from(
+            self.selected()
+                .filter(|text| !text.contains('\n'))
+                .unwrap_or_default(),
+        );
         let hits = self.search(&query);
-        self.bar = Some(Bar::Find { query, with: Line::default(), field: Field::Query, hits });
+        self.bar = Some(Bar::Find {
+            query,
+            with: Line::default(),
+            field: Field::Query,
+            hits,
+        });
         self.bubble = false;
         self.keys = true;
     }
 
     /// Open the bar that goes to a line by its number.
     pub fn open_goto(&mut self) {
-        self.bar = Some(Bar::Goto { line: Line::default() });
+        self.bar = Some(Bar::Goto {
+            line: Line::default(),
+        });
         self.bubble = false;
         self.keys = true;
     }
@@ -995,7 +1122,11 @@ impl Editor {
     /// The field of the bar the keyboard types into.
     pub fn bar_field(&mut self) -> Option<&mut Line> {
         match &mut self.bar {
-            Some(Bar::Find { query, field: Field::Query, .. }) => Some(query),
+            Some(Bar::Find {
+                query,
+                field: Field::Query,
+                ..
+            }) => Some(query),
             Some(Bar::Find { with, .. }) => Some(with),
             Some(Bar::Goto { line }) => Some(line),
             None => None,
@@ -1009,7 +1140,11 @@ impl Editor {
             return Vec::new();
         }
         let exact = query.chars().any(char::is_uppercase);
-        let needle = if exact { query.to_string() } else { query.to_ascii_lowercase() };
+        let needle = if exact {
+            query.to_string()
+        } else {
+            query.to_ascii_lowercase()
+        };
         let n = needle.chars().count();
         let mut out = Vec::new();
         for (line, text) in self.lines.iter().enumerate() {
@@ -1041,19 +1176,30 @@ impl Editor {
     /// Which of the matches is selected, if one is.
     pub fn hit_selected(&self) -> Option<usize> {
         let (from, to) = self.selection()?;
-        self.hits().iter().position(|&(line, a, b)| ((line, a), (line, b)) == (from, to))
+        self.hits()
+            .iter()
+            .position(|&(line, a, b)| ((line, a), (line, b)) == (from, to))
     }
 
     /// Look for what the bar looks for again, after it or the text
     /// changed, and select the first match from `from` on, or the first of
     /// all; with none, nothing is selected.
     fn look(&mut self, from: Pos) {
-        let Some(Bar::Find { query, .. }) = &self.bar else { return };
+        let Some(Bar::Find { query, .. }) = &self.bar else {
+            return;
+        };
         let found = self.search(query);
-        let pick = found.iter().find(|&&(line, a, _)| (line, a) >= from).or(found.first()).copied();
+        let pick = found
+            .iter()
+            .find(|&&(line, a, _)| (line, a) >= from)
+            .or(found.first())
+            .copied();
         match pick {
             Some((line, a, b)) => {
-                self.set_mark(Mark { cursor: (line, b), anchor: Some((line, a)) });
+                self.set_mark(Mark {
+                    cursor: (line, b),
+                    anchor: Some((line, a)),
+                });
                 self.reveal();
             }
             None => self.anchor = None,
@@ -1070,12 +1216,22 @@ impl Editor {
         let (from, to) = self.target();
         let hits = self.hits();
         let pick = if forward {
-            hits.iter().find(|&&(line, a, _)| (line, a) >= to).or(hits.first())
+            hits.iter()
+                .find(|&&(line, a, _)| (line, a) >= to)
+                .or(hits.first())
         } else {
-            hits.iter().rev().find(|&&(line, a, _)| (line, a) < from).or(hits.last())
+            hits.iter()
+                .rev()
+                .find(|&&(line, a, _)| (line, a) < from)
+                .or(hits.last())
         };
-        let Some(&(line, a, b)) = pick else { return false };
-        self.set_mark(Mark { cursor: (line, b), anchor: Some((line, a)) });
+        let Some(&(line, a, b)) = pick else {
+            return false;
+        };
+        self.set_mark(Mark {
+            cursor: (line, b),
+            anchor: Some((line, a)),
+        });
         self.join = false;
         self.reveal();
         true
@@ -1085,9 +1241,13 @@ impl Editor {
     /// go on to the next; with no match selected, select the next.
     /// Whether there was a match.
     pub fn replace(&mut self) -> bool {
-        let Some(Bar::Find { with, .. }) = &self.bar else { return false };
+        let Some(Bar::Find { with, .. }) = &self.bar else {
+            return false;
+        };
         let with = with.clone();
-        let Some(k) = self.hit_selected() else { return self.find(true) };
+        let Some(k) = self.hit_selected() else {
+            return self.find(true);
+        };
         let (line, a, b) = self.hits()[k];
         self.edit((line, a), (line, b), &with, Kind::Other);
         self.look((self.line, self.at));
@@ -1097,8 +1257,12 @@ impl Editor {
     /// Put what the bar replaces with in place of every match, as one
     /// change; how many there were.
     pub fn replace_all(&mut self) -> usize {
-        let Some(Bar::Find { with, hits, .. }) = &self.bar else { return 0 };
-        let (Some(&(first, a, _)), Some(&(last, _, b))) = (hits.first(), hits.last()) else { return 0 };
+        let Some(Bar::Find { with, hits, .. }) = &self.bar else {
+            return 0;
+        };
+        let (Some(&(first, a, _)), Some(&(last, _, b))) = (hits.first(), hits.last()) else {
+            return 0;
+        };
         let (from, to) = ((first, a), (last, b));
         let mut text = String::new();
         let mut done = from;
@@ -1121,7 +1285,9 @@ impl Editor {
     pub fn bar_typed(&mut self, ch: Option<char>) {
         let from = self.target().0;
         let searched = match &mut self.bar {
-            Some(Bar::Find { query, with, field, .. }) => {
+            Some(Bar::Find {
+                query, with, field, ..
+            }) => {
                 let text = if *field == Field::Query { query } else { with };
                 match ch {
                     Some(ch) => text.insert(ch),
@@ -1151,10 +1317,17 @@ impl Editor {
     /// Go to the line the bar holds the number of, counted from one, the
     /// last line for a number past it; whether a number was typed.
     pub fn goto(&mut self) -> bool {
-        let Some(Bar::Goto { line }) = &self.bar else { return false };
-        let Ok(n) = line.parse::<usize>() else { return false };
+        let Some(Bar::Goto { line }) = &self.bar else {
+            return false;
+        };
+        let Ok(n) = line.parse::<usize>() else {
+            return false;
+        };
         let line = n.clamp(1, self.lines.len()) - 1;
-        self.set_mark(Mark { cursor: (line, 0), anchor: None });
+        self.set_mark(Mark {
+            cursor: (line, 0),
+            anchor: None,
+        });
         self.join = false;
         self.reveal();
         true
@@ -1189,12 +1362,27 @@ mod tests {
     #[test]
     fn lines_wrap_at_the_width_by_the_columns_each_character_takes() {
         let ed = wrapped("abcdefghij\nabcd\n中文字符\n\tx\n", 4, 20);
-        assert_eq!(shown(&ed), ["abcd", "efgh", "ij", "abcd", "中文", "字符", "\t", "x", ""]);
-        let starts: Vec<(usize, usize)> = ed.visible().into_iter().map(|(line, start, _)| (line, start)).collect();
-        assert_eq!(starts[..4], [(0, 0), (0, 4), (0, 8), (1, 0)], "each row knows its line and where in it it starts");
+        assert_eq!(
+            shown(&ed),
+            ["abcd", "efgh", "ij", "abcd", "中文", "字符", "\t", "x", ""]
+        );
+        let starts: Vec<(usize, usize)> = ed
+            .visible()
+            .into_iter()
+            .map(|(line, start, _)| (line, start))
+            .collect();
+        assert_eq!(
+            starts[..4],
+            [(0, 0), (0, 4), (0, 8), (1, 0)],
+            "each row knows its line and where in it it starts"
+        );
         assert_eq!(advance('中', 0), 2);
         assert_eq!(advance('\r', 0), 2, "shown as ^M");
-        assert_eq!((advance('\t', 0), advance('\t', 1), advance('\t', 3)), (4, 3, 1), "a tab reaches the next stop");
+        assert_eq!(
+            (advance('\t', 0), advance('\t', 1), advance('\t', 3)),
+            (4, 3, 1),
+            "a tab reaches the next stop"
+        );
         assert_eq!(notation('\r').as_deref(), Some("^M"));
         assert_eq!(notation('\x7f').as_deref(), Some("^?"));
         assert_eq!(notation('a'), None);
@@ -1203,18 +1391,30 @@ mod tests {
     #[test]
     fn the_line_numbers_take_the_columns_their_digits_need() {
         let mut ed = Editor::new("/a".into(), "a\nb", 20, 10);
-        assert_eq!((ed.gutter(), ed.cols()), (3, 17), "two digits at least, and a gap");
+        assert_eq!(
+            (ed.gutter(), ed.cols()),
+            (3, 17),
+            "two digits at least, and a gap"
+        );
         let hundred = "x\n".repeat(99);
         ed.paste(&hundred);
         assert_eq!(ed.line_count(), 101);
-        assert_eq!((ed.gutter(), ed.cols()), (4, 16), "a third digit takes a column from the text");
+        assert_eq!(
+            (ed.gutter(), ed.cols()),
+            (4, 16),
+            "a third digit takes a column from the text"
+        );
         ed.undo();
         assert_eq!((ed.gutter(), ed.cols()), (3, 17));
         let mut long = Editor::new("/a".into(), &"abcdefghijklmnopq\n".repeat(98), 20, 10);
         assert_eq!(long.total(), 99, "each line fills its row");
         long.to_bottom();
         long.newline();
-        assert_eq!(long.total(), 98 * 2 + 2, "and the lines wrap again at the narrower width");
+        assert_eq!(
+            long.total(),
+            98 * 2 + 2,
+            "and the lines wrap again at the narrower width"
+        );
     }
 
     #[test]
@@ -1225,9 +1425,17 @@ mod tests {
         let mut ed = Editor::new("/a".into(), "a\r\nb\r\n", 40, 10);
         ed.down();
         typed(&mut ed, "x\ny");
-        assert_eq!(ed.text(), "a\r\nx\r\nyb\r\n", "lines typed end as the file's do");
+        assert_eq!(
+            ed.text(),
+            "a\r\nx\r\nyb\r\n",
+            "lines typed end as the file's do"
+        );
         let mixed = Editor::new("/a".into(), "a\r\nb\n", 40, 10);
-        assert_eq!(shown(&mixed), ["a\r", "b", ""], "a file of mixed endings shows its carriage returns");
+        assert_eq!(
+            shown(&mixed),
+            ["a\r", "b", ""],
+            "a file of mixed endings shows its carriage returns"
+        );
     }
 
     #[test]
@@ -1238,22 +1446,43 @@ mod tests {
         assert_eq!(ed.bytes(), bytes);
         let first = ed.visible()[0].2;
         assert_eq!(first.chars().count(), 9, "one character for the byte");
-        assert_eq!(notation(first.chars().last().unwrap()).as_deref(), Some("<e9>"));
+        assert_eq!(
+            notation(first.chars().last().unwrap()).as_deref(),
+            Some("<e9>")
+        );
         assert_eq!(advance(first.chars().last().unwrap(), 0), 4);
         ed.end();
         ed.backspace();
         typed(&mut ed, "e");
-        assert_eq!(ed.bytes(), b"name=cafe\nzh=\xd6\xd0\xce\xc4\nok=\xe4\xb8\xad\n", "the bytes left alone stay as they were");
+        assert_eq!(
+            ed.bytes(),
+            b"name=cafe\nzh=\xd6\xd0\xce\xc4\nok=\xe4\xb8\xad\n",
+            "the bytes left alone stay as they were"
+        );
         let plain = Editor::open("/a".into(), "ok=中\n".as_bytes(), 40, 10).expect("it opens");
         assert!(!plain.strays());
         assert_eq!(plain.bytes(), "ok=中\n".as_bytes());
-        assert_eq!(Editor::open("/a".into(), b"\x7fELF\x02\x01\x01\0", 40, 10), None, "a zero byte is of no text");
+        assert_eq!(
+            Editor::open("/a".into(), b"\x7fELF\x02\x01\x01\0", 40, 10),
+            None,
+            "a zero byte is of no text"
+        );
         assert_eq!(Editor::open("/a".into(), b"\xff\xfea\0b\0", 40, 10), None);
-        let stands = char::from_u32(STRAY + 0xff).expect("the private range holds characters").to_string();
+        let stands = char::from_u32(STRAY + 0xff)
+            .expect("the private range holds characters")
+            .to_string();
         let both = [b"\xff ".as_slice(), stands.as_bytes()].concat();
-        assert_eq!(Editor::open("/a".into(), &both, 40, 10), None, "a byte and the character that would stand for it");
+        assert_eq!(
+            Editor::open("/a".into(), &both, 40, 10),
+            None,
+            "a byte and the character that would stand for it"
+        );
         let genuine = Editor::open("/a".into(), stands.as_bytes(), 40, 10).expect("it opens");
-        assert_eq!(genuine.bytes(), stands.as_bytes(), "the character alone is written as itself");
+        assert_eq!(
+            genuine.bytes(),
+            stands.as_bytes(),
+            "the character alone is written as itself"
+        );
     }
 
     #[test]
@@ -1264,24 +1493,40 @@ mod tests {
         assert_eq!(ed.text(), "#!/bin/sh\necho hi\n");
         assert!(ed.changed());
         ed.backspace();
-        assert_eq!(ed.text(), "#!/bin/shecho hi\n", "at the start of a line, it joins the line before");
+        assert_eq!(
+            ed.text(),
+            "#!/bin/shecho hi\n",
+            "at the start of a line, it joins the line before"
+        );
         assert_eq!(ed.cursor(), (0, 9));
         ed.backspace();
         ed.insert('中');
         assert_eq!(ed.text(), "#!/bin/s中echo hi\n");
         assert_eq!(ed.cursor(), (0, 10), "a wide character takes two columns");
         ed.delete();
-        assert_eq!(ed.text(), "#!/bin/s中cho hi\n", "the character after the cursor");
+        assert_eq!(
+            ed.text(),
+            "#!/bin/s中cho hi\n",
+            "the character after the cursor"
+        );
         ed.end();
         ed.delete();
-        assert_eq!(ed.text(), "#!/bin/s中cho hi", "at the end of a line, the next joins it");
+        assert_eq!(
+            ed.text(),
+            "#!/bin/s中cho hi",
+            "at the end of a line, the next joins it"
+        );
         ed.delete();
         assert_eq!(ed.text(), "#!/bin/s中cho hi", "nothing is after the end");
         ed.saved();
         assert!(!ed.changed());
         let mut start = Editor::new("/a".into(), "x", 40, 10);
         start.backspace();
-        assert_eq!((start.text().as_str(), start.changed()), ("x", false), "nothing is before the start");
+        assert_eq!(
+            (start.text().as_str(), start.changed()),
+            ("x", false),
+            "nothing is before the start"
+        );
     }
 
     #[test]
@@ -1297,11 +1542,19 @@ mod tests {
         ed.backspace();
         ed.backspace();
         typed(&mut ed, "\ndone");
-        assert_eq!(ed.text(), "for f in *; do\n\techo $f\n\ndone\n", "the indent erased, the next line has none");
+        assert_eq!(
+            ed.text(),
+            "for f in *; do\n\techo $f\n\ndone\n",
+            "the indent erased, the next line has none"
+        );
         let mut spaces = Editor::new("/a".into(), "    a b", 40, 10);
         spaces.place(0, 2.0);
         spaces.newline();
-        assert_eq!(spaces.text(), "  \n    a b", "only the indent before the cursor is taken");
+        assert_eq!(
+            spaces.text(),
+            "  \n    a b",
+            "only the indent before the cursor is taken"
+        );
         assert_eq!(spaces.cursor(), (1, 2));
     }
 
@@ -1311,19 +1564,31 @@ mod tests {
         assert!(!ed.can_undo() && !ed.undo());
         typed(&mut ed, "echo hello");
         assert!(ed.undo());
-        assert_eq!(ed.text(), "echo ", "a word is taken back apart from the one before");
+        assert_eq!(
+            ed.text(),
+            "echo ",
+            "a word is taken back apart from the one before"
+        );
         assert!(ed.undo());
         assert_eq!(ed.text(), "");
         assert!(!ed.changed(), "all taken back, it is as it was read");
         assert!(ed.redo() && ed.redo());
         assert_eq!(ed.text(), "echo hello");
-        assert_eq!(ed.cursor(), (0, 10), "the cursor goes where the change left it");
+        assert_eq!(
+            ed.cursor(),
+            (0, 10),
+            "the cursor goes where the change left it"
+        );
         assert!(!ed.redo());
         ed.backspace();
         ed.backspace();
         ed.backspace();
         ed.undo();
-        assert_eq!(ed.text(), "echo hello", "what was erased in a row comes back together");
+        assert_eq!(
+            ed.text(),
+            "echo hello",
+            "what was erased in a row comes back together"
+        );
         ed.left();
         ed.left();
         ed.delete();
@@ -1336,15 +1601,26 @@ mod tests {
         ed.right();
         typed(&mut ed, "y");
         ed.undo();
-        assert_eq!(ed.text(), "echo helxlo", "typing after the cursor moved is a change of its own");
+        assert_eq!(
+            ed.text(),
+            "echo helxlo",
+            "typing after the cursor moved is a change of its own"
+        );
         ed.saved();
         ed.undo();
-        assert!(ed.changed(), "taken back past where it was saved, it differs from the file");
+        assert!(
+            ed.changed(),
+            "taken back past where it was saved, it differs from the file"
+        );
         ed.redo();
         assert!(!ed.changed());
         typed(&mut ed, "z");
         ed.undo();
-        assert_eq!(ed.text(), "echo helxlo", "typing after saving is a change of its own");
+        assert_eq!(
+            ed.text(),
+            "echo helxlo",
+            "typing after saving is a change of its own"
+        );
     }
 
     #[test]
@@ -1355,7 +1631,11 @@ mod tests {
         }
         assert_eq!(ed.cursor(), (0, 7));
         ed.down();
-        assert_eq!(ed.cursor(), (1, 2), "a short line takes the cursor to its end");
+        assert_eq!(
+            ed.cursor(),
+            (1, 2),
+            "a short line takes the cursor to its end"
+        );
         ed.down();
         assert_eq!(ed.cursor(), (2, 7), "the column it had comes back");
         ed.down();
@@ -1369,7 +1649,11 @@ mod tests {
         assert_eq!(ed.cursor(), (0, 0));
         ed.place(1, 0.0);
         ed.left();
-        assert_eq!(ed.cursor(), (0, 9), "back from a line's start, the end of the line before");
+        assert_eq!(
+            ed.cursor(),
+            (0, 9),
+            "back from a line's start, the end of the line before"
+        );
         ed.right();
         assert_eq!(ed.cursor(), (1, 0));
     }
@@ -1387,7 +1671,11 @@ mod tests {
         ed.home();
         assert_eq!(ed.cursor(), (0, 2));
         ed.page_down();
-        assert_eq!((ed.cursor(), ed.top()), ((9, 2), 9), "a view less a row, the view with it");
+        assert_eq!(
+            (ed.cursor(), ed.top()),
+            ((9, 2), 9),
+            "a view less a row, the view with it"
+        );
         ed.page_down();
         ed.page_up();
         assert_eq!((ed.cursor(), ed.top()), ((9, 2), 9));
@@ -1407,11 +1695,23 @@ mod tests {
         ed.place(0, 1.3);
         assert_eq!(ed.cursor(), (0, 1));
         ed.place(0, 1.7);
-        assert_eq!(ed.cursor(), (0, 2), "the nearer side of the character tapped");
+        assert_eq!(
+            ed.cursor(),
+            (0, 2),
+            "the nearer side of the character tapped"
+        );
         ed.place(1, 9.0);
-        assert_eq!(ed.cursor(), (1, 4), "past a row the line wraps after, the end of that row");
+        assert_eq!(
+            ed.cursor(),
+            (1, 4),
+            "past a row the line wraps after, the end of that row"
+        );
         ed.insert('x');
-        assert_eq!(ed.text(), "abcdefghxij\n中文", "what is typed there goes after the row's last character");
+        assert_eq!(
+            ed.text(),
+            "abcdefghxij\n中文",
+            "what is typed there goes after the row's last character"
+        );
         ed.place(2, 9.0);
         assert_eq!(ed.cursor(), (2, 3), "past the line's last row, its end");
         ed.place(3, 0.9);
@@ -1422,7 +1722,11 @@ mod tests {
         assert_eq!(ed.cursor(), (3, 0), "below the text, the last row");
         ed.right();
         ed.down();
-        assert_eq!(ed.cursor(), (3, 4), "down from the last row goes to the end");
+        assert_eq!(
+            ed.cursor(),
+            (3, 4),
+            "down from the last row goes to the end"
+        );
     }
 
     #[test]
@@ -1463,7 +1767,11 @@ mod tests {
         assert_eq!(ed.top(), 9, "a view made shorter keeps the cursor in it");
         let mut short = Editor::new("/a".into(), "a\nb", 40, 10);
         short.scroll(4);
-        assert_eq!(short.top(), 0, "text shorter than the view stays at its top");
+        assert_eq!(
+            short.top(),
+            0,
+            "text shorter than the view stays at its top"
+        );
     }
 
     #[test]
@@ -1474,9 +1782,17 @@ mod tests {
         assert!(ed.bubble);
         assert_eq!(ed.selection_spots(), Some(((0, 11), (0, 21))));
         ed.select_word(0, 10.5);
-        assert_eq!(ed.selected().as_deref(), Some("."), "a character of no word, alone");
+        assert_eq!(
+            ed.selected().as_deref(),
+            Some("."),
+            "a character of no word, alone"
+        );
         ed.select_word(0, 7.5);
-        assert_eq!((ed.selected(), ed.cursor(), ed.bubble), (None, (0, 8), true), "on a gap, the cursor goes there");
+        assert_eq!(
+            (ed.selected(), ed.cursor(), ed.bubble),
+            (None, (0, 8), true),
+            "on a gap, the cursor goes there"
+        );
         ed.select_word(1, 5.0);
         assert_eq!((ed.selected(), ed.cursor()), (None, (1, 0)));
         ed.select_word(0, 2.0);
@@ -1484,7 +1800,11 @@ mod tests {
         assert_eq!(ed.text(), "x ro.debuggable 1\n\nlast");
         assert!(!ed.bubble);
         ed.undo();
-        assert_eq!(ed.selected().as_deref(), Some("setprop"), "taken back, it is selected again");
+        assert_eq!(
+            ed.selected().as_deref(),
+            Some("setprop"),
+            "taken back, it is selected again"
+        );
         ed.backspace();
         assert_eq!(ed.text(), " ro.debuggable 1\n\nlast");
         ed.select_all();
@@ -1492,7 +1812,11 @@ mod tests {
         assert_eq!(ed.cut().as_deref(), Some(" ro.debuggable 1\n\nlast"));
         assert_eq!((ed.text().as_str(), ed.cut()), ("", None));
         ed.paste("a\r\nb");
-        assert_eq!((ed.text().as_str(), ed.cursor()), ("a\nb", (1, 1)), "what is put in takes the file's line endings");
+        assert_eq!(
+            (ed.text().as_str(), ed.cursor()),
+            ("a\nb", (1, 1)),
+            "what is put in takes the file's line endings"
+        );
     }
 
     #[test]
@@ -1517,9 +1841,17 @@ mod tests {
         ed.extend_to(1, 2.0);
         assert_eq!(ed.selected().as_deref(), Some("two three\nfo"));
         ed.extend_to(0, 4.0);
-        assert_eq!(ed.selected().as_deref(), Some("two three\nfo"), "not onto the start");
+        assert_eq!(
+            ed.selected().as_deref(),
+            Some("two three\nfo"),
+            "not onto the start"
+        );
         ed.extend_to(0, 1.0);
-        assert_eq!(ed.selected().as_deref(), Some("ne "), "past the start, the selection turns over");
+        assert_eq!(
+            ed.selected().as_deref(),
+            Some("ne "),
+            "past the start, the selection turns over"
+        );
         ed.select_word(0, 5.0);
         ed.grab(false);
         ed.extend_to(0, 0.0);
@@ -1536,7 +1868,11 @@ mod tests {
         ed.select_all();
         ed.grab(true);
         ed.extend_to(0, 9.0);
-        assert_eq!(ed.selection_spots(), Some(((0, 0), (0, 4))), "the end, and not the start of the next row");
+        assert_eq!(
+            ed.selection_spots(),
+            Some(((0, 0), (0, 4))),
+            "the end, and not the start of the next row"
+        );
     }
 
     #[test]
@@ -1549,8 +1885,16 @@ mod tests {
         for ch in "adb".chars() {
             ed.bar_typed(Some(ch));
         }
-        assert_eq!(ed.hits(), [(0, 3, 6), (2, 23, 26), (3, 3, 6)], "capitals and small letters alike");
-        assert_eq!((ed.hit_selected(), ed.selected().as_deref()), (Some(1), Some("ADB")), "the first from where the cursor was");
+        assert_eq!(
+            ed.hits(),
+            [(0, 3, 6), (2, 23, 26), (3, 3, 6)],
+            "capitals and small letters alike"
+        );
+        assert_eq!(
+            (ed.hit_selected(), ed.selected().as_deref()),
+            (Some(1), Some("ADB")),
+            "the first from where the cursor was"
+        );
         assert!(ed.find(true));
         assert_eq!(ed.hit_selected(), Some(2));
         assert!(ed.find(true));
@@ -1558,15 +1902,30 @@ mod tests {
         assert!(ed.find(false));
         assert_eq!(ed.hit_selected(), Some(2), "and before the first, the last");
         ed.bar_typed(None);
-        assert_eq!((ed.hits().len(), ed.hit_selected()), (3, Some(2)), "the match selected stays as what is looked for changes");
+        assert_eq!(
+            (ed.hits().len(), ed.hit_selected()),
+            (3, Some(2)),
+            "the match selected stays as what is looked for changes"
+        );
         ed.bar_typed(None);
         ed.bar_typed(None);
-        assert_eq!((ed.hits().len(), ed.selected()), (0, None), "nothing looked for finds nothing");
+        assert_eq!(
+            (ed.hits().len(), ed.selected()),
+            (0, None),
+            "nothing looked for finds nothing"
+        );
         ed.bar_typed(Some('A'));
         ed.bar_typed(Some('D'));
-        assert_eq!(ed.hits(), [(2, 23, 25), (3, 3, 5)], "a capital typed is looked for as a capital");
+        assert_eq!(
+            ed.hits(),
+            [(2, 23, 25), (3, 3, 5)],
+            "a capital typed is looked for as a capital"
+        );
         ed.bar_typed(Some('z'));
-        assert_eq!((ed.hits().len(), ed.selected(), ed.find(true)), (0, None, false));
+        assert_eq!(
+            (ed.hits().len(), ed.selected(), ed.find(true)),
+            (0, None, false)
+        );
         let mut wide = Editor::new("/a".into(), "名称=中文 名称\n", 40, 10);
         wide.open_find();
         wide.bar_typed(Some('称'));
@@ -1574,7 +1933,11 @@ mod tests {
         let mut picked = Editor::new("/a".into(), "one two\ntwo", 40, 10);
         picked.select_word(0, 5.0);
         picked.open_find();
-        assert_eq!((picked.hits().len(), picked.hit_selected()), (2, Some(0)), "what was selected is looked for");
+        assert_eq!(
+            (picked.hits().len(), picked.hit_selected()),
+            (2, Some(0)),
+            "what was selected is looked for"
+        );
     }
 
     #[test]
@@ -1585,18 +1948,28 @@ mod tests {
         for ch in "line 60".chars() {
             ed.bar_typed(Some(ch));
         }
-        assert_eq!((ed.hit_selected(), ed.top()), (Some(0), 56), "a third of the way down the view");
+        assert_eq!(
+            (ed.hit_selected(), ed.top()),
+            (Some(0), 56),
+            "a third of the way down the view"
+        );
         ed.bar = None;
         ed.open_goto();
         for ch in "9x1".chars() {
             ed.bar_typed(Some(ch));
         }
         assert!(ed.goto());
-        assert_eq!((ed.at(), ed.top()), ((90, 0), 86), "the line of that number, digits alone typed");
+        assert_eq!(
+            (ed.at(), ed.top()),
+            ((90, 0), 86),
+            "the line of that number, digits alone typed"
+        );
         ed.bar_typed(Some('7'));
         ed.goto();
         assert_eq!(ed.at(), (100, 0), "past the last line, the last");
-        ed.bar = Some(Bar::Goto { line: Line::default() });
+        ed.bar = Some(Bar::Goto {
+            line: Line::default(),
+        });
         assert!(!ed.goto(), "no number, nowhere to go");
     }
 
@@ -1605,21 +1978,35 @@ mod tests {
         let mut ed = Editor::new("/a".into(), "a=1\nb=1\nc=1\n", 40, 10);
         ed.open_find();
         ed.bar_typed(Some('1'));
-        let Some(Bar::Find { with, .. }) = &mut ed.bar else { unreachable!() };
+        let Some(Bar::Find { with, .. }) = &mut ed.bar else {
+            unreachable!()
+        };
         *with = "10".into();
         assert!(ed.replace());
         assert_eq!(ed.text(), "a=10\nb=1\nc=1\n");
-        assert_eq!((ed.hits().len(), ed.hit_selected()), (3, Some(1)), "the next is selected, what was put in found again");
+        assert_eq!(
+            (ed.hits().len(), ed.hit_selected()),
+            (3, Some(1)),
+            "the next is selected, what was put in found again"
+        );
         assert_eq!(ed.replace_all(), 3);
         assert_eq!(ed.text(), "a=100\nb=10\nc=10\n");
         ed.undo();
-        assert_eq!(ed.text(), "a=10\nb=1\nc=1\n", "all of them come back at once");
+        assert_eq!(
+            ed.text(),
+            "a=10\nb=1\nc=1\n",
+            "all of them come back at once"
+        );
         ed.undo();
         assert_eq!(ed.text(), "a=1\nb=1\nc=1\n");
         ed.to_top();
         assert_eq!(ed.hit_selected(), None);
         assert!(ed.replace());
-        assert_eq!((ed.text().as_str(), ed.hit_selected()), ("a=1\nb=1\nc=1\n", Some(0)), "with none selected, the next is");
+        assert_eq!(
+            (ed.text().as_str(), ed.hit_selected()),
+            ("a=1\nb=1\nc=1\n", Some(0)),
+            "with none selected, the next is"
+        );
         ed.bar_typed(Some('z'));
         assert_eq!((ed.replace(), ed.replace_all()), (false, 0));
     }

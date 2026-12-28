@@ -238,19 +238,16 @@ is built as a static program:
 RUSTFLAGS="-C target-feature=+crt-static" cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 ```
 
-For NTFS USB drives on kernels without an NTFS driver, build the static NTFS-3G
-reader on Linux/WSL:
+The packer embeds a static ARM64 NTFS-3G reader, its licence and matching
+source from `crates/skyward-pack/assets/ntfs3g/`. Set `ntfs3g = true` under
+`[recovery]` to add it to an image. The `diting`, `polaris`, `wayne` and `jason`
+profiles already enable it. Rebuild `skyward-pack` and use the usual packing
+command; no separate NTFS-3G build is needed. Other profiles opt in as needed.
 
-```sh
-sudo apt-get install -y make autoconf automake libtool pkg-config libgcrypt20-dev patch python3
-bash tools/build-ntfs3g.sh
-```
-
-The script uses `ANDROID_NDK_HOME`, downloads checksum-pinned source, and writes
-`target/ntfs3g`. Add `--ntfs3g target/ntfs3g` to the packing command below to include
-the reader, its licence and corresponding source. GitHub Actions includes it by
-default. NTFS is opened read-only without volume repair. An unreadable data
-partition no longer falls back to showing Ventoy's `VTOYEFI` boot partition.
+`--ntfs3g <directory>` still selects an external bundle, such as one made by
+`tools/build-ntfs3g.sh`. On the phone, NTFS USB volumes are mounted read-only
+without volume repair. An unreadable data partition does not make Skyward
+show Ventoy's `VTOYEFI` boot partition instead.
 
 Some ROM install scripts also require `awk`, which older stock Toybox builds
 do not include. The packer embeds a verified static ARM64 One True Awk,

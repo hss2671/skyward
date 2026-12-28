@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use evdev::raw_stream::RawDevice;
 use evdev::{AbsoluteAxisCode, EventSummary, InputEvent, KeyCode, PropType, SynchronizationCode};
 use skyward_config::Write;
@@ -22,7 +22,10 @@ pub enum Event {
 /// Milliseconds on the monotonic clock, which the touch panel stamps its
 /// events with.
 pub fn monotonic_ms() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     assert_eq!(rc, 0, "read the monotonic clock");
     ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
@@ -36,7 +39,22 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-const KEYS: [KeyCode; 4] = [KeyCode::KEY_POWER, KeyCode::KEY_VOLUMEUP, KeyCode::KEY_VOLUMEDOWN, KeyCode::KEY_BACK];
+const KEYS: [KeyCode; 6] = [
+    KeyCode::KEY_POWER,
+    KeyCode::KEY_VOLUMEUP,
+    KeyCode::KEY_VOLUMEDOWN,
+    KeyCode::KEY_BACK,
+    KeyCode::KEY_HOME,
+    KeyCode::KEY_MENU,
+];
+
+fn key_event(code: KeyCode, value: i32) -> Option<Event> {
+    // Ignore kernel repeats: the interface times its own repeats.
+    if !matches!(value, 0 | 1) {
+        return None;
+    }
+    key_of(code).map(|key| Event::Key(key, value == 1))
+}
 
 fn key_of(code: KeyCode) -> Option<Key> {
     match code {
@@ -44,6 +62,8 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::KEY_VOLUMEUP => Some(Key::VolumeUp),
         KeyCode::KEY_VOLUMEDOWN => Some(Key::VolumeDown),
         KeyCode::KEY_BACK => Some(Key::Back),
+        KeyCode::KEY_HOME => Some(Key::Home),
+        KeyCode::KEY_MENU => Some(Key::Menu),
         _ => None,
     }
 }
@@ -88,8 +108,12 @@ impl Panel {
         let mut slots = 1;
         for (axis, info) in dev.get_absinfo().context("read touch axis ranges")? {
             match axis {
-                AbsoluteAxisCode::ABS_MT_POSITION_X => x_range = Some((info.minimum(), info.maximum())),
-                AbsoluteAxisCode::ABS_MT_POSITION_Y => y_range = Some((info.minimum(), info.maximum())),
+                AbsoluteAxisCode::ABS_MT_POSITION_X => {
+                    x_range = Some((info.minimum(), info.maximum()))
+                }
+                AbsoluteAxisCode::ABS_MT_POSITION_Y => {
+                    y_range = Some((info.minimum(), info.maximum()))
+                }
                 AbsoluteAxisCode::ABS_MT_SLOT => slots = info.maximum() as usize + 1,
                 _ => {}
             }
@@ -102,22 +126,37 @@ impl Panel {
         let request = (1u32 << 30) | (4u32 << 16) | (u32::from(b'E') << 8) | 0xa0;
         let clock: libc::c_int = libc::CLOCK_MONOTONIC;
         if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &clock) } < 0 {
-            return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
+            return Err(io::Error::last_os_error())
+                .context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        let mut panel = Panel { dev, path, x_range, y_range, slots: Slots::new(slots), dropped: false };
+        let mut panel = Panel {
+            dev,
+            path,
+            x_range,
+            y_range,
+            slots: Slots::new(slots),
+            dropped: false,
+        };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
         panel.resync().context("read the touch state")?;
-        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.slots.at(0));
+        eprintln!(
+            "touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}",
+            panel.dev.name().unwrap_or("?"),
+            x_range,
+            y_range,
+            panel.slots.at(0)
+        );
         Ok(panel)
     }
 
     /// Read the current slot and every slot's finger back from the panel.
     fn resync(&mut self) -> io::Result<()> {
         let count = self.slots.count();
-        let current = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value as usize;
+        let current =
+            self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value as usize;
         let contacts = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, count)?;
         let xs = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, count)?;
         let ys = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, count)?;
@@ -134,7 +173,9 @@ impl Panel {
         for e in events {
             match e.destructure() {
                 // Skip to the next report and read the state back there.
-                EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => self.dropped = true,
+                EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
+                    self.dropped = true
+                }
                 EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
                     if std::mem::take(&mut self.dropped) {
                         self.resync()?;
@@ -143,14 +184,34 @@ impl Panel {
                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
                     let (x_range, y_range) = (self.x_range, self.y_range);
-                    let place = |x: i32, y: i32| ((x - x_range.0) as f32 / span(x_range) * w, (y - y_range.0) as f32 / span(y_range) * h);
-                    out.extend(self.slots.report(place).into_iter().map(|touch| Event::Touch(touch, at)));
+                    let place = |x: i32, y: i32| {
+                        (
+                            (x - x_range.0) as f32 / span(x_range) * w,
+                            (y - y_range.0) as f32 / span(y_range) * h,
+                        )
+                    };
+                    out.extend(
+                        self.slots
+                            .report(place)
+                            .into_iter()
+                            .map(|touch| Event::Touch(touch, at)),
+                    );
                 }
                 _ if self.dropped => {}
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slots.select(v as usize),
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => self.slots.contact(v),
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => self.slots.x(v),
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => self.slots.y(v),
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => {
+                    self.slots.select(v as usize)
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => {
+                    self.slots.contact(v)
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => {
+                    self.slots.x(v)
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => {
+                    self.slots.y(v)
+                }
+                // Some panels also report their capacitive keys on this fd.
+                EventSummary::Key(_, code, value) => out.extend(key_event(code, value)),
                 _ => {}
             }
         }
@@ -188,7 +249,9 @@ impl Inputs {
         let dir = CString::new("/dev/input")?;
         // IN_ATTRIB too: ueventd sets a node's owner and mode right after
         // creating it, and the node may only open once that is done.
-        if unsafe { libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB) } < 0 {
+        if unsafe { libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB) }
+            < 0
+        {
             return Err(io::Error::last_os_error()).context("watch /dev/input");
         }
         let wakeful = Wakeful::new()?;
@@ -221,19 +284,28 @@ impl Inputs {
                 continue;
             }
             let direct = dev.properties().contains(PropType::DIRECT);
-            let mt = dev
-                .supported_absolute_axes()
-                .is_some_and(|a| {
-                a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y)
+            let mt = dev.supported_absolute_axes().is_some_and(|a| {
+                a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X)
+                    && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y)
             });
-            let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
-            eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
+            let keys = dev
+                .supported_keys()
+                .is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
+            eprintln!(
+                "input {}: {:?} direct={direct} multitouch={mt} keys={keys}",
+                path.display(),
+                dev.name().unwrap_or("?")
+            );
             if direct && mt && self.panel.is_none() {
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.panel = Some(Panel::new(path, dev)?);
                 for w in &self.touch_writes {
-                    fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
-                    skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+                    fs::write(&w.path, &w.value)
+                        .with_context(|| format!("write {} to {}", w.value, w.path))?;
+                    skyward_sys::kmsg(&format!(
+                        "wrote {} to {} for the touchscreen",
+                        w.value, w.path
+                    ))?;
                 }
             } else if keys {
                 set_nonblocking(dev.as_raw_fd()).context("make buttons non-blocking")?;
@@ -259,11 +331,14 @@ impl Inputs {
             return Ok(());
         }
         for w in &self.touch_writes {
-            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+            fs::write(&w.path, &w.value)
+                .with_context(|| format!("write {} to {}", w.value, w.path))?;
         }
         if !self.told_panel_again {
             self.told_panel_again = true;
-            skyward_sys::kmsg("the touchscreen's knobs are set again after the panel's power cycle")?;
+            skyward_sys::kmsg(
+                "the touchscreen's knobs are set again after the panel's power cycle",
+            )?;
         }
         Ok(())
     }
@@ -273,7 +348,8 @@ impl Inputs {
         let mut buf = [0u8; 4096];
         let mut any = false;
         loop {
-            let n = unsafe { libc::read(self.watch.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let n =
+                unsafe { libc::read(self.watch.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n >= 0 {
                 any = true;
                 continue;
@@ -310,7 +386,13 @@ impl Inputs {
                     eprintln!("input {}: removed", panel.path.display());
                     // The fingers it followed lift with it.
                     let at = monotonic_ms();
-                    out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at)));
+                    out.extend(
+                        panel
+                            .slots
+                            .lift_all()
+                            .into_iter()
+                            .map(|touch| Event::Touch(touch, at)),
+                    );
                     self.seen.remove(&panel.path);
                     self.panel = None;
                 }
@@ -321,13 +403,9 @@ impl Inputs {
         for (i, (path, b)) in self.buttons.iter_mut().enumerate() {
             match b.fetch_events() {
                 Ok(events) => {
-                    // The kernel's own repeats of a key held are left out;
-                    // the UI times its own.
                     for e in events {
-                        if let EventSummary::Key(_, code, value @ (0 | 1)) = e.destructure()
-                            && let Some(k) = key_of(code)
-                        {
-                            out.push(Event::Key(k, value == 1));
+                        if let EventSummary::Key(_, code, value) = e.destructure() {
+                            out.extend(key_event(code, value));
                         }
                     }
                 }

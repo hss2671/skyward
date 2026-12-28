@@ -6,16 +6,26 @@ use super::*;
 /// Which sidebar root entry owns `screen`, for highlighting the active item.
 pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen> {
     match screen {
-        Screen::Modules | Screen::ModuleInfo | Screen::ModuleInstall | Screen::ModuleSearch => Some(Screen::Modules),
+        Screen::Modules | Screen::ModuleInfo | Screen::ModuleInstall | Screen::ModuleSearch => {
+            Some(Screen::Modules)
+        }
         Screen::Serve => Some(Screen::Settings),
-        Screen::About | Screen::Specs | Screen::License | Screen::FontLicense => Some(Screen::About),
+        Screen::About | Screen::Specs | Screen::License | Screen::FontLicense => {
+            Some(Screen::About)
+        }
         Screen::Update => Some(Screen::Update),
         Screen::Slot => Some(Screen::Slot),
         Screen::Systems => Some(Screen::Systems),
-        Screen::Wlan | Screen::WlanPassword | Screen::WlanNetwork | Screen::WlanAdd => Some(Screen::Wlan),
+        Screen::Wlan | Screen::WlanPassword | Screen::WlanNetwork | Screen::WlanAdd => {
+            Some(Screen::Wlan)
+        }
         Screen::Install | Screen::Choose(_) | Screen::Installing => Some(Screen::Install),
         Screen::Backup => Some(Screen::Backup),
-        Screen::BackupJob | Screen::BackupName => Some(if of_restore { Screen::Restore } else { Screen::Backup }),
+        Screen::BackupJob | Screen::BackupName => Some(if of_restore {
+            Screen::Restore
+        } else {
+            Screen::Backup
+        }),
         Screen::Restore | Screen::RestoreBackup => Some(Screen::Restore),
         Screen::Mount => Some(Screen::Mount),
         Screen::Decrypt => Some(Screen::Decrypt),
@@ -45,14 +55,26 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::TimeZones(_)
         | Screen::SkywardUpdate => Some(Screen::Settings),
         Screen::Reboot => Some(Screen::Reboot),
-        Screen::Home | Screen::Search | Screen::Fastboot | Screen::CantStart | Screen::Unhandled => None,
+        Screen::Home
+        | Screen::Search
+        | Screen::Fastboot
+        | Screen::CantStart
+        | Screen::Unhandled => None,
     }
 }
 
 pub(super) enum SidebarDrag {
     Idle,
-    Press { x: f32, y: f32, action: Option<Action>, edge: bool, at: u64 },
-    Scroll { last: f32 },
+    Press {
+        x: f32,
+        y: f32,
+        action: Option<Action>,
+        edge: bool,
+        at: u64,
+    },
+    Scroll {
+        last: f32,
+    },
 }
 
 pub(super) struct Split {
@@ -133,7 +155,8 @@ impl Split {
     pub(super) fn seek_to(&mut self, target: f32, now: u64) -> bool {
         let at = self.scroll;
         self.fling = None;
-        let next = (target != at).then(|| (target, Spring::new(now, at - target, 0.0, SEEK_PERIOD)));
+        let next =
+            (target != at).then(|| (target, Spring::new(now, at - target, 0.0, SEEK_PERIOD)));
         let changed = next.is_some() || self.seek.is_some();
         self.seek = next;
         changed
@@ -158,18 +181,34 @@ impl Split {
         self.behind = None;
     }
 
-    pub(super) fn compose_split(&mut self, out: &mut Canvas, detail: &Canvas, corners: f32, now: u64) {
+    pub(super) fn compose_split(
+        &mut self,
+        out: &mut Canvas,
+        detail: &Canvas,
+        corners: f32,
+        now: u64,
+    ) {
         if let Some(turn) = self.turn.as_mut() {
-            let spring = *turn.spring.get_or_insert_with(|| Spring::new(now, -1000.0, 0.0, BACK_PERIOD));
+            let spring = *turn
+                .spring
+                .get_or_insert_with(|| Spring::new(now, -1000.0, 0.0, BACK_PERIOD));
             let (x, done) = spring.at(now);
             if !done {
                 let (w, h) = (out.w, out.h);
-                let mut behind = self.behind.take().filter(|c| c.w == w && c.h == h).unwrap_or_else(|| Canvas::new(w, h));
+                let mut behind = self
+                    .behind
+                    .take()
+                    .filter(|c| c.w == w && c.h == h)
+                    .unwrap_or_else(|| Canvas::new(w, h));
                 behind.blit_at(&self.canvas, 0, 0);
                 behind.blit_at(detail, self.sidebar_w, 0);
                 let along = 1.0 + x / 1000.0;
                 let wf = w as f32;
-                let (at, shift, dim) = ((along * wf).round() as i32, (BEHIND_SHIFT * wf * (1.0 - along)).round() as i32, BEHIND_DIM * (1.0 - along));
+                let (at, shift, dim) = (
+                    (along * wf).round() as i32,
+                    (BEHIND_SHIFT * wf * (1.0 - along)).round() as i32,
+                    BEHIND_DIM * (1.0 - along),
+                );
                 out.slide(&turn.left, &behind, at, shift, dim, corners);
                 self.behind = Some(behind);
                 return;
@@ -194,7 +233,14 @@ impl Split {
     }
 
     fn catch(&mut self, h: u32, now: u64) -> bool {
-        scroll::catch(&mut self.pull, &mut self.bounce, &mut self.fling, &mut self.seek, h, now)
+        scroll::catch(
+            &mut self.pull,
+            &mut self.bounce,
+            &mut self.fling,
+            &mut self.seek,
+            h,
+            now,
+        )
     }
 
     fn drag_by(&mut self, h: u32, d: f32) -> bool {
@@ -210,7 +256,10 @@ impl Split {
 
     fn pressing(&self) -> Option<Action> {
         match self.drag {
-            SidebarDrag::Press { action: Some(a @ Action::Open(Screen::Search)), .. } => Some(a),
+            SidebarDrag::Press {
+                action: Some(a @ Action::Open(Screen::Search)),
+                ..
+            } => Some(a),
             _ => None,
         }
     }
@@ -224,7 +273,9 @@ impl Split {
     }
 
     fn follow_scroll(&mut self, t: &Theme, now: u64) -> bool {
-        let Some((title, bar)) = self.bar_wanted(t) else { return false };
+        let Some((title, bar)) = self.bar_wanted(t) else {
+            return false;
+        };
         self.title.set(title, now);
         self.bar.set(bar, now);
         self.title.moving(now) || self.bar.moving(now)
@@ -236,7 +287,9 @@ impl Split {
             || self.seek.is_some()
             || self.title.moving(now)
             || self.bar.moving(now)
-            || self.row_press.is_some_and(|p| p.changing(now) || p.gone(now))
+            || self
+                .row_press
+                .is_some_and(|p| p.changing(now) || p.gone(now))
             || self.turn.is_some();
         if moving {
             return Some(0);
@@ -279,21 +332,34 @@ impl App {
     /// Compose the left navigation sidebar onto `sp.canvas`.
     pub(super) fn compose_sidebar(&mut self, f: &Fonts, info: &DeviceInfo, now: u64) {
         let desired_active = self.sidebar_active();
-        let searching = self.stack.get(1).is_some_and(|&(s, _, _)| s == Screen::Search);
+        let searching = self
+            .stack
+            .get(1)
+            .is_some_and(|&(s, _, _)| s == Screen::Search);
         let t = self.sidebar_theme();
         let m = t.m;
         let dark = self.state.dark;
         let h = self.h;
         {
             let term = self.term.as_ref();
-            let sp = self.split.as_mut().expect("sidebar composed only in split view");
+            let sp = self
+                .split
+                .as_mut()
+                .expect("sidebar composed only in split view");
             if sp.active != desired_active {
                 sp.active = desired_active;
                 sp.invalidate_frame();
                 sp.row_press = None;
             }
             if sp.frame.is_none() {
-                let cx = Ctx { t: &t, f, info, state: &self.state, term, band: None };
+                let cx = Ctx {
+                    t: &t,
+                    f,
+                    info,
+                    state: &self.state,
+                    term,
+                    band: None,
+                };
                 let frame = pages::home_with_active(&cx, desired_active);
                 sp.height = frame.height(&t);
                 sp.frame = Some(frame);
@@ -306,17 +372,29 @@ impl App {
             }
         }
         let offset = {
-            let sp = self.split.as_ref().expect("sidebar composed only in split view");
+            let sp = self
+                .split
+                .as_ref()
+                .expect("sidebar composed only in split view");
             (sp.scroll + sp.overscroll(h, now)).round()
         };
         let light = self.light_on(Pane::Sidebar, offset);
         let state = &self.state;
         let term = self.term.as_ref();
-        let sp = self.split.as_mut().expect("sidebar composed only in split view");
+        let sp = self
+            .split
+            .as_mut()
+            .expect("sidebar composed only in split view");
         let scroll = sp.scroll;
-        let key = (sp.frame.as_ref().expect("rendered above").title.clone(), dark);
+        let key = (
+            sp.frame.as_ref().expect("rendered above").title.clone(),
+            dark,
+        );
         if sp.titles.as_ref().is_none_or(|(k, _, _)| *k != key) {
-            let (big, small) = (widgets::big_title(&t, f, &key.0), widgets::small_title(&t, f, &key.0, 0));
+            let (big, small) = (
+                widgets::big_title(&t, f, &key.0),
+                widgets::small_title(&t, f, &key.0, 0),
+            );
             sp.titles = Some((key, Blurs::new(big), Blurs::new(small)));
         }
         if let Some(fold) = sp.frame.as_ref().and_then(|fr| fr.fold) {
@@ -329,10 +407,24 @@ impl App {
             let page = &sp.frame.as_ref().expect("rendered above").canvas;
             let (x, y, rw, rh) = row_part(press.rect, page);
             let pressed = t.pressed();
-            let band = Band { rows: (y, y + rh), cols: (x, x + rw) };
-            let cx = Ctx { t: &pressed, f, info, state, term, band: Some(band) };
+            let band = Band {
+                rows: (y, y + rh),
+                cols: (x, x + rw),
+            };
+            let cx = Ctx {
+                t: &pressed,
+                f,
+                info,
+                state,
+                term,
+                band: Some(band),
+            };
             let down = pages::home_with_active(&cx, desired_active).canvas;
-            assert_eq!((down.w, down.h), (page.w, page.h), "a sidebar row held down lays out identically");
+            assert_eq!(
+                (down.w, down.h),
+                (page.w, page.h),
+                "a sidebar row held down lays out identically"
+            );
             sp.row_art = Some((page.crop(x, y, rw, rh), down.crop(x, y, rw, rh)));
         }
 
@@ -347,7 +439,12 @@ impl App {
         let last = (frame.canvas.h as f32 - offset).clamp(first as f32, ch) as usize;
         if first < last {
             let from = offset as i32 + first as i32;
-            out.put_rows(&frame.canvas, from, from + (last - first) as i32, first as i32);
+            out.put_rows(
+                &frame.canvas,
+                from,
+                from + (last - first) as i32,
+                first as i32,
+            );
         }
         out.fill_rect(0.0, 0.0, out.w as f32, first as f32, frame.bg);
         out.fill_rect(0.0, last as f32, out.w as f32, ch - last as f32, frame.bg);
@@ -363,18 +460,36 @@ impl App {
         let (_, big, small) = sp.titles.as_mut().expect("made above");
         if frame.header {
             let level = (1.0 - frame.title_lift(scroll) / m.dp(TITLE_FADE_DP)).clamp(0.0, 1.0);
-            draw_faded(out, big, 0.0, -frame.title_lift(offset), t.pal.text, level, (1.0 - level) * m.dp(TITLE_BLUR_DP));
+            draw_faded(
+                out,
+                big,
+                0.0,
+                -frame.title_lift(offset),
+                t.pal.text,
+                level,
+                (1.0 - level) * m.dp(TITLE_BLUR_DP),
+            );
         }
         // The search bar is marked as a row is while the pane beside the
         // list shows the search it opens.
         if searching {
-            let r = frame.hits.iter().find(|h| h.action == Action::Open(Screen::Search)).expect("the list has its search bar").rect;
+            let r = frame
+                .hits
+                .iter()
+                .find(|h| h.action == Action::Open(Screen::Search))
+                .expect("the list has its search bar")
+                .rect;
             if let Some(r) = frame.shown(r, offset) {
                 widgets::search_bar_active(out, &t, r);
             }
         }
         if let Some(a) = pressing {
-            let r = frame.hits.iter().find(|h| h.action == a).expect("search bar held").rect;
+            let r = frame
+                .hits
+                .iter()
+                .find(|h| h.action == a)
+                .expect("search bar held")
+                .rect;
             if let Some(r) = frame.shown(r, offset) {
                 widgets::search_bar_held(out, &t, r);
             }
@@ -385,7 +500,15 @@ impl App {
         if bar_level > 0.0 {
             widgets::bar_mask(out, &t, &widgets::BAR_MASK[..], frame.bg, bar_level);
         }
-        draw_faded(out, small, 0.0, 0.0, t.pal.text, title_level, (1.0 - title_level) * m.dp(TITLE_BLUR_DP));
+        draw_faded(
+            out,
+            small,
+            0.0,
+            0.0,
+            t.pal.text,
+            title_level,
+            (1.0 - title_level) * m.dp(TITLE_BLUR_DP),
+        );
     }
 
     /// Advance animations and physics on the split sidebar.
@@ -393,7 +516,10 @@ impl App {
         let t = self.sidebar_theme();
         let h = self.h;
         let mut dirty = false;
-        let sp = self.split.as_mut().expect("sidebar tick only in split view");
+        let sp = self
+            .split
+            .as_mut()
+            .expect("sidebar tick only in split view");
         if let Some(p) = sp.row_press {
             if p.gone(now) {
                 sp.row_press = None;
@@ -442,7 +568,10 @@ impl App {
         let mut tap_action = None;
         let mut promoted_edge = None;
         {
-            let sp = self.split.as_mut().expect("sidebar touch only in split view");
+            let sp = self
+                .split
+                .as_mut()
+                .expect("sidebar touch only in split view");
             let pressing_before = sp.pressing();
             let scroll = sp.scroll;
             match ev {
@@ -451,7 +580,13 @@ impl App {
                     sp.tracker.add(now, y);
                     let at_left_edge = can_back && x < edge_w;
                     if at_left_edge && sp.in_motion(now) {
-                        sp.drag = SidebarDrag::Press { x, y, action: None, edge: true, at: now };
+                        sp.drag = SidebarDrag::Press {
+                            x,
+                            y,
+                            action: None,
+                            edge: true,
+                            at: now,
+                        };
                         return fx;
                     }
                     if sp.catch(h, now) {
@@ -462,25 +597,52 @@ impl App {
                     let hit = if sp.bar.on && y < widgets::bar_bottom(&t) {
                         None
                     } else {
-                        sp.frame
-                            .as_ref()
-                            .and_then(|fr| fr.hit(x, y + scroll).filter(|hit| fr.shown(hit.rect, scroll).is_some_and(|r| r.contains(x, y))))
+                        sp.frame.as_ref().and_then(|fr| {
+                            fr.hit(x, y + scroll).filter(|hit| {
+                                fr.shown(hit.rect, scroll).is_some_and(|r| r.contains(x, y))
+                            })
+                        })
                     };
                     let action = hit.map(|h| h.action);
-                    if let Some(hit) = hit.filter(|hit| row_wide(&t, hit.rect) && !matches!(hit.action, Action::Open(Screen::Search))) {
-                        sp.row_press = Some(RowPress { rect: hit.rect, rise: now + ROW_PRESS_DELAY_MS, fall: None });
+                    if let Some(hit) = hit.filter(|hit| {
+                        row_wide(&t, hit.rect)
+                            && !matches!(hit.action, Action::Open(Screen::Search))
+                    }) {
+                        sp.row_press = Some(RowPress {
+                            rect: hit.rect,
+                            rise: now + ROW_PRESS_DELAY_MS,
+                            fall: None,
+                        });
                         sp.row_art = None;
                     }
-                    sp.drag = SidebarDrag::Press { x, y, action, edge: at_left_edge, at: now };
+                    sp.drag = SidebarDrag::Press {
+                        x,
+                        y,
+                        action,
+                        edge: at_left_edge,
+                        at: now,
+                    };
                 }
                 Touch::Move(_, x, y) => match std::mem::replace(&mut sp.drag, SidebarDrag::Idle) {
-                    SidebarDrag::Press { x: x0, y: y0, action, edge, at } => {
+                    SidebarDrag::Press {
+                        x: x0,
+                        y: y0,
+                        action,
+                        edge,
+                        at,
+                    } => {
                         sp.tracker.add(now, y);
                         let (dx, dy) = (x - x0, y - y0);
                         if edge && dx.abs() > slop && dx.abs() > dy.abs() {
                             sp.let_row_go(now);
                             sp.touch_sidebar = false;
-                            promoted_edge = Some(Drag::Edge { start: x0, from_left: true, armed: false, x, cy: y0 - m.dp(CUE_LIFT_DP) });
+                            promoted_edge = Some(Drag::Edge {
+                                start: x0,
+                                from_left: true,
+                                armed: false,
+                                x,
+                                cy: y0 - m.dp(CUE_LIFT_DP),
+                            });
                         } else if dy.abs() > slop {
                             if !sp.catch(h, now) {
                                 sp.drag_by(h, y0 - y);
@@ -491,7 +653,13 @@ impl App {
                             }
                             self.dirty = true;
                         } else {
-                            sp.drag = SidebarDrag::Press { x: x0, y: y0, action, edge, at };
+                            sp.drag = SidebarDrag::Press {
+                                x: x0,
+                                y: y0,
+                                action,
+                                edge,
+                                at,
+                            };
                         }
                     }
                     SidebarDrag::Scroll { last } => {
@@ -504,7 +672,9 @@ impl App {
                     SidebarDrag::Idle => {}
                 },
                 Touch::Up(_) => match std::mem::replace(&mut sp.drag, SidebarDrag::Idle) {
-                    SidebarDrag::Press { action: Some(a), .. } => {
+                    SidebarDrag::Press {
+                        action: Some(a), ..
+                    } => {
                         if let Some(p) = &mut sp.row_press {
                             p.lift(now);
                             self.dirty = true;
@@ -513,13 +683,19 @@ impl App {
                     }
                     SidebarDrag::Press { .. } => {}
                     SidebarDrag::Scroll { .. } if sp.pull != 0.0 => {
-                        sp.bounce = Some(Spring::new(now, motion::rubber(sp.pull, h as f32), 0.0, 0.4));
+                        sp.bounce = Some(Spring::new(
+                            now,
+                            motion::rubber(sp.pull, h as f32),
+                            0.0,
+                            0.4,
+                        ));
                         sp.pull = 0.0;
                         self.dirty = true;
                     }
                     SidebarDrag::Scroll { .. } => {
                         let speed = -sp.tracker.velocity(now);
-                        let folding = |s: f32| sp.frame.as_ref().is_some_and(|fr| fr.settle(s) != s);
+                        let folding =
+                            |s: f32| sp.frame.as_ref().is_some_and(|fr| fr.settle(s) != s);
                         let glide = (speed.abs() >= m.dp(MIN_FLING_DP)).then(|| {
                             let speed = speed.clamp(-m.dp(MAX_FLING_DP), m.dp(MAX_FLING_DP));
                             Fling::new(now, scroll, speed, self.px_per_dp * 160.0)
@@ -625,19 +801,54 @@ mod tests {
             app.touch(Touch::Down(0, x, y), &f, 0);
             app.touch(Touch::Up(0), &f, 0)
         };
-        let files = app.split.as_ref().unwrap().frame.as_ref().unwrap().hits.iter()
-            .find(|h| h.action == Action::Open(Screen::Files)).unwrap().rect.centre();
+        let files = app
+            .split
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Files))
+            .unwrap()
+            .rect
+            .centre();
         tap(&mut app, files.0, files.1);
         assert_eq!(app.screen(), Screen::Files);
-        app.set_files("/sdcard".into(), Ok(vec![entry("DCIM", folder(2)), entry("a.zip", FileKind::File)]), LISTED);
+        app.set_files(
+            "/sdcard".into(),
+            Ok(vec![
+                entry("DCIM", folder(2)),
+                entry("a.zip", FileKind::File),
+            ]),
+            LISTED,
+        );
         app.frame(&f, &i);
         let more = widgets::button_rect(&app.theme(), 1).centre();
         tap(&mut app, sw + more.0, more.1);
-        assert!(app.state.folder_menu, "the pane's second round button opens the list");
+        assert!(
+            app.state.folder_menu,
+            "the pane's second round button opens the list"
+        );
         let pane = TW as f32 - sw;
-        let choices: Vec<Hit> = app.frame(&f, &i).menu.as_ref().expect("the list is open").hits.clone();
-        assert_eq!(choices.iter().map(|h| h.action).collect::<Vec<_>>(), [Action::TickEntries, Action::NewFolder, Action::NewFile]);
-        assert!(choices.iter().all(|h| h.rect.x > 0.0 && h.rect.x + h.rect.w < pane), "within the pane: {choices:?}");
+        let choices: Vec<Hit> = app
+            .frame(&f, &i)
+            .menu
+            .as_ref()
+            .expect("the list is open")
+            .hits
+            .clone();
+        assert_eq!(
+            choices.iter().map(|h| h.action).collect::<Vec<_>>(),
+            [Action::TickEntries, Action::NewFolder, Action::NewFile]
+        );
+        assert!(
+            choices
+                .iter()
+                .all(|h| h.rect.x > 0.0 && h.rect.x + h.rect.w < pane),
+            "within the pane: {choices:?}"
+        );
         let sidebar = (sw / 2.0, TH as f32 - 4.0);
         app.touch(Touch::Down(0, sidebar.0, sidebar.1), &f, 100);
         assert!(!app.state.folder_menu, "a finger on the sidebar closes it");
@@ -646,7 +857,11 @@ mod tests {
         app.frame(&f, &i);
         let new_folder = choices[1].rect.centre();
         tap(&mut app, sw + new_folder.0, new_folder.1);
-        assert_eq!((app.screen(), app.sidebar_active()), (Screen::NewFolder, Some(Screen::Files)), "a choice answers where the pane shows it");
+        assert_eq!(
+            (app.screen(), app.sidebar_active()),
+            (Screen::NewFolder, Some(Screen::Files)),
+            "a choice answers where the pane shows it"
+        );
     }
 
     #[test]
@@ -679,8 +894,18 @@ mod tests {
 
         // Open nested ScreenOff inside Settings: now Back is shown and pops to Settings.
         let sw = crate::theme::sidebar_width(TW, TPPD) as f32;
-        let off_rect = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::ScreenOff)).unwrap().rect;
-        app.touch(Touch::Down(0, sw + off_rect.centre().0, off_rect.centre().1), &f, 300);
+        let off_rect = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::ScreenOff))
+            .unwrap()
+            .rect;
+        app.touch(
+            Touch::Down(0, sw + off_rect.centre().0, off_rect.centre().1),
+            &f,
+            300,
+        );
         app.touch(Touch::Up(0), &f, 320);
         assert_eq!(app.screen(), Screen::ScreenOff);
         assert_eq!(app.sidebar_active(), Some(Screen::Settings));
@@ -706,7 +931,14 @@ mod tests {
         assert_eq!(app.frame(&f, &i).canvas.w, TW);
 
         // Skip transitions to split view [Home, About].
-        let skip = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Skip).unwrap().rect.centre();
+        let skip = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Skip)
+            .unwrap()
+            .rect
+            .centre();
         app.touch(Touch::Down(0, skip.0, skip.1), &f, 100);
         app.touch(Touch::Up(0), &f, 120);
         assert!(app.split_active());
@@ -745,7 +977,11 @@ mod tests {
             .centre();
         app.touch(Touch::Down(0, reboot.0, reboot.1), &f, 100);
         app.touch(Touch::Up(0), &f, 120);
-        assert_eq!(app.screen(), Screen::Installing, "active install stays put when sidebar tapped");
+        assert_eq!(
+            app.screen(),
+            Screen::Installing,
+            "active install stays put when sidebar tapped"
+        );
     }
 
     #[test]
@@ -791,7 +1027,14 @@ mod tests {
 
         let sw = crate::theme::sidebar_width(TW, TPPD) as f32;
         app.compose(&mut out, &f, &i, "12:00", 200);
-        let close = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::CloseSearch).unwrap().rect.centre();
+        let close = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::CloseSearch)
+            .unwrap()
+            .rect
+            .centre();
         app.touch(Touch::Down(0, sw + close.0, close.1), &f, 300);
         app.touch(Touch::Up(0), &f, 320);
         assert_eq!(app.screen(), Screen::Wipe);
@@ -825,7 +1068,14 @@ mod tests {
 
         let sw = crate::theme::sidebar_width(TW, TPPD);
         let dw = TW - sw;
-        let off = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::ScreenOff)).unwrap().rect.centre();
+        let off = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::ScreenOff))
+            .unwrap()
+            .rect
+            .centre();
         app.touch(Touch::Down(0, sw as f32 + off.0, off.1), &f, 1000);
         app.touch(Touch::Up(0), &f, 1020);
         app.compose(&mut out, &f, &i, "12:00", 1000);
@@ -838,8 +1088,15 @@ mod tests {
         let front = ((x / 1000.0) * dw as f32).round() as u32;
         let at = |c: &Canvas, x: u32, y: u32| c.data[((y * TW + x) * 4) as usize];
         let y = TH - 3;
-        assert!(at(&mid, sw + front - 5, y) < at(&settled, sw + 5, y), "behind pane is dimmed left of front edge");
-        assert_eq!(at(&mid, sw + front + 5, y), at(&settled, sw + 5, y), "square leading corner does not clip behind divider");
+        assert!(
+            at(&mid, sw + front - 5, y) < at(&settled, sw + 5, y),
+            "behind pane is dimmed left of front edge"
+        );
+        assert_eq!(
+            at(&mid, sw + front + 5, y),
+            at(&settled, sw + 5, y),
+            "square leading corner does not clip behind divider"
+        );
     }
 
     #[test]
@@ -868,7 +1125,14 @@ mod tests {
 
         let sw = crate::theme::sidebar_width(TW, TPPD) as f32;
         let open_screen_off = |app: &mut App, out: &mut Canvas, at: u64| {
-            let off = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Open(Screen::ScreenOff)).unwrap().rect.centre();
+            let off = app
+                .frame(&f, &i)
+                .hits
+                .iter()
+                .find(|h| h.action == Action::Open(Screen::ScreenOff))
+                .unwrap()
+                .rect
+                .centre();
             app.touch(Touch::Down(0, sw + off.0, off.1), &f, at);
             app.touch(Touch::Up(0), &f, at + 20);
             app.compose(out, &f, &i, "12:00", at + 3000);
@@ -888,13 +1152,25 @@ mod tests {
         app.touch(Touch::Down(0, 10.0, 1000.0), &f, 4100);
         app.touch(Touch::Move(0, 90.0, 1005.0), &f, 4110);
         app.touch(Touch::Move(0, 320.0, 1010.0), &f, 4120);
-        let Drag::Edge { from_left: true, armed: true, cy, .. } = app.drag else {
+        let Drag::Edge {
+            from_left: true,
+            armed: true,
+            cy,
+            ..
+        } = app.drag
+        else {
             panic!("expected armed left-edge drag");
         };
         app.compose(&mut out, &f, &i, "12:00", 4120);
         let bg = app.full_theme().pal.bg.r;
-        assert!(grey_at(&out, 8.0, cy) < bg - 100, "cue painted at physical left edge");
-        assert!(grey_at(&out, sw + 8.0, cy).abs_diff(bg) <= 1, "no cue at center divider");
+        assert!(
+            grey_at(&out, 8.0, cy) < bg - 100,
+            "cue painted at physical left edge"
+        );
+        assert!(
+            grey_at(&out, sw + 8.0, cy).abs_diff(bg) <= 1,
+            "no cue at center divider"
+        );
         app.touch(Touch::Up(0), &f, 4130);
         app.compose(&mut out, &f, &i, "12:00", 7000);
         assert_eq!(app.screen(), Screen::Settings);
@@ -905,12 +1181,24 @@ mod tests {
         app.touch(Touch::Down(0, right_x, 1000.0), &f, 12000);
         app.touch(Touch::Move(0, right_x - 80.0, 1005.0), &f, 12010);
         app.touch(Touch::Move(0, right_x - 310.0, 1010.0), &f, 12020);
-        let Drag::Edge { from_left: false, armed: true, cy, .. } = app.drag else {
+        let Drag::Edge {
+            from_left: false,
+            armed: true,
+            cy,
+            ..
+        } = app.drag
+        else {
             panic!("expected armed right-edge drag");
         };
         app.compose(&mut out, &f, &i, "12:00", 12020);
-        assert!(grey_at(&out, right_x, cy) < bg - 100, "cue painted at physical right edge");
-        assert!(grey_at(&out, 8.0, cy).abs_diff(bg) <= 1, "no cue at physical left edge");
+        assert!(
+            grey_at(&out, right_x, cy) < bg - 100,
+            "cue painted at physical right edge"
+        );
+        assert!(
+            grey_at(&out, 8.0, cy).abs_diff(bg) <= 1,
+            "no cue at physical left edge"
+        );
         app.touch(Touch::Up(0), &f, 12030);
         app.compose(&mut out, &f, &i, "12:00", 15000);
         assert_eq!(app.screen(), Screen::Settings);
@@ -971,7 +1259,14 @@ mod tests {
         assert_eq!(app.screen(), Screen::Search);
         app.compose(&mut out, &f, &i, "12:00", 4000);
 
-        let close = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::CloseSearch).unwrap().rect.centre();
+        let close = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::CloseSearch)
+            .unwrap()
+            .rect
+            .centre();
         app.touch(Touch::Down(0, sw as f32 + close.0, close.1), &f, 4100);
         app.touch(Touch::Up(0), &f, 4120);
         assert_eq!(app.screen(), Screen::Settings);
@@ -991,19 +1286,30 @@ mod tests {
         press(&mut app, Key::VolumeDown, 100);
         assert!(app.keys);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
-        assert!(app.light(0.0).is_none(), "detail pane stays unlit while focus is on sidebar");
+        assert!(
+            app.light(0.0).is_none(),
+            "detail pane stays unlit while focus is on sidebar"
+        );
         app.compose(&mut out, &f, &i, "12:00", 120);
 
         // Step down Sidebar to its last item (Reboot); verify off-screen scroll behavior as well.
         for ms in 1..=30u64 {
             press(&mut app, Key::VolumeDown, 120 + ms * 10);
-            if app.focus_pane() == Pane::Sidebar && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot))) {
+            if app.focus_pane() == Pane::Sidebar
+                && app.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot)))
+            {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Reboot)))
+        );
         app.tick(3000);
         let tb_scroll = app.split.as_ref().unwrap().scroll;
 
@@ -1016,13 +1322,19 @@ mod tests {
             press(&mut app, Key::VolumeDown, 3150);
         }
         assert_eq!(app.focus_pane(), Pane::Detail);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Specs))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Specs)))
+        );
         assert!(app.light_on(Pane::Sidebar, tb_scroll).is_none());
         assert!(app.light(app.top().1).is_some());
 
         press(&mut app, Key::VolumeUp, 3200);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Reboot)))
+        );
 
         // Navigate back up to Settings in Sidebar and activate it with Power.
         for ms in 1..=20u64 {
@@ -1031,7 +1343,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Settings))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Settings)))
+        );
         assert!(app.key(Key::Power, 4000).is_empty());
         assert_eq!(app.screen(), Screen::About, "power triggers on key_up");
         app.key_up(Key::Power, 4020);
@@ -1049,7 +1364,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::ScreenOff))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::ScreenOff)))
+        );
         press(&mut app, Key::Power, 6300);
         assert_eq!(app.screen(), Screen::ScreenOff);
         assert_eq!(app.focus_pane(), Pane::Detail);
@@ -1066,13 +1384,19 @@ mod tests {
         app.key(Key::Back, 8200);
         assert_eq!(app.screen(), Screen::Settings);
         assert_eq!(app.focus_pane(), Pane::Detail);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::ScreenOff))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::ScreenOff)))
+        );
         app.compose(&mut out, &f, &i, "12:00", 8250);
 
         app.key(Key::Back, 8300);
         assert_eq!(app.screen(), Screen::Settings);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Settings))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Settings)))
+        );
 
         // Opening Search from Sidebar with Power and closing via Key::Back returns focus to Sidebar.
         for ms in 1..=20u64 {
@@ -1081,7 +1405,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
         press(&mut app, Key::Power, 8600);
         assert_eq!(app.screen(), Screen::Search);
         assert_eq!(app.focus_pane(), Pane::Detail);
@@ -1099,16 +1426,27 @@ mod tests {
         short.compose(&mut short_out, &f, &i, "12:00", 0);
         for ms in 1..=30u64 {
             press(&mut short, Key::VolumeDown, ms * 10);
-            if short.focus_pane() == Pane::Sidebar && short.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot))) {
+            if short.focus_pane() == Pane::Sidebar
+                && short.lit().map(|s| s.stop) == Some(Stop::Hit(Action::Open(Screen::Reboot)))
+            {
                 break;
             }
         }
         short.tick(3000);
-        assert_eq!(lit(&mut short, &f, &i), Some(Stop::Hit(Action::Open(Screen::Reboot))));
+        assert_eq!(
+            lit(&mut short, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Reboot)))
+        );
         let reboot = short.lit().unwrap();
         let scroll = short.split.as_ref().unwrap().scroll;
-        assert!(scroll > 0.0, "short split sidebar scrolled to reveal Reboot");
-        assert!(short.shows_on(Pane::Sidebar, &reboot, scroll), "Reboot shown in sidebar viewport");
+        assert!(
+            scroll > 0.0,
+            "short split sidebar scrolled to reveal Reboot"
+        );
+        assert!(
+            short.shows_on(Pane::Sidebar, &reboot, scroll),
+            "Reboot shown in sidebar viewport"
+        );
     }
 
     #[test]
@@ -1122,7 +1460,10 @@ mod tests {
         app.touchscreen_missing();
         assert!(app.keys);
         assert_eq!(app.focus_pane(), Pane::Sidebar);
-        assert_eq!(lit(&mut app, &f, &i), Some(Stop::Hit(Action::Open(Screen::Search))));
+        assert_eq!(
+            lit(&mut app, &f, &i),
+            Some(Stop::Hit(Action::Open(Screen::Search)))
+        );
         assert!(app.light_on(Pane::Sidebar, 0.0).is_some());
 
         // Holding Power on a Sidebar row strengthens the focus light and acts on release.
@@ -1131,7 +1472,10 @@ mod tests {
         assert_eq!(about_spot, Some(Stop::Hit(Action::Open(Screen::About))));
         app.key(Key::Power, 200);
         app.tick(200 + CHORD_MS);
-        assert_eq!(app.light_on(Pane::Sidebar, 0.0).map(|l| l.3.a), Some(LIGHT_HELD_ALPHA));
+        assert_eq!(
+            app.light_on(Pane::Sidebar, 0.0).map(|l| l.3.a),
+            Some(LIGHT_HELD_ALPHA)
+        );
         app.key_up(Key::Power, 400);
         assert_eq!(app.screen(), Screen::About);
         assert_eq!(app.focus_pane(), Pane::Detail);
@@ -1175,7 +1519,14 @@ mod tests {
         app.compose(&mut out, &f, &i, "12:00", 0);
         let decrypt = shot(&out);
 
-        let skip = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Skip).unwrap().rect.centre();
+        let skip = app
+            .frame(&f, &i)
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Skip)
+            .unwrap()
+            .rect
+            .centre();
         app.touch(Touch::Down(0, skip.0, skip.1), &f, 1000);
         app.touch(Touch::Up(0), &f, 1020);
         assert!(app.split_active());
@@ -1196,9 +1547,19 @@ mod tests {
         let (x, _) = Spring::new(0, -1000.0, 0.0, BACK_PERIOD).at(60);
         let front = ((1.0 + x / 1000.0) * TW as f32).round() as u32;
         let at = |c: &Canvas, x: u32, y: u32| c.data[((y * TW + x) * 4) as usize];
-        assert!(at(&mid, 5, TH / 2) < at(&settled, 5, TH / 2), "split view is dimmed under sliding decrypt page");
-        assert_eq!(at(&mid, front + 5, TH / 2), at(&decrypt, 5, TH / 2), "outgoing decrypt edge slides over split view");
-        assert!(at(&mid, front + 5, TH - 3) < at(&decrypt, 5, TH - 3), "rounded fullscreen corner reveals dimmed split view behind");
+        assert!(
+            at(&mid, 5, TH / 2) < at(&settled, 5, TH / 2),
+            "split view is dimmed under sliding decrypt page"
+        );
+        assert_eq!(
+            at(&mid, front + 5, TH / 2),
+            at(&decrypt, 5, TH / 2),
+            "outgoing decrypt edge slides over split view"
+        );
+        assert!(
+            at(&mid, front + 5, TH - 3) < at(&decrypt, 5, TH - 3),
+            "rounded fullscreen corner reveals dimmed split view behind"
+        );
     }
 
     #[test]
@@ -1217,9 +1578,21 @@ mod tests {
             let bg = app.full_theme().pal.bg;
             // Rows of the field between the status bar and the cards.
             for y in [TH / 4, TH / 3] {
-                assert_eq!(at(&out, sw - 1, y), [bg.r, bg.g, bg.b], "the sidebar's edge is the page colour");
-                assert_eq!(at(&out, sw, y), [bg.r, bg.g, bg.b], "the field starts from it");
-                assert_ne!(at(&out, TW - 8, y), [bg.r, bg.g, bg.b], "and shows across the pane");
+                assert_eq!(
+                    at(&out, sw - 1, y),
+                    [bg.r, bg.g, bg.b],
+                    "the sidebar's edge is the page colour"
+                );
+                assert_eq!(
+                    at(&out, sw, y),
+                    [bg.r, bg.g, bg.b],
+                    "the field starts from it"
+                );
+                assert_ne!(
+                    at(&out, TW - 8, y),
+                    [bg.r, bg.g, bg.b],
+                    "and shows across the pane"
+                );
             }
         }
     }
@@ -1230,7 +1603,18 @@ mod tests {
         let mut app = App::new(Screen::Home, TW, TH, TPPD);
         let mut out = Canvas::new(TW, TH);
         app.compose(&mut out, &f, &i, "12:00", 0);
-        let bar = app.split.as_ref().unwrap().frame.as_ref().unwrap().hits.iter().find(|h| h.action == Action::Open(Screen::Search)).unwrap().rect;
+        let bar = app
+            .split
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|h| h.action == Action::Open(Screen::Search))
+            .unwrap()
+            .rect;
         // Past the bar's words, where only the bar itself is drawn.
         let (x, y) = (bar.x + bar.w - bar.h, bar.centre().1);
         let blue = |c: &Canvas| {
@@ -1288,10 +1672,21 @@ mod tests {
         let sw = crate::theme::sidebar_width(TW, TPPD) as f32;
         let row = |app: &App, screen| {
             let hits = &app.split.as_ref().unwrap().frame.as_ref().unwrap().hits;
-            hits.iter().find(|h| h.action == Action::Open(screen)).unwrap().rect.centre()
+            hits.iter()
+                .find(|h| h.action == Action::Open(screen))
+                .unwrap()
+                .rect
+                .centre()
         };
         let key = |app: &mut App, ch| {
-            let (x, y) = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Type(Cap::Char(ch))).unwrap().rect.centre();
+            let (x, y) = app
+                .frame(&f, &i)
+                .hits
+                .iter()
+                .find(|h| h.action == Action::Type(Cap::Char(ch)))
+                .unwrap()
+                .rect
+                .centre();
             (x + sw, y)
         };
 

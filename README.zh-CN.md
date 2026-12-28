@@ -166,17 +166,15 @@ cargo build --release -p skyward-pack
 RUSTFLAGS="-C target-feature=+crt-static" cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 ```
 
-读取 NTFS U 盘时，若手机内核没有 NTFS 驱动，可在 Linux/WSL 构建静态 NTFS-3G：
+打包器已内置 `crates/skyward-pack/assets/ntfs3g/` 中的静态 ARM64 NTFS-3G、
+许可证和对应源码。设备配置在 `[recovery]` 下设置 `ntfs3g = true` 即可打包；
+K50U（`diting`）、MIX 2S（`polaris`）、小米 6X（`wayne`）和 Note 3（`jason`）已启用。
+重新克隆后正常编译 `skyward-pack` 就能打包，无需单独编译 NTFS-3G。
+其他机型默认关闭，可按需开启。
 
-```sh
-sudo apt-get install -y make autoconf automake libtool pkg-config libgcrypt20-dev patch python3
-bash tools/build-ntfs3g.sh
-```
-
-脚本使用 `ANDROID_NDK_HOME`，下载并校验固定版本源码，生成 `target/ntfs3g`。
-在下方打包命令中增加 `--ntfs3g target/ntfs3g` 即可包含读取程序、许可证及对应源码。
-GitHub Actions 构建默认包含它。NTFS 以只读方式打开，不修复卷；
-数据分区无法读取时，不会改为显示 Ventoy 的 `VTOYEFI` 引导分区。
+`--ntfs3g <目录>` 仍可用来指定外部工具包，例如 `tools/build-ntfs3g.sh` 的产物。
+NTFS 仍以只读方式挂载，不修复卷；数据分区无法读取时，不会改为显示 Ventoy 的
+`VTOYEFI` 引导分区。
 
 部分 ROM 的安装脚本还需要 `awk`，较旧的原厂 Toybox 可能未包含它。
 打包器已从 `crates/skyward-pack/assets/awk/` 内嵌验证过的静态 ARM64

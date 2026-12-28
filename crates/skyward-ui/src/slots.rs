@@ -26,7 +26,18 @@ pub struct Slots {
 impl Slots {
     /// As many slots as the panel has, no finger in any.
     pub fn new(count: usize) -> Slots {
-        Slots { slots: vec![Slot { contact: -1, told: -1, at: (0, 0), moved: false }; count], current: 0 }
+        Slots {
+            slots: vec![
+                Slot {
+                    contact: -1,
+                    told: -1,
+                    at: (0, 0),
+                    moved: false
+                };
+                count
+            ],
+            current: 0,
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -35,7 +46,11 @@ impl Slots {
 
     /// The values arriving from now on belong to `slot`.
     pub fn select(&mut self, slot: usize) {
-        assert!(slot < self.slots.len(), "the panel has {} slots, not a slot {slot}", self.slots.len());
+        assert!(
+            slot < self.slots.len(),
+            "the panel has {} slots, not a slot {slot}",
+            self.slots.len()
+        );
         self.current = slot;
     }
 
@@ -80,7 +95,10 @@ impl Slots {
     /// lift and another land.
     pub fn report(&mut self, place: impl Fn(i32, i32) -> (f32, f32)) -> Vec<Touch> {
         let lifted = |slot: &Slot| slot.told >= 0 && slot.told != slot.contact;
-        let mut out: Vec<Touch> = (0..self.slots.len()).filter(|&k| lifted(&self.slots[k])).map(|k| Touch::Up(k as u32)).collect();
+        let mut out: Vec<Touch> = (0..self.slots.len())
+            .filter(|&k| lifted(&self.slots[k]))
+            .map(|k| Touch::Up(k as u32))
+            .collect();
         for (k, slot) in self.slots.iter_mut().enumerate() {
             let (x, y) = place(slot.at.0, slot.at.1);
             if slot.contact >= 0 && slot.told != slot.contact {
@@ -128,20 +146,31 @@ mod tests {
         slots.contact(42);
         slots.x(800);
         slots.y(640);
-        assert_eq!(slots.report(halved), [Touch::Down(1, 400.0, 320.0)], "a finger at rest is not told again");
+        assert_eq!(
+            slots.report(halved),
+            [Touch::Down(1, 400.0, 320.0)],
+            "a finger at rest is not told again"
+        );
         // Both move in one report.
         slots.select(0);
         slots.x(204);
         slots.select(1);
         slots.y(644);
-        assert_eq!(slots.report(halved), [Touch::Move(0, 102.0, 300.0), Touch::Move(1, 400.0, 322.0)]);
+        assert_eq!(
+            slots.report(halved),
+            [Touch::Move(0, 102.0, 300.0), Touch::Move(1, 400.0, 322.0)]
+        );
         // The first lifts, the second stays.
         slots.select(0);
         slots.contact(-1);
         assert_eq!(slots.report(halved), [Touch::Up(0)]);
         // The first comes down again, in the slot left free, where it lifted.
         slots.contact(43);
-        assert_eq!(slots.report(halved), [Touch::Down(0, 102.0, 300.0)], "a slot keeps the place its last finger left");
+        assert_eq!(
+            slots.report(halved),
+            [Touch::Down(0, 102.0, 300.0)],
+            "a slot keeps the place its last finger left"
+        );
         slots.select(1);
         slots.contact(-1);
         slots.select(0);
@@ -164,7 +193,10 @@ mod tests {
         slots.y(60);
         slots.select(2);
         slots.contact(-1);
-        assert_eq!(slots.report(halved), [Touch::Up(2), Touch::Down(0, 20.0, 30.0)]);
+        assert_eq!(
+            slots.report(halved),
+            [Touch::Up(2), Touch::Down(0, 20.0, 30.0)]
+        );
     }
 
     #[test]
@@ -177,7 +209,10 @@ mod tests {
         slots.contact(-1);
         slots.contact(6);
         slots.x(90);
-        assert_eq!(slots.report(halved), [Touch::Up(0), Touch::Down(0, 45.0, 5.0)]);
+        assert_eq!(
+            slots.report(halved),
+            [Touch::Up(0), Touch::Down(0, 45.0, 5.0)]
+        );
     }
 
     #[test]
@@ -194,9 +229,20 @@ mod tests {
         // Events were dropped: the first finger lifted, the second moved,
         // and a third landed.
         slots.restore(2, &[-1, 2, 3], &[10, 36, 50], &[20, 40, 60]);
-        assert_eq!(slots.report(halved), [Touch::Up(0), Touch::Move(1, 18.0, 20.0), Touch::Down(2, 25.0, 30.0)]);
+        assert_eq!(
+            slots.report(halved),
+            [
+                Touch::Up(0),
+                Touch::Move(1, 18.0, 20.0),
+                Touch::Down(2, 25.0, 30.0)
+            ]
+        );
         assert_eq!(slots.at(2), (50, 60));
-        assert_eq!(slots.lift_all(), [Touch::Up(1), Touch::Up(2)], "a panel gone lifts the fingers it followed");
+        assert_eq!(
+            slots.lift_all(),
+            [Touch::Up(1), Touch::Up(2)],
+            "a panel gone lifts the fingers it followed"
+        );
         assert!(slots.lift_all().is_empty());
     }
 }

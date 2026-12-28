@@ -4,7 +4,7 @@
 //! what it says is fixed between them and cannot be forged outside: it
 //! carries a signature only they can make.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 /// The only layout written so far.
 const LATEST: u8 = 0;
@@ -45,7 +45,10 @@ impl Token {
     /// Keymaster 3 takes the original packed hw_auth_token_t in a byte
     /// parameter: IDs are native endian, type and timestamp network endian.
     pub fn packed(&self) -> Result<Vec<u8>> {
-        anyhow::ensure!(self.mac.len() == MAC_BYTES, "authentication token MAC must be {MAC_BYTES} bytes");
+        anyhow::ensure!(
+            self.mac.len() == MAC_BYTES,
+            "authentication token MAC must be {MAC_BYTES} bytes"
+        );
         let mut raw = vec![LATEST];
         raw.extend_from_slice(&self.challenge.to_le_bytes());
         raw.extend_from_slice(&self.user.to_le_bytes());
@@ -62,10 +65,16 @@ impl Token {
     /// phone agree on them whatever they are built for.
     pub fn of(raw: &[u8]) -> Result<Token> {
         if raw.len() != BYTES {
-            bail!("the secure world's note is {} bytes, and {BYTES} is the length of one", raw.len());
+            bail!(
+                "the secure world's note is {} bytes, and {BYTES} is the length of one",
+                raw.len()
+            );
         }
         if raw[0] != LATEST {
-            bail!("the secure world's note is written in layout {}, and Skyward reads layout {LATEST}", raw[0]);
+            bail!(
+                "the secure world's note is written in layout {}, and Skyward reads layout {LATEST}",
+                raw[0]
+            );
         }
         let own = |at: usize| i64::from_le_bytes(raw[at..at + 8].try_into().expect("eight bytes"));
         Ok(Token {
@@ -100,10 +109,16 @@ mod tests {
         assert_eq!(raw.len(), BYTES);
         let token = Token::of(&raw).unwrap();
         assert_eq!(token.challenge, 7);
-        assert_eq!(token.user as u64, 0x253c_22c3_acbb_a741, "the secure world's own user, as it wrote it");
+        assert_eq!(
+            token.user as u64, 0x253c_22c3_acbb_a741,
+            "the secure world's own user, as it wrote it"
+        );
         assert_eq!(token.authenticator, 9);
         assert_eq!(token.kind, 1);
-        assert_eq!(token.when, 1_700_000_000, "the time, in the order the network uses");
+        assert_eq!(
+            token.when, 1_700_000_000,
+            "the time, in the order the network uses"
+        );
         assert_eq!(token.mac, vec![0xAB; MAC_BYTES]);
     }
 

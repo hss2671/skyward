@@ -55,8 +55,14 @@ pub struct LowCharge {
 /// write an image or Skyward's own build, or to restore a backup. A charger
 /// is in while the battery charges, is full, or is held from charging.
 pub fn low_charge(battery: &Battery) -> Option<LowCharge> {
-    let charging = matches!(battery.charge, Charge::Charging | Charge::Full | Charge::NotCharging);
-    (battery.level < least_charge(charging)).then_some(LowCharge { level: battery.level, charging })
+    let charging = matches!(
+        battery.charge,
+        Charge::Charging | Charge::Full | Charge::NotCharging
+    );
+    (battery.level < least_charge(charging)).then_some(LowCharge {
+        level: battery.level,
+        charging,
+    })
 }
 
 /// The charge the battery holds now, where it is too little; while no
@@ -97,16 +103,23 @@ pub enum Event {
     Waiting,
     /// A package of this many bytes is being looked at: one the computer
     /// started sending, or a file on the phone.
-    Checking { size: u64 },
+    Checking {
+        size: u64,
+    },
     /// An update package passed the checks and waits for
     /// [`Command::Install`] before anything is written: the version it
     /// brings, and whether all user data is to be erased before that
     /// system starts. One that erases always waits, and so does one from a
     /// file on the phone, which a single tap picks.
-    Ready { version: Option<String>, wipe: bool },
+    Ready {
+        version: Option<String>,
+        wipe: bool,
+    },
     /// An update package passed the checks and is being installed; the
     /// version it brings.
-    Installing { version: Option<String> },
+    Installing {
+        version: Option<String>,
+    },
     /// Super has no room to keep the running system beside the new one, so
     /// the update writes over it: until it finishes, the phone may not
     /// start.
@@ -115,7 +128,11 @@ pub enum Event {
     /// the bytes it takes in a partition, and the partitions of this phone
     /// it can go to, those the image points to first, each with the room it
     /// has for the image.
-    Image { kind: ImageKind, size: u64, partitions: Vec<Candidate> },
+    Image {
+        kind: ImageKind,
+        size: u64,
+        partitions: Vec<Candidate>,
+    },
     /// A zip that installs itself by running the script inside it, held
     /// until [`Command::Install`]: a script may write over any partition,
     /// so it always waits.
@@ -123,7 +140,11 @@ pub enum Event {
     /// A system to install beside the installed one, held until
     /// [`Command::InstallSystem`] says how much room its root takes: its
     /// name, its version, and the sizes there is room for, the least first.
-    System { name: String, version: String, sizes: Vec<u64> },
+    System {
+        name: String,
+        version: String,
+        sizes: Vec<u64>,
+    },
     /// The install script has started.
     Running,
     /// A line the install script shows.
@@ -162,7 +183,11 @@ pub enum Stage {
     /// so far.
     Writing { done: u64, total: u64 },
     /// It reads back what it wrote, one partition after another.
-    Verifying { index: usize, count: usize, partition: String },
+    Verifying {
+        index: usize,
+        count: usize,
+        partition: String,
+    },
     /// It runs the package's own last steps and switches slots.
     Finishing,
     /// The logical partition an image goes to is made as large as the
@@ -191,15 +216,25 @@ pub enum Stage {
 pub enum Outcome {
     /// The update is in `slot`, which starts next; `wipe` when all user data
     /// is to be erased before it does.
-    Installed { slot: Slot, wipe: bool },
+    Installed {
+        slot: Slot,
+        wipe: bool,
+    },
     /// The image is in the partition of these slots; of none, where the
     /// phone has the partition once.
-    Flashed { partition: String, slots: Vec<Slot> },
+    Flashed {
+        partition: String,
+        slots: Vec<Slot>,
+    },
     /// The install script ran to its end; `wipe_cache` when it asked for
     /// the cache partition to be erased after.
-    Ran { wipe_cache: bool },
+    Ran {
+        wipe_cache: bool,
+    },
     /// The system of this name is installed beside the installed one.
-    SystemInstalled { name: String },
+    SystemInstalled {
+        name: String,
+    },
     /// Stopped before anything was written.
     Cancelled,
     /// Not installed, for this reason; nothing was written.

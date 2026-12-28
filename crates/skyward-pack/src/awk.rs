@@ -1,6 +1,6 @@
 //! Optional AWK in the ramdisk, available after installed partitions detach.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use skyward_bootimg::Ramdisk;
 use skyward_config::ramdisk as paths;
 use std::path::Path;
@@ -20,8 +20,10 @@ pub fn install_selected(rd: &mut Ramdisk, enabled: bool, bundle: Option<&Path>) 
 }
 
 pub fn install(rd: &mut Ramdisk, bundle: &Path) -> Result<()> {
-    let read = |name: &str| std::fs::read(bundle.join(name))
-        .with_context(|| format!("read AWK bundle {}", bundle.join(name).display()));
+    let read = |name: &str| {
+        std::fs::read(bundle.join(name))
+            .with_context(|| format!("read AWK bundle {}", bundle.join(name).display()))
+    };
     // Read and validate the complete bundle before changing the archive.
     let binary = read("awk")?;
     let license = read("LICENSE")?;
@@ -31,14 +33,21 @@ pub fn install(rd: &mut Ramdisk, bundle: &Path) -> Result<()> {
 
 fn install_bytes(rd: &mut Ramdisk, binary: &[u8], license: &[u8], version: &[u8]) -> Result<()> {
     super::recovery::validate_static_program(binary, "AWK")?;
-    ensure!(!license.is_empty() && !version.is_empty(), "AWK requires nonempty LICENSE and VERSION");
-    let recovery = [paths::RECOVERY, "sbin/recovery"].into_iter()
-        .find(|path| rd.find(path).is_some()).context("AWK requires a recovery binary")?;
+    ensure!(
+        !license.is_empty() && !version.is_empty(),
+        "AWK requires nonempty LICENSE and VERSION"
+    );
+    let recovery = [paths::RECOVERY, "sbin/recovery"]
+        .into_iter()
+        .find(|path| rd.find(path).is_some())
+        .context("AWK requires a recovery binary")?;
     let directory = recovery.rsplit_once('/').unwrap().0;
     let command = format!("{directory}/awk");
     if let Some(entry) = rd.find(&command) {
-        ensure!(matches!(entry.mode & 0o170000, 0o100000 | 0o120000),
-            "AWK cannot replace /{command}: not a file or link");
+        ensure!(
+            matches!(entry.mode & 0o170000, 0o100000 | 0o120000),
+            "AWK cannot replace /{command}: not a file or link"
+        );
     }
     // The config or CLI explicitly selects AWK; never change toybox itself.
     rd.drop_at(&command);
@@ -55,10 +64,14 @@ mod tests {
 
     #[test]
     fn bundled_awk_is_the_verified_static_binary_and_config_controls_inclusion() {
-        assert_eq!(hex::encode(Sha256::digest(BINARY)),
-            "2663b5f150ee14da50def2a83f5f6f8f9df03ba649861df3b392e3c26f1dc50a");
+        assert_eq!(
+            hex::encode(Sha256::digest(BINARY)),
+            "2663b5f150ee14da50def2a83f5f6f8f9df03ba649861df3b392e3c26f1dc50a"
+        );
         super::super::recovery::validate_static_program(BINARY, "bundled AWK").unwrap();
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk {
+            entries: Vec::new(),
+        };
         rd.add("system/bin/recovery", 0o755, vec![]).unwrap();
         install_selected(&mut rd, false, None).unwrap();
         assert!(rd.find("system/bin/awk").is_none());
@@ -76,7 +89,9 @@ mod tests {
     fn explicit_bundle_overrides_embedded_awk_even_when_config_is_disabled() {
         let bundle = bundle();
         for enabled in [false, true] {
-            let mut rd = Ramdisk { entries: Vec::new() };
+            let mut rd = Ramdisk {
+                entries: Vec::new(),
+            };
             rd.add("sbin/recovery", 0o755, vec![]).unwrap();
             install_selected(&mut rd, enabled, Some(bundle.path())).unwrap();
             assert_eq!(rd.find("sbin/awk").unwrap().data, executable());
@@ -104,7 +119,11 @@ mod tests {
 
     fn bundle() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        for (name, data) in [("awk", executable()), ("LICENSE", b"permission".to_vec()), ("VERSION", b"version".to_vec())] {
+        for (name, data) in [
+            ("awk", executable()),
+            ("LICENSE", b"permission".to_vec()),
+            ("VERSION", b"version".to_vec()),
+        ] {
             std::fs::write(dir.path().join(name), data).unwrap();
         }
         dir
@@ -114,15 +133,26 @@ mod tests {
     fn static_awk_and_license_are_kept_in_both_recovery_layouts() {
         let bundle = bundle();
         for directory in ["system/bin", "sbin"] {
-            let mut rd = Ramdisk { entries: Vec::new() };
-            rd.add(&format!("{directory}/recovery"), 0o755, b"recovery".to_vec()).unwrap();
-            rd.add(&format!("{directory}/toybox"), 0o755, b"stock".to_vec()).unwrap();
+            let mut rd = Ramdisk {
+                entries: Vec::new(),
+            };
+            rd.add(
+                &format!("{directory}/recovery"),
+                0o755,
+                b"recovery".to_vec(),
+            )
+            .unwrap();
+            rd.add(&format!("{directory}/toybox"), 0o755, b"stock".to_vec())
+                .unwrap();
             rd.link(&format!("{directory}/awk"), "toybox").unwrap();
             install(&mut rd, bundle.path()).unwrap();
             let awk = rd.find(&format!("{directory}/awk")).unwrap();
             assert_eq!(awk.mode, 0o100755);
             assert_eq!(awk.data, executable());
-            assert_eq!(rd.find(&format!("{directory}/toybox")).unwrap().data, b"stock");
+            assert_eq!(
+                rd.find(&format!("{directory}/toybox")).unwrap().data,
+                b"stock"
+            );
             assert_eq!(rd.find("skyward/awk-LICENSE").unwrap().data, b"permission");
             assert_eq!(rd.find("skyward/awk-VERSION").unwrap().data, b"version");
         }
@@ -136,13 +166,19 @@ mod tests {
                 std::fs::remove_file(bundle.path().join("LICENSE")).unwrap();
             } else {
                 let mut binary = executable();
-                if failure == "architecture" { binary[18..20].copy_from_slice(&62u16.to_le_bytes()); }
-                else { binary[64..68].copy_from_slice(&3u32.to_le_bytes()); }
+                if failure == "architecture" {
+                    binary[18..20].copy_from_slice(&62u16.to_le_bytes());
+                } else {
+                    binary[64..68].copy_from_slice(&3u32.to_le_bytes());
+                }
                 std::fs::write(bundle.path().join("awk"), binary).unwrap();
             }
-            let mut rd = Ramdisk { entries: Vec::new() };
+            let mut rd = Ramdisk {
+                entries: Vec::new(),
+            };
             rd.add("system/bin/recovery", 0o755, vec![]).unwrap();
-            rd.add("system/bin/awk", 0o755, b"stock awk".to_vec()).unwrap();
+            rd.add("system/bin/awk", 0o755, b"stock awk".to_vec())
+                .unwrap();
             assert!(install(&mut rd, bundle.path()).is_err());
             assert_eq!(rd.find("system/bin/awk").unwrap().data, b"stock awk");
             assert!(rd.find("skyward/awk-LICENSE").is_none());

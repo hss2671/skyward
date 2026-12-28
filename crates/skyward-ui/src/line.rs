@@ -37,7 +37,10 @@ impl Line {
 
     /// Where character `k` starts in the text, in bytes.
     fn byte(&self, k: usize) -> usize {
-        self.text.char_indices().nth(k).map_or(self.text.len(), |(at, _)| at)
+        self.text
+            .char_indices()
+            .nth(k)
+            .map_or(self.text.len(), |(at, _)| at)
     }
 
     /// The characters from `from` up to `to`.
@@ -84,7 +87,11 @@ impl Line {
     /// The line as a field that hides what is typed shows it: a dot for
     /// each character, the cursor and the scroll where they are.
     pub fn masked(&self) -> Line {
-        Line { text: "•".repeat(self.count()), caret: self.caret, first: self.first }
+        Line {
+            text: "•".repeat(self.count()),
+            caret: self.caret,
+            first: self.first,
+        }
     }
 }
 
@@ -92,7 +99,11 @@ impl Line {
 impl From<String> for Line {
     fn from(text: String) -> Line {
         let caret = text.chars().count();
-        Line { text, caret, first: 0 }
+        Line {
+            text,
+            caret,
+            first: 0,
+        }
     }
 }
 
@@ -141,12 +152,20 @@ impl std::fmt::Display for Line {
 /// field. The cursor is always among them; the field moves no further from
 /// `first` than that takes, and leaves no room empty after the line's end
 /// while characters before the first one shown could fill it.
-pub fn window(count: usize, caret: usize, first: usize, fits: impl Fn(usize, usize) -> bool) -> (usize, usize) {
+pub fn window(
+    count: usize,
+    caret: usize,
+    first: usize,
+    fits: impl Fn(usize, usize) -> bool,
+) -> (usize, usize) {
     // The earliest character each stretch can start at and still fit.
     let earliest = |to: usize| (0..=to).find(|&from| fits(from, to)).unwrap_or(to);
     let least = earliest(caret);
     let from = first.min(earliest(count)).min(caret).max(least);
-    let to = (from..=count).rev().find(|&to| fits(from, to)).unwrap_or(from);
+    let to = (from..=count)
+        .rev()
+        .find(|&to| fits(from, to))
+        .unwrap_or(from);
     (from, to.max(caret))
 }
 
@@ -157,7 +176,11 @@ mod tests {
     #[test]
     fn typing_goes_where_the_cursor_stands_and_backspace_takes_what_is_before_it() {
         let mut line = Line::from("boot.img");
-        assert_eq!((line.as_str(), line.caret()), ("boot.img", 8), "the cursor starts after the text");
+        assert_eq!(
+            (line.as_str(), line.caret()),
+            ("boot.img", 8),
+            "the cursor starts after the text"
+        );
         line.place(4, 0);
         line.insert('_');
         line.insert('a');
@@ -178,7 +201,14 @@ mod tests {
         line.place(4, 0);
         assert!(line.backspace());
         assert_eq!(line, "备新份");
-        assert_eq!(line.masked(), Line { text: "•••".into(), caret: 3, first: 0 });
+        assert_eq!(
+            line.masked(),
+            Line {
+                text: "•••".into(),
+                caret: 3,
+                first: 0
+            }
+        );
     }
 
     #[test]

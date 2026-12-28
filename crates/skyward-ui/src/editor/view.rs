@@ -5,9 +5,9 @@
 //! view stands, and under the card the editor's keys or the bar that finds
 //! and replaces.
 
-use super::{advance, notation, Bar, EditAct, EditKey, Editor, Field, KEYS};
+use super::{Bar, EditAct, EditKey, Editor, Field, KEYS, advance, notation};
 use crate::canvas::Canvas;
-use crate::color::{mix, over, Rgba};
+use crate::color::{Rgba, mix, over};
 use crate::font::{Face, Fonts};
 use crate::geom::Rect;
 use crate::lang::Lang;
@@ -123,13 +123,18 @@ fn card(t: &Theme, under: Under) -> (Rect, f32) {
         Under::Line => above_keyboard - strip_height(t, 1),
         Under::Keys => above_keyboard - strip_height(t, 2),
     };
-    (Rect::new(m.margin, top, m.w as f32 - m.margin * 2.0, strip - top), strip)
+    (
+        Rect::new(m.margin, top, m.w as f32 - m.margin * 2.0, strip - top),
+        strip,
+    )
 }
 
 /// How many rows the card shows with `under` under it.
 pub fn rows(t: &Theme, under: Under) -> usize {
     let (card, _) = card(t, under);
-    ((card.h - t.m.dp(PAD_DP) * 2.0) / t.m.dp(PITCH_DP)).floor().max(1.0) as usize
+    ((card.h - t.m.dp(PAD_DP) * 2.0) / t.m.dp(PITCH_DP))
+        .floor()
+        .max(1.0) as usize
 }
 
 /// The advance of the monospaced face at the card's type size: one cell.
@@ -145,7 +150,17 @@ pub fn layout(t: &Theme, cell: f32, under: Under) -> Layout {
     let (card, strip) = card(t, under);
     let pad = m.dp(PAD_DP);
     let cols = ((card.w - pad * 2.0) / cell).floor().max(1.0) as usize;
-    Layout { card, x0: card.x + pad, y0: card.y + pad, px: m.dp(TEXT_DP), cell, pitch: m.dp(PITCH_DP), rows: rows(t, under), cols, strip }
+    Layout {
+        card,
+        x0: card.x + pad,
+        y0: card.y + pad,
+        px: m.dp(TEXT_DP),
+        cell,
+        pitch: m.dp(PITCH_DP),
+        rows: rows(t, under),
+        cols,
+        strip,
+    }
 }
 
 impl Layout {
@@ -185,16 +200,25 @@ impl Layout {
         }
         let m = &t.m;
         let (top, room) = self.track(t);
-        let h = (room * view as f32 / total as f32).max(m.dp(THUMB_MIN_DP)).min(room);
+        let h = (room * view as f32 / total as f32)
+            .max(m.dp(THUMB_MIN_DP))
+            .min(room);
         let y = top + (room - h) * ed.top() as f32 / (total - view) as f32;
         let w = m.dp(THUMB_W_DP);
-        Some(Rect::new(self.card.x + self.card.w - m.dp(THUMB_IN_DP) - w, y, w, h))
+        Some(Rect::new(
+            self.card.x + self.card.w - m.dp(THUMB_IN_DP) - w,
+            y,
+            w,
+            h,
+        ))
     }
 
     /// The first row in view with the top of that mark dragged to page
     /// height `y`.
     pub fn scrolled_to(&self, t: &Theme, ed: &Editor, y: f32) -> usize {
-        let Some(thumb) = self.thumb(t, ed) else { return 0 };
+        let Some(thumb) = self.thumb(t, ed) else {
+            return 0;
+        };
         let (top, room) = self.track(t);
         let span = (room - thumb.h).max(1.0);
         let along = ((y - top) / span).clamp(0.0, 1.0);
@@ -245,14 +269,35 @@ fn head(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, ed: &Editor) {
     let side = m.dp(60.0) + widgets::button_pitch(t);
     let px = m.account_title_px;
     let title = tail(c, &f.heading, name(&ed.path), px, m.w as f32 - side * 2.0);
-    c.text_center(&f.heading, &title, m.w as f32 / 2.0, m.back_cy, px, t.pal.text);
+    c.text_center(
+        &f.heading,
+        &title,
+        m.w as f32 / 2.0,
+        m.back_cy,
+        px,
+        t.pal.text,
+    );
     let (line, at) = ed.at();
     let stands = texts::editor::position(l, line + 1, at + 1);
     let cy = widgets::bar_bottom(t) + m.dp(CAPTION_CY_DP);
     let (left, right) = (m.margin + m.inner, m.w as f32 - m.margin - m.inner);
     let w = c.text_width(&f.label, &stands, m.label_px);
-    c.text_vc(&f.label, &stands, right - w, cy, m.label_px, t.pal.section, None);
-    let path = tail(c, &f.label, &ed.path, m.label_px, right - w - m.dp(16.0) - left);
+    c.text_vc(
+        &f.label,
+        &stands,
+        right - w,
+        cy,
+        m.label_px,
+        t.pal.section,
+        None,
+    );
+    let path = tail(
+        c,
+        &f.label,
+        &ed.path,
+        m.label_px,
+        right - w - m.dp(16.0) - left,
+    );
     c.text_vc(&f.label, &path, left, cy, m.label_px, t.pal.section, None);
 }
 
@@ -260,14 +305,28 @@ fn head(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, ed: &Editor) {
 /// what it shows, and what stands under the card.
 pub fn draw(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &Look) -> Drawn {
     let m = &t.m;
-    assert_eq!((ed.view(), ed.gutter() + ed.cols()), (l.rows, l.cols), "the editor is wrapped to the card it is drawn on");
+    assert_eq!(
+        (ed.view(), ed.gutter() + ed.cols()),
+        (l.rows, l.cols),
+        "the editor is wrapped to the card it is drawn on"
+    );
     head(c, t, f, look.lang, ed);
-    c.fill_round_rect(l.card.x, l.card.y, l.card.w, l.card.h, m.card_radius, t.pal.card);
+    c.fill_round_rect(
+        l.card.x,
+        l.card.y,
+        l.card.w,
+        l.card.h,
+        m.card_radius,
+        t.pal.card,
+    );
     let mut parts = Vec::new();
     let rows = ed.visible();
     let x0 = l.text_x(ed);
     let selection = ed.selection();
-    let (found, picked) = (mix(t.pal.card, t.pal.accent, 0.16), mix(t.pal.card, t.pal.accent, 0.36));
+    let (found, picked) = (
+        mix(t.pal.card, t.pal.accent, 0.16),
+        mix(t.pal.card, t.pal.accent, 0.36),
+    );
     let faint = mix(t.pal.text, t.pal.card, 0.58);
     let (cursor_line, _) = ed.at();
     for (i, &(line, start, text)) in rows.iter().enumerate() {
@@ -276,23 +335,41 @@ pub fn draw(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look:
         let mut wash = |from: usize, to: usize, past: bool, color: Rgba| {
             let (a, b) = span(text, start, from, to);
             let more = if past { l.cell * 0.5 } else { 0.0 };
-            c.fill_rect(x0 + a as f32 * l.cell, y - m.dp(1.5), (b - a) as f32 * l.cell + more, l.pitch, color);
+            c.fill_rect(
+                x0 + a as f32 * l.cell,
+                y - m.dp(1.5),
+                (b - a) as f32 * l.cell + more,
+                l.pitch,
+                color,
+            );
         };
-        for &(_, a, b) in ed.hits().iter().filter(|&&(at, a, b)| at == line && a < end && b > start) {
+        for &(_, a, b) in ed
+            .hits()
+            .iter()
+            .filter(|&&(at, a, b)| at == line && a < end && b > start)
+        {
             wash(a, b, false, found);
         }
         // What is selected, and past the end of a line whose break is.
         if let Some((from, to)) = selection {
             let last_row = rows.get(i + 1).is_none_or(|next| next.0 != line);
             let a = if from.0 < line { start } else { from.1 };
-            let (b, past) = if to.0 > line { (end, last_row) } else { (to.1, false) };
+            let (b, past) = if to.0 > line {
+                (end, last_row)
+            } else {
+                (to.1, false)
+            };
             if (from.0..=to.0).contains(&line) && a <= end && b >= start && (a < b || past) {
                 wash(a.max(start), b.min(end), past, picked);
             }
         }
         if start == 0 {
             let number = (line + 1).to_string();
-            let ink = if line == cursor_line { t.pal.text } else { faint };
+            let ink = if line == cursor_line {
+                t.pal.text
+            } else {
+                faint
+            };
             let x = l.x0 + (ed.gutter() - 1 - number.len()) as f32 * l.cell;
             c.text(&f.mono, &number, x, y - f.body.ink(l.px).0, l.px, ink, None);
         }
@@ -303,32 +380,60 @@ pub fn draw(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look:
     // into the text.
     let (row, x) = ed.cursor();
     let shown = row.checked_sub(ed.top()).filter(|&i| i < rows.len());
-    let mut caret = shown.filter(|_| editing && ed.keys && selection.is_none()).map(|i| {
-        let y = l.row_y(i);
-        let base = y - f.body.ink(l.px).0;
-        let (top, bottom) = f.mono.line(l.px);
-        let at = widgets::caret_rect(t, x0 + x as f32 * l.cell, base + top, base + bottom);
-        // The text goes over the cursor, as a text field draws them.
-        widgets::caret_over(at, |art, dx, dy| {
-            art.clear(t.pal.card);
-            widgets::draw_caret(art, t, Rect { x: at.x - dx, y: at.y - dy, ..at });
-            text_row(art, t, f, l, x0 - dx, y - dy, rows[i].2);
-        })
-    });
+    let mut caret = shown
+        .filter(|_| editing && ed.keys && selection.is_none())
+        .map(|i| {
+            let y = l.row_y(i);
+            let base = y - f.body.ink(l.px).0;
+            let (top, bottom) = f.mono.line(l.px);
+            let at = widgets::caret_rect(t, x0 + x as f32 * l.cell, base + top, base + bottom);
+            // The text goes over the cursor, as a text field draws them.
+            widgets::caret_over(at, |art, dx, dy| {
+                art.clear(t.pal.card);
+                widgets::draw_caret(
+                    art,
+                    t,
+                    Rect {
+                        x: at.x - dx,
+                        y: at.y - dy,
+                        ..at
+                    },
+                );
+                text_row(art, t, f, l, x0 - dx, y - dy, rows[i].2);
+            })
+        });
     if let Some(thumb) = l.thumb(t, ed) {
         let held = look.held.contains(&EditPart::Thumb);
         let grow = if held { m.dp(1.5) } else { 0.0 };
         let ink = mix(t.pal.card, t.pal.text, if held { 0.5 } else { 0.22 });
-        c.fill_round_rect(thumb.x - grow, thumb.y, thumb.w + grow, thumb.h, (thumb.w + grow) / 2.0, ink);
+        c.fill_round_rect(
+            thumb.x - grow,
+            thumb.y,
+            thumb.w + grow,
+            thumb.h,
+            (thumb.w + grow) / 2.0,
+            ink,
+        );
         let reach = m.dp(THUMB_HIT_DP);
-        parts.push((Rect::new(l.card.x + l.card.w - reach, thumb.y - m.dp(6.0), reach + m.margin, thumb.h + m.dp(12.0)), EditPart::Thumb));
+        parts.push((
+            Rect::new(
+                l.card.x + l.card.w - reach,
+                thumb.y - m.dp(6.0),
+                reach + m.margin,
+                thumb.h + m.dp(12.0),
+            ),
+            EditPart::Thumb,
+        ));
     }
     let mut fields = Vec::new();
     match &ed.bar {
         None if ed.keys => keys(c, t, f, l, ed, look, &mut parts),
         None => {}
-        Some(Bar::Find { query, with, field, .. }) => {
-            let (over, [find, put]) = find_bar(c, t, f, l, ed, look, (query, with, *field), &mut parts);
+        Some(Bar::Find {
+            query, with, field, ..
+        }) => {
+            let (over, [find, put]) =
+                find_bar(c, t, f, l, ed, look, (query, with, *field), &mut parts);
             caret = Some(over);
             fields.extend([(Some(Field::Query), find), (Some(Field::With), put)]);
         }
@@ -339,7 +444,11 @@ pub fn draw(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look:
         }
     }
     if editing {
-        let in_view = |(row, x): (usize, usize)| row.checked_sub(ed.top()).filter(|&i| i < l.rows).map(|i| (x0 + x as f32 * l.cell, l.row_y(i) + l.pitch));
+        let in_view = |(row, x): (usize, usize)| {
+            row.checked_sub(ed.top())
+                .filter(|&i| i < l.rows)
+                .map(|i| (x0 + x as f32 * l.cell, l.row_y(i) + l.pitch))
+        };
         if let Some((from, to)) = ed.selection_spots() {
             for (end, spot) in [(false, from), (true, to)] {
                 if let Some((x, y)) = in_view(spot) {
@@ -351,7 +460,11 @@ pub fn draw(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look:
             bubble(c, t, f, l, ed, look, &mut parts);
         }
     }
-    Drawn { caret, parts, fields }
+    Drawn {
+        caret,
+        parts,
+        fields,
+    }
 }
 
 /// The columns of a row, whose text starts at character `start` of its
@@ -369,7 +482,10 @@ fn span(text: &str, start: usize, from: usize, to: usize) -> (usize, usize) {
         col += advance(ch, col);
     }
     let end = start + text.chars().count();
-    (if from >= end { col } else { a }, if to >= end { col } else { b })
+    (
+        if from >= end { col } else { a },
+        if to >= end { col } else { b },
+    )
 }
 
 /// Draw a row of the file from `x0`, its top at `y`: each character in the
@@ -385,11 +501,29 @@ fn text_row(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, x0: f32, y: f32, t
         let w = advance(ch, col);
         if ch != ' ' && ch != '\t' {
             let stands = notation(ch);
-            let glyph = stands.as_deref().unwrap_or_else(|| ch.encode_utf8(&mut buf));
-            let ink = if stands.is_some() { mix(t.pal.text, t.pal.card, 0.45) } else { t.pal.text };
-            let face = if glyph.chars().all(|g| f.mono.has(g)) { &f.mono } else { &f.body };
+            let glyph = stands
+                .as_deref()
+                .unwrap_or_else(|| ch.encode_utf8(&mut buf));
+            let ink = if stands.is_some() {
+                mix(t.pal.text, t.pal.card, 0.45)
+            } else {
+                t.pal.text
+            };
+            let face = if glyph.chars().all(|g| f.mono.has(g)) {
+                &f.mono
+            } else {
+                &f.body
+            };
             let gw = c.text_width(face, glyph, l.px);
-            c.text(face, glyph, x0 + col as f32 * l.cell + (l.cell * w as f32 - gw) / 2.0, base, l.px, ink, None);
+            c.text(
+                face,
+                glyph,
+                x0 + col as f32 * l.cell + (l.cell * w as f32 - gw) / 2.0,
+                base,
+                l.px,
+                ink,
+                None,
+            );
         }
         col += w;
     }
@@ -411,7 +545,15 @@ fn handle(c: &mut Canvas, t: &Theme, x: f32, y: f32, end: bool) -> Rect {
 /// Draw what can be done with the selection, or at the cursor, on a card
 /// lifted off the text beside it: over its first row where there is room,
 /// else under its last.
-fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &Look, parts: &mut Vec<(Rect, EditPart)>) {
+fn bubble(
+    c: &mut Canvas,
+    t: &Theme,
+    f: &Fonts,
+    l: &Layout,
+    ed: &Editor,
+    look: &Look,
+    parts: &mut Vec<(Rect, EditPart)>,
+) {
     let m = &t.m;
     let lang = look.lang;
     let selection = ed.selection_spots();
@@ -436,7 +578,10 @@ fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &
         return;
     }
     let x0 = l.text_x(ed);
-    let (first, end) = (r0.clamp(ed.top(), last) - ed.top(), r1.clamp(ed.top(), last) - ed.top());
+    let (first, end) = (
+        r0.clamp(ed.top(), last) - ed.top(),
+        r1.clamp(ed.top(), last) - ed.top(),
+    );
     let mid = match r0 == r1 {
         true => x0 + (c0 + c1) as f32 / 2.0 * l.cell,
         false => l.card.x + l.card.w / 2.0,
@@ -452,14 +597,26 @@ fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &
             lines.push(Vec::new());
             used = 0.0;
         }
-        lines.last_mut().expect("a line is there to add to").push((act, name, w));
+        lines
+            .last_mut()
+            .expect("a line is there to add to")
+            .push((act, name, w));
         used += w;
     }
-    let w = lines.iter().map(|line| line.iter().map(|item| item.2).sum::<f32>()).fold(0.0, f32::max);
+    let w = lines
+        .iter()
+        .map(|line| line.iter().map(|item| item.2).sum::<f32>())
+        .fold(0.0, f32::max);
     let h = item_h * lines.len() as f32;
     let off = m.dp(BUBBLE_OFF_DP);
     let above = l.row_y(first) - off - h;
-    let below = l.row_y(end) + l.pitch + if selection.is_some() { m.dp(HANDLE_R_DP * 2.0) + off / 2.0 } else { off };
+    let below = l.row_y(end)
+        + l.pitch
+        + if selection.is_some() {
+            m.dp(HANDLE_R_DP * 2.0) + off / 2.0
+        } else {
+            off
+        };
     let (top, bottom) = (l.card.y + inset, l.card.y + l.card.h - inset);
     let y = if above >= top {
         above
@@ -468,10 +625,20 @@ fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &
     } else {
         top
     };
-    let x = (mid - w / 2.0).clamp(l.card.x + inset, l.card.x + l.card.w - inset - w).round();
+    let x = (mid - w / 2.0)
+        .clamp(l.card.x + inset, l.card.x + l.card.w - inset - w)
+        .round();
     let y = y.round();
     let radius = m.dp(BUBBLE_RADIUS_DP);
-    c.shadow_round_rect(x, y, w, h, radius, m.dp(BUBBLE_SHADOW_DP), t.pal.shadow.with_alpha(t.pal.shadow.a.saturating_mul(2)));
+    c.shadow_round_rect(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        m.dp(BUBBLE_SHADOW_DP),
+        t.pal.shadow.with_alpha(t.pal.shadow.a.saturating_mul(2)),
+    );
     c.fill_round_rect(x, y, w, h, radius, t.pal.popup);
     for (k, line) in lines.iter().enumerate() {
         let mut ix = x;
@@ -480,9 +647,23 @@ fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &
             let at = Rect::new(ix, iy, iw, item_h);
             if look.held.contains(&EditPart::Do(act)) {
                 let gap = m.dp(3.0);
-                c.fill_round_rect(at.x + gap, at.y + gap, at.w - gap * 2.0, at.h - gap * 2.0, radius - gap, over(t.pal.row_press, t.pal.popup));
+                c.fill_round_rect(
+                    at.x + gap,
+                    at.y + gap,
+                    at.w - gap * 2.0,
+                    at.h - gap * 2.0,
+                    radius - gap,
+                    over(t.pal.row_press, t.pal.popup),
+                );
             }
-            c.text_center(&f.heading, name, at.x + at.w / 2.0, at.y + at.h / 2.0, px, t.pal.text);
+            c.text_center(
+                &f.heading,
+                name,
+                at.x + at.w / 2.0,
+                at.y + at.h / 2.0,
+                px,
+                t.pal.text,
+            );
             parts.push((at, EditPart::Do(act)));
             ix += iw;
         }
@@ -492,7 +673,10 @@ fn bubble(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &
 /// The top of row `row` of what stands under the card, and its height.
 fn key_row(t: &Theme, l: &Layout, row: usize) -> (f32, f32) {
     let m = &t.m;
-    (l.strip + m.dp(STRIP_PAD_DP) + row as f32 * m.dp(KEY_H_DP + KEY_GAP_DP), m.dp(KEY_H_DP))
+    (
+        l.strip + m.dp(STRIP_PAD_DP) + row as f32 * m.dp(KEY_H_DP + KEY_GAP_DP),
+        m.dp(KEY_H_DP),
+    )
 }
 
 /// The fill of a key under the card, darker while a finger holds it.
@@ -506,7 +690,15 @@ fn key_fill(t: &Theme, held: bool) -> Rgba {
 
 /// Draw the editor's two rows of keys under the card. Undo and redo show
 /// faint while there is nothing for them to do.
-fn keys(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &Look, parts: &mut Vec<(Rect, EditPart)>) {
+fn keys(
+    c: &mut Canvas,
+    t: &Theme,
+    f: &Fonts,
+    l: &Layout,
+    ed: &Editor,
+    look: &Look,
+    parts: &mut Vec<(Rect, EditPart)>,
+) {
     let m = &t.m;
     let gap = m.dp(KEY_GAP_DP);
     for (row, keys) in KEYS.iter().enumerate() {
@@ -516,13 +708,24 @@ fn keys(c: &mut Canvas, t: &Theme, f: &Fonts, l: &Layout, ed: &Editor, look: &Lo
         for (k, &key) in keys.iter().enumerate() {
             let r = Rect::new(m.margin + k as f32 * (w + gap), y, w, h);
             let part = EditPart::Key(key);
-            c.fill_round_rect(r.x, r.y, r.w, r.h, m.dp(KEY_RADIUS_DP), key_fill(t, look.held.contains(&part)));
+            c.fill_round_rect(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                m.dp(KEY_RADIUS_DP),
+                key_fill(t, look.held.contains(&part)),
+            );
             let idle = match key {
                 EditKey::Undo => !ed.can_undo(),
                 EditKey::Redo => !ed.can_redo(),
                 _ => false,
             };
-            let ink = if idle { mix(t.pal.text, t.pal.card, 0.72) } else { t.pal.text };
+            let ink = if idle {
+                mix(t.pal.text, t.pal.card, 0.72)
+            } else {
+                t.pal.text
+            };
             let (cx, cy) = r.centre();
             icon(c, t, f, key, cx, cy, ink);
             parts.push((r, part));
@@ -541,7 +744,9 @@ fn icon(c: &mut Canvas, t: &Theme, f: &Fonts, key: EditKey, cx: f32, cy: f32, in
         c.line(a.0, a.1, b.0, b.1, sw, ink);
     };
     // An arrow from its tail to its tip, with the two strokes of its head.
-    let arrow = |c: &mut Canvas, stroke: &mut dyn FnMut(&mut Canvas, [f32; 4]), [x0, y0, x1, y1]: [f32; 4]| {
+    let arrow = |c: &mut Canvas,
+                 stroke: &mut dyn FnMut(&mut Canvas, [f32; 4]),
+                 [x0, y0, x1, y1]: [f32; 4]| {
         stroke(c, [x0, y0, x1, y1]);
         if y0 == y1 {
             let dx = (x0 - x1).signum() * 4.0;
@@ -613,7 +818,13 @@ fn icon(c: &mut Canvas, t: &Theme, f: &Fonts, key: EditKey, cx: f32, cy: f32, in
         // A key cap pointing right, with a cross in it: the keyboard's
         // backspace turned round.
         EditKey::Delete => {
-            let pts = [[9.5, 0.0], [4.3, -6.5], [-9.5, -6.5], [-9.5, 6.5], [4.3, 6.5]];
+            let pts = [
+                [9.5, 0.0],
+                [4.3, -6.5],
+                [-9.5, -6.5],
+                [-9.5, 6.5],
+                [4.3, 6.5],
+            ];
             for k in 0..pts.len() {
                 let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
                 stroke(c, [a[0], a[1], b[0], b[1]]);
@@ -639,7 +850,16 @@ fn bar_button(c: &mut Canvas, t: &Theme, f: &Fonts, r: Rect, mark: Mark, held: b
     c.fill_round_rect(r.x, r.y, r.w, r.h, m.dp(KEY_RADIUS_DP), key_fill(t, held));
     let (cx, cy) = r.centre();
     let sw = m.dp(1.6);
-    let mut stroke = |[x0, y0, x1, y1]: [f32; 4]| c.line(cx + m.dp(x0), cy + m.dp(y0), cx + m.dp(x1), cy + m.dp(y1), sw, t.pal.text);
+    let mut stroke = |[x0, y0, x1, y1]: [f32; 4]| {
+        c.line(
+            cx + m.dp(x0),
+            cy + m.dp(y0),
+            cx + m.dp(x1),
+            cy + m.dp(y1),
+            sw,
+            t.pal.text,
+        )
+    };
     match mark {
         Mark::Close => {
             stroke([-5.0, -5.0, 5.0, 5.0]);
@@ -679,13 +899,29 @@ struct Entry<'a> {
 /// where it stands in its text if `caret`; text too long for it shows the
 /// stretch the cursor stands in. Returns where the cursor and the text
 /// are.
-fn draw_entry(c: &mut Canvas, t: &Theme, f: &Fonts, e: &Entry, x: f32, y: f32, caret: bool) -> (Rect, TextBox) {
+fn draw_entry(
+    c: &mut Canvas,
+    t: &Theme,
+    f: &Fonts,
+    e: &Entry,
+    x: f32,
+    y: f32,
+    caret: bool,
+) -> (Rect, TextBox) {
     let m = &t.m;
     let (w, h) = (e.at.w, e.at.h);
     c.fill_round_rect(x, y, w, h, m.dp(KEY_RADIUS_DP), t.pal.card);
     if e.focused {
         let sw = m.dp(1.5);
-        c.stroke_round_rect(x + sw / 2.0, y + sw / 2.0, w - sw, h - sw, m.dp(KEY_RADIUS_DP) - sw / 2.0, sw, t.pal.accent);
+        c.stroke_round_rect(
+            x + sw / 2.0,
+            y + sw / 2.0,
+            w - sw,
+            h - sw,
+            m.dp(KEY_RADIUS_DP) - sw / 2.0,
+            sw,
+            t.pal.accent,
+        );
     }
     let (pad, px, cy) = (m.dp(12.0), m.dp(15.0), y + h / 2.0);
     let mut room = w - pad * 2.0 - m.dp(4.0);
@@ -708,12 +944,20 @@ fn draw_entry(c: &mut Canvas, t: &Theme, f: &Fonts, e: &Entry, x: f32, y: f32, c
     } else {
         c.text(&f.body, shown, x + pad, base, px, t.pal.text, None);
     }
-    (at, TextBox::new(Rect::new(x, y, w, h), x + pad, room, &f.body, e.text, px))
+    (
+        at,
+        TextBox::new(Rect::new(x, y, w, h), x + pad, room, &f.body, e.text, px),
+    )
 }
 
 /// Draw the fields of a bar, and give the cursor of the one the keyboard
 /// types into and where the text of each stands.
-fn entries<const N: usize>(c: &mut Canvas, t: &Theme, f: &Fonts, all: [Entry; N]) -> (Caret, [TextBox; N]) {
+fn entries<const N: usize>(
+    c: &mut Canvas,
+    t: &Theme,
+    f: &Fonts,
+    all: [Entry; N],
+) -> (Caret, [TextBox; N]) {
     let mut caret = None;
     let texts = all.map(|e| {
         let (at, text) = draw_entry(c, t, f, &e, e.at.x, e.at.y, false);
@@ -724,7 +968,10 @@ fn entries<const N: usize>(c: &mut Canvas, t: &Theme, f: &Fonts, all: [Entry; N]
         }
         text
     });
-    (caret.expect("the keyboard types into a field of the bar"), texts)
+    (
+        caret.expect("the keyboard types into a field of the bar"),
+        texts,
+    )
 }
 
 /// Draw the bar that finds and replaces under the card: what to find,
@@ -755,7 +1002,11 @@ fn find_bar(
     // What to find.
     let (y, h) = key_row(t, l, 0);
     let mut x = right;
-    for (mark, act) in [(Mark::Close, EditAct::CloseBar), (Mark::Down, EditAct::Next), (Mark::Up, EditAct::Prev)] {
+    for (mark, act) in [
+        (Mark::Close, EditAct::CloseBar),
+        (Mark::Down, EditAct::Next),
+        (Mark::Up, EditAct::Prev),
+    ] {
         x -= h;
         button(c, x, y, h, h, mark, act);
         x -= gap;
@@ -763,18 +1014,33 @@ fn find_bar(
     let found = ed.hits().len();
     let count = format!("{}/{found}", ed.hit_selected().map_or(0, |k| k + 1));
     let note = (!query.is_empty()).then_some((count.as_str(), found == 0));
-    let find = Entry { at: Rect::new(left, y, x - left, h), text: query, hint: lang.pick(texts::editor::FIND), note, focused: field == Field::Query };
+    let find = Entry {
+        at: Rect::new(left, y, x - left, h),
+        text: query,
+        hint: lang.pick(texts::editor::FIND),
+        note,
+        focused: field == Field::Query,
+    };
     // What to put in its place.
     let (y, h) = key_row(t, l, 1);
     let mut x = right;
-    for (word, act) in [(texts::editor::REPLACE_ALL, EditAct::ReplaceAll), (texts::editor::REPLACE, EditAct::Replace)] {
+    for (word, act) in [
+        (texts::editor::REPLACE_ALL, EditAct::ReplaceAll),
+        (texts::editor::REPLACE, EditAct::Replace),
+    ] {
         let word = lang.pick(word);
         let w = word_width(c, t, f, word);
         x -= w;
         button(c, x, y, w, h, Mark::Word(word), act);
         x -= gap;
     }
-    let put = Entry { at: Rect::new(left, y, x - left, h), text: with, hint: lang.pick(texts::editor::REPLACE_WITH), note: None, focused: field == Field::With };
+    let put = Entry {
+        at: Rect::new(left, y, x - left, h),
+        text: with,
+        hint: lang.pick(texts::editor::REPLACE_WITH),
+        note: None,
+        focused: field == Field::With,
+    };
     parts.push((find.at, EditPart::Do(EditAct::Into(Field::Query))));
     parts.push((put.at, EditPart::Do(EditAct::Into(Field::With))));
     entries(c, t, f, [find, put])
@@ -799,14 +1065,34 @@ fn goto_bar(
     let (left, right) = (m.margin, m.w as f32 - m.margin);
     let (y, h) = key_row(t, l, 0);
     let close = Rect::new(right - h, y, h, h);
-    bar_button(c, t, f, close, Mark::Close, look.held.contains(&EditPart::Do(EditAct::CloseBar)));
+    bar_button(
+        c,
+        t,
+        f,
+        close,
+        Mark::Close,
+        look.held.contains(&EditPart::Do(EditAct::CloseBar)),
+    );
     parts.push((close, EditPart::Do(EditAct::CloseBar)));
     let word = look.lang.pick(texts::editor::GO);
     let w = word_width(c, t, f, word);
     let go = Rect::new(close.x - gap - w, y, w, h);
-    bar_button(c, t, f, go, Mark::Word(word), look.held.contains(&EditPart::Do(EditAct::Go)));
+    bar_button(
+        c,
+        t,
+        f,
+        go,
+        Mark::Word(word),
+        look.held.contains(&EditPart::Do(EditAct::Go)),
+    );
     parts.push((go, EditPart::Do(EditAct::Go)));
     let range = format!("1–{}", ed.line_count());
-    let field = Entry { at: Rect::new(left, y, go.x - gap - left, h), text: line, hint: &range, note: None, focused: true };
+    let field = Entry {
+        at: Rect::new(left, y, go.x - gap - left, h),
+        text: line,
+        hint: &range,
+        note: None,
+        focused: true,
+    };
     entries(c, t, f, [field])
 }

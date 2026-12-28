@@ -5,7 +5,7 @@
 //! it is joined. The first network found to reach the internet is asked
 //! the time, which the system clock is set to.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use skyward_config::Wlan as Config;
 use skyward_net::dhcp::{self, Kept, Lease};
 use skyward_net::http::Servers;
@@ -35,11 +35,16 @@ static INSTALL_STOPPER: Mutex<Option<Teller<Inbox>>> = Mutex::new(None);
 /// Called by the installer thread before installed runtimes are unmounted.
 /// Wait for the owner thread to reap its supplicant rather than racing Off.
 pub fn stop_for_install() -> Result<()> {
-    let worker = INSTALL_STOPPER.lock().expect("WLAN stopper poisoned").clone();
+    let worker = INSTALL_STOPPER
+        .lock()
+        .expect("WLAN stopper poisoned")
+        .clone();
     if let Some(worker) = worker {
         let (done, ended) = mpsc::sync_channel(1);
         if worker.tell(Inbox::Stop(done)) {
-            ended.recv_timeout(Duration::from_secs(90)).context("wait for WLAN to stop before installation")?;
+            ended
+                .recv_timeout(Duration::from_secs(90))
+                .context("wait for WLAN to stop before installation")?;
         }
     }
     Ok(())
@@ -82,7 +87,13 @@ pub enum Command {
     Named(Vec<Vec<u8>>),
     /// Join a network, one `hidden` from the scans as it was joined
     /// before among them.
-    Join { ssid: Vec<u8>, name: String, security: Security, password: String, hidden: bool },
+    Join {
+        ssid: Vec<u8>,
+        name: String,
+        security: Security,
+        password: String,
+        hidden: bool,
+    },
     Leave,
 }
 
@@ -142,7 +153,12 @@ impl Worker {
     /// driver's modules are found in, `libraries` the bundle of the vendor
     /// interface's libraries, and `servers` where the DNS servers the
     /// network gives are kept for whoever looks names up.
-    pub fn start(cfg: Config, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers) -> Result<Worker> {
+    pub fn start(
+        cfg: Config,
+        modules: Vec<PathBuf>,
+        libraries: Option<PathBuf>,
+        servers: Servers,
+    ) -> Result<Worker> {
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
@@ -192,7 +208,10 @@ impl Worker {
 impl Drop for Worker {
     /// The WLAN goes off with the thread.
     fn drop(&mut self) {
-        INSTALL_STOPPER.lock().expect("WLAN stopper poisoned").take();
+        INSTALL_STOPPER
+            .lock()
+            .expect("WLAN stopper poisoned")
+            .take();
         self.inbox.tell(Inbox::End);
     }
 }
@@ -275,14 +294,30 @@ impl Station {
     fn run(&mut self, asked: &worker::Told<Inbox>) {
         let mut told = self.state.clone();
         loop {
-            let mut fds = vec![libc::pollfd { fd: asked.fd(), events: libc::POLLIN, revents: 0 }];
+            let mut fds = vec![libc::pollfd {
+                fd: asked.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
             if let Some(r) = &self.running {
-                fds.push(libc::pollfd { fd: r.monitor.fd(), events: libc::POLLIN, revents: 0 });
+                fds.push(libc::pollfd {
+                    fd: r.monitor.fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
             }
-            let timeout = self.next().map_or(-1, |at| at.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32);
+            let timeout = self.next().map_or(-1, |at| {
+                at.saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(60_000) as i32
+            });
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
                 let e = std::io::Error::last_os_error();
-                assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "poll the WLAN thread's inputs: {e}");
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted,
+                    "poll the WLAN thread's inputs: {e}"
+                );
             }
             for message in asked.take() {
                 match message {
@@ -291,7 +326,10 @@ impl Station {
                     Inbox::Reach(n, reach) => self.reached(n, reach),
                     Inbox::Time(answer) => self.timed(answer),
                     Inbox::End => return self.off(),
-                    Inbox::Stop(done) => { self.off(); let _ = done.send(()); }
+                    Inbox::Stop(done) => {
+                        self.off();
+                        let _ = done.send(());
+                    }
                 }
             }
             self.listen();
@@ -306,9 +344,30 @@ impl Station {
     /// The soonest a timer is due.
     fn next(&self) -> Option<Instant> {
         let r = self.running.as_ref()?;
-        let poll = matches!(self.state.joined, Some(Joined { stage: Stage::Connected(_), .. })).then(|| r.polled_at + POLL);
-        let count = r.lease.as_ref().map(|_| r.counted.map_or_else(Instant::now, |c| c.at + TRAFFIC));
-        [r.lease.as_ref().filter(|_| r.asking.is_none()).map(Held::due), r.retry_at, poll, count].into_iter().flatten().min()
+        let poll = matches!(
+            self.state.joined,
+            Some(Joined {
+                stage: Stage::Connected(_),
+                ..
+            })
+        )
+        .then(|| r.polled_at + POLL);
+        let count = r
+            .lease
+            .as_ref()
+            .map(|_| r.counted.map_or_else(Instant::now, |c| c.at + TRAFFIC));
+        [
+            r.lease
+                .as_ref()
+                .filter(|_| r.asking.is_none())
+                .map(Held::due),
+            r.retry_at,
+            poll,
+            count,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn command(&mut self, c: Command) {
@@ -322,25 +381,48 @@ impl Station {
                     match r.control.ask(&supplicant::scan_command(&self.named)) {
                         Ok(answer) if matches!(answer.trim_end(), "OK" | "FAIL-BUSY") => {}
                         Ok(answer) => {
-                            let _ = skyward_sys::kmsg(&format!("wpa_supplicant did not scan: {}", answer.trim_end()));
+                            let _ = skyward_sys::kmsg(&format!(
+                                "wpa_supplicant did not scan: {}",
+                                answer.trim_end()
+                            ));
                         }
                         Err(e) => self.lost(e),
                     }
                 }
             }
             Command::Named(named) => self.named = named,
-            Command::Join { ssid, name, security, password, hidden } => {
+            Command::Join {
+                ssid,
+                name,
+                security,
+                password,
+                hidden,
+            } => {
                 self.unaddress();
                 // One the last scan did not see may hide its name, as one
                 // added by hand may; one that hid it before still does,
                 // though a scan that asked for it by name has found it.
-                let seen = self.running.as_ref().is_some_and(|r| r.found.iter().any(|b| b.ssid == ssid));
-                let with = Saved { ssid: ssid.clone(), security, password: Secret(password), hidden: hidden || !seen };
-                let mut joined = Joined { ssid, name, security, stage: Stage::Joining };
+                let seen = self
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| r.found.iter().any(|b| b.ssid == ssid));
+                let with = Saved {
+                    ssid: ssid.clone(),
+                    security,
+                    password: Secret(password),
+                    hidden: hidden || !seen,
+                };
+                let mut joined = Joined {
+                    ssid,
+                    name,
+                    security,
+                    stage: Stage::Joining,
+                };
                 self.trying = match self.join(&with) {
                     Ok(()) => Some(with),
                     Err(e) => {
-                        let _ = skyward_sys::kmsg(&format!("joining {} failed: {e:#}", joined.name));
+                        let _ =
+                            skyward_sys::kmsg(&format!("joining {} failed: {e:#}", joined.name));
                         joined.stage = Stage::Failed;
                         None
                     }
@@ -380,25 +462,54 @@ impl Station {
     }
 
     fn start(&self) -> Result<Running> {
-        ensure!(!crate::services::installing(), "restart recovery to use WLAN after installation");
+        ensure!(
+            !crate::services::installing(),
+            "restart recovery to use WLAN after installation"
+        );
         let props = match skyward_vab::current_slot()? {
             Some(slot) => skyward_info::installed_props(slot)?,
             None => skyward_info::legacy_installed_props()?,
         };
-        let programs: Vec<_> = self.cfg.services.iter().filter(|s| s.runs_on(&props))
-            .cloned().map(skyward_programs::secure::Started::from).collect();
-        let dependencies = if self.cfg.qcom_remote_storage {
-            crate::wlan_qcom::start(&programs, self.libraries.as_deref())?;
+        let miui_pie = self.cfg.jason_miui_pie
+            && props.get("ro.build.version.sdk").is_some_and(|sdk| sdk == "28")
+            && props.contains_key("ro.miui.ui.version.name");
+        let miui_config = miui_pie.then(|| crate::wlan_qcom::jason_miui_runtime(&self.cfg));
+        let cfg = miui_config.as_ref().unwrap_or(&self.cfg);
+        let programs: Vec<_> = cfg
+            .services
+            .iter()
+            .filter(|s| s.runs_on(&props))
+            .cloned()
+            .map(skyward_programs::secure::Started::from)
+            .collect();
+        // Check the driver and stage firmware before starting any service
+        // that can power the modem. A missing module must leave it off.
+        if cfg.qcom_remote_storage_zram {
+            prepare_driver(cfg, &self.modules)?;
+        }
+        let dependencies = if cfg.qcom_remote_storage {
+            crate::wlan_qcom::start(
+                &programs,
+                self.libraries.as_deref(),
+                cfg.qcom_remote_storage_zram,
+                miui_pie,
+            )?;
             crate::services::Group::default()
         } else {
             crate::services::start_group(&programs, self.libraries.as_deref())?
         };
-        bring_up(&self.cfg, &self.modules)?;
-        let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
+        if !cfg.qcom_remote_storage_zram {
+            prepare_driver(cfg, &self.modules)?;
+        }
+        bring_up(cfg)?;
+        let mut child = start_supplicant(cfg, self.libraries.as_deref())?;
         let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
         let connected = (|| -> Result<(Control, Control, [u8; 6])> {
             let control = Control::open(&socket)?;
-            ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
+            ensure!(
+                control.ask("PING")?.trim_end() == "PONG",
+                "wpa_supplicant does not answer PING"
+            );
             let monitor = Control::open(&socket)?;
             monitor.attach()?;
             let mac = iface::hardware_address(&self.cfg.interface)?;
@@ -450,8 +561,19 @@ impl Station {
     fn join(&self, with: &Saved) -> Result<()> {
         let r = self.running.as_ref().context("the WLAN is off")?;
         r.control.order("REMOVE_NETWORK all")?;
-        let id: u32 = r.control.ask("ADD_NETWORK")?.trim().parse().context("wpa_supplicant numbered the network with no number")?;
-        for c in supplicant::network_commands(id, &with.ssid, with.security, &with.password.0, with.hidden)? {
+        let id: u32 = r
+            .control
+            .ask("ADD_NETWORK")?
+            .trim()
+            .parse()
+            .context("wpa_supplicant numbered the network with no number")?;
+        for c in supplicant::network_commands(
+            id,
+            &with.ssid,
+            with.security,
+            &with.password.0,
+            with.hidden,
+        )? {
             r.control.order(&c)?;
         }
         r.control.order(&format!("SELECT_NETWORK {id}"))
@@ -465,7 +587,9 @@ impl Station {
             Err(e) => return self.lost(e),
         };
         for m in messages {
-            let Some(told) = supplicant::event(&m) else { continue };
+            let Some(told) = supplicant::event(&m) else {
+                continue;
+            };
             match told {
                 Told::ScanResults => {
                     if let Err(e) = self.read_scan() {
@@ -480,7 +604,10 @@ impl Station {
     }
 
     fn read_scan(&mut self) -> Result<()> {
-        let r = self.running.as_mut().expect("scan results come from a supplicant running");
+        let r = self
+            .running
+            .as_mut()
+            .expect("scan results come from a supplicant running");
         let mut found = Vec::new();
         let mut first = 0;
         loop {
@@ -495,7 +622,9 @@ impl Station {
     }
 
     fn joining(&mut self, told: &Told) {
-        let Some(j) = &mut self.state.joined else { return };
+        let Some(j) = &mut self.state.joined else {
+            return;
+        };
         match j.on(told) {
             Next::Show => {}
             // The keys are agreed, so the password is the network's: the
@@ -537,7 +666,9 @@ impl Station {
         thread::spawn(move || {
             let answer = match keeping {
                 None => dhcp::obtain(&interface, mac, &stop).map(Asked::Got),
-                Some((lease, phase)) => dhcp::keep(&interface, mac, &lease, phase > 0, &stop).map(Asked::Kept),
+                Some((lease, phase)) => {
+                    dhcp::keep(&interface, mac, &lease, phase > 0, &stop).map(Asked::Kept)
+                }
             };
             back.tell(Inbox::Address(n, answer));
         });
@@ -571,9 +702,13 @@ impl Station {
                 return;
             }
         };
-        let same = r.lease.as_ref().is_some_and(|h| (h.lease.address, h.lease.mask, h.lease.router) == (lease.address, lease.mask, lease.router));
+        let same = r.lease.as_ref().is_some_and(|h| {
+            (h.lease.address, h.lease.mask, h.lease.router)
+                == (lease.address, lease.mask, lease.router)
+        });
         if !same
-            && let Err(e) = iface::configure(&self.cfg.interface, lease.address, lease.mask, lease.router)
+            && let Err(e) =
+                iface::configure(&self.cfg.interface, lease.address, lease.mask, lease.router)
         {
             let _ = skyward_sys::kmsg(&format!("{e:#}"));
             r.retry_at = Some(Instant::now() + RETRY);
@@ -586,16 +721,26 @@ impl Station {
             "{} has {} ({}) through {:?} for {} s, kept again after {} s",
             self.cfg.interface, lease.address, lease.mask, lease.router, lease.seconds, lease.renew
         ));
-        *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
+        *self
+            .servers
+            .lock()
+            .expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
         let mut link = Link::new(&lease, r.mac);
         // An address kept keeps how far its network was found to reach; a
         // new one has it looked at.
         link.reach = match &self.state.joined {
-            Some(Joined { stage: Stage::Connected(had), .. }) if same => had.reach.clone(),
+            Some(Joined {
+                stage: Stage::Connected(had),
+                ..
+            }) if same => had.reach.clone(),
             _ => None,
         };
         let look = link.reach.is_none().then(|| lease.dns.clone());
-        r.lease = Some(Held { lease, at: Instant::now(), phase: 0 });
+        r.lease = Some(Held {
+            lease,
+            at: Instant::now(),
+            phase: 0,
+        });
         if let Some(j) = &mut self.state.joined {
             j.stage = Stage::Connected(link);
         }
@@ -622,7 +767,13 @@ impl Station {
         if self.running.as_ref().is_none_or(|r| r.probed != n) {
             return;
         }
-        let Some(Joined { stage: Stage::Connected(link), .. }) = &mut self.state.joined else { return };
+        let Some(Joined {
+            stage: Stage::Connected(link),
+            ..
+        }) = &mut self.state.joined
+        else {
+            return;
+        };
         let _ = skyward_sys::kmsg(&format!("the network on {} {reach}", self.cfg.interface));
         let online = reach == Reach::Online;
         link.reach = Some(reach);
@@ -641,7 +792,14 @@ impl Station {
     /// the time on a thread of its own, their names looked up in the
     /// network's own DNS servers.
     fn ask_time(&mut self) {
-        let Some(dns) = self.running.as_ref().and_then(|r| r.lease.as_ref()).map(|h| h.lease.dns.clone()) else { return };
+        let Some(dns) = self
+            .running
+            .as_ref()
+            .and_then(|r| r.lease.as_ref())
+            .map(|h| h.lease.dns.clone())
+        else {
+            return;
+        };
         if !self.sought.online() {
             return;
         }
@@ -656,10 +814,18 @@ impl Station {
     /// has become of the network since.
     fn timed(&mut self, answer: Result<Time>) {
         let set = answer.and_then(|time| {
-            let stood = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let stood = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
             let now = time.now();
             skyward_sys::clock::set(now)?;
-            Ok(format!("clock set to {} ms, as {} at stratum {} gave it; it stood at {} ms", now.as_millis(), time.server, time.stratum, stood.as_millis()))
+            Ok(format!(
+                "clock set to {} ms, as {} at stratum {} gave it; it stood at {} ms",
+                now.as_millis(),
+                time.server,
+                time.stratum,
+                stood.as_millis()
+            ))
         });
         match set {
             Ok(done) => {
@@ -693,7 +859,10 @@ impl Station {
         if r.counted.take().is_some() {
             self.tell.tell(Report::Traffic(Traffic::default()));
         }
-        self.servers.lock().expect("the DNS servers are not held by a thread that panicked").clear();
+        self.servers
+            .lock()
+            .expect("the DNS servers are not held by a thread that panicked")
+            .clear();
     }
 
     fn timers(&mut self) {
@@ -730,11 +899,16 @@ impl Station {
     /// Read what has gone over the interface, and tell how fast it went
     /// since the last reading.
     fn count(&mut self, now: Instant) {
-        let stats = Path::new("/sys/class/net").join(&self.cfg.interface).join("statistics");
+        let stats = Path::new("/sys/class/net")
+            .join(&self.cfg.interface)
+            .join("statistics");
         let read = |name: &str| -> Result<u64> {
             let path = stats.join(name);
-            let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-            text.trim().parse().with_context(|| format!("{} holds no count", path.display()))
+            let text =
+                fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+            text.trim()
+                .parse()
+                .with_context(|| format!("{} holds no count", path.display()))
         };
         let (rx, tx) = match (read("rx_bytes"), read("tx_bytes")) {
             (Ok(rx), Ok(tx)) => (rx, tx),
@@ -743,8 +917,13 @@ impl Station {
         let Some(r) = &mut self.running else { return };
         if let Some(c) = r.counted {
             let secs = now.duration_since(c.at).as_secs_f64();
-            let rate = |total: u64, before: u64| (total.saturating_sub(before) as f64 / secs).round() as u64;
-            self.tell.tell(Report::Traffic(Traffic { rx: rate(rx, c.rx), tx: rate(tx, c.tx) }));
+            let rate = |total: u64, before: u64| {
+                (total.saturating_sub(before) as f64 / secs).round() as u64
+            };
+            self.tell.tell(Report::Traffic(Traffic {
+                rx: rate(rx, c.rx),
+                tx: rate(tx, c.tx),
+            }));
         }
         r.counted = Some(Counted { at: now, rx, tx });
     }
@@ -753,10 +932,19 @@ impl Station {
     fn poll_link(&mut self) {
         let Some(r) = &mut self.running else { return };
         r.polled_at = Instant::now();
-        let Some(Joined { stage: Stage::Connected(link), .. }) = &mut self.state.joined else { return };
+        let Some(Joined {
+            stage: Stage::Connected(link),
+            ..
+        }) = &mut self.state.joined
+        else {
+            return;
+        };
         // A plain STATUS has Android's supplicant tell every listener again
         // that the network is connected; this one leaves that out.
-        let (signal, status) = match (r.control.ask("SIGNAL_POLL"), r.control.ask("STATUS-NO_EVENTS")) {
+        let (signal, status) = match (
+            r.control.ask("SIGNAL_POLL"),
+            r.control.ask("STATUS-NO_EVENTS"),
+        ) {
             (Ok(signal), Ok(status)) => (signal, status),
             (Err(e), _) | (_, Err(e)) => return self.lost(e),
         };
@@ -768,28 +956,46 @@ impl Station {
             link.frequency = f;
         }
         link.speed = fields.get("LINKSPEED").and_then(|v| v.parse().ok());
-        link.generation = supplicant::fields(&status).get("wifi_generation").and_then(|v| v.parse().ok());
+        link.generation = supplicant::fields(&status)
+            .get("wifi_generation")
+            .and_then(|v| v.parse().ok());
     }
 }
 
-/// Load the driver where its interface is not there yet, and bring the
-/// interface up.
-fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
-    let net = Path::new("/sys/class/net").join(&cfg.interface);
-    if !net.exists() {
+/// Stage the declared firmware and module before powering up the hardware.
+fn prepare_driver(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+    if !Path::new("/sys/class/net").join(&cfg.interface).exists() {
         for file in &cfg.firmware {
             crate::firmware::place(file)?;
         }
-        for path in skyward_modules::load(modules, &cfg.modules)? {
-            skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+        if !(cfg.qcom_remote_storage_zram
+            && cfg.modules == ["wlan"]
+            && crate::wlan_qcom::load_compact_jason_module()?)
+        {
+            for path in skyward_modules::load(modules, &cfg.modules)? {
+                skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+            }
         }
+    }
+    Ok(())
+}
+
+fn bring_up(cfg: &Config) -> Result<()> {
+    let net = Path::new("/sys/class/net").join(&cfg.interface);
+    if !net.exists() {
         for w in &cfg.writes {
-            fs::write(&w.path, &w.value).with_context(|| format!("write {:?} to {}", w.value, w.path))?;
+            fs::write(&w.path, &w.value)
+                .with_context(|| format!("write {:?} to {}", w.value, w.path))?;
         }
     }
     let until = Instant::now() + INTERFACE_WAIT;
     while !net.exists() {
-        ensure!(Instant::now() < until, "the driver made no {} in {} seconds", cfg.interface, INTERFACE_WAIT.as_secs());
+        ensure!(
+            Instant::now() < until,
+            "the driver made no {} in {} seconds",
+            cfg.interface,
+            INTERFACE_WAIT.as_secs()
+        );
         thread::sleep(INTERFACE_POLL);
     }
     // The driver makes its interface before it will take it up: on a cold
@@ -809,7 +1015,9 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
 /// Whether what the driver answered says it has the interface but is not
 /// ready to have it taken up yet.
 fn still_coming_up(e: &anyhow::Error) -> bool {
-    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| io.raw_os_error() == Some(libc::EBUSY))
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.raw_os_error() == Some(libc::EBUSY))
 }
 
 /// Start the supplicant on the interface, and wait for its control socket.
@@ -817,13 +1025,25 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     let home = Path::new(HOME);
     let sockets = home.join("sockets");
     fs::create_dir_all(&sockets).with_context(|| format!("make {}", sockets.display()))?;
-    fs::set_permissions(home, fs::Permissions::from_mode(0o755)).with_context(|| format!("open {} to the supplicant", home.display()))?;
-    std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
-    fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
+    fs::set_permissions(home, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("open {} to the supplicant", home.display()))?;
+    std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI))
+        .with_context(|| format!("give {} to the supplicant", sockets.display()))?;
+    fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770))
+        .with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
     let settings = home.join("wpa_supplicant.conf");
-    fs::write(&settings, format!("ctrl_interface={}\nupdate_config=0\np2p_disabled=1\npmf=1\nsae_pwe=2\n", sockets.display()))
-        .with_context(|| format!("write {}", settings.display()))?;
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).with_context(|| format!("open {} to the supplicant", settings.display()))?;
+    // The standalone build omits P2P and does not recognize its setting.
+    let p2p = if cfg.service.is_empty() { "" } else { "p2p_disabled=1\n" };
+    fs::write(
+        &settings,
+        format!(
+            "ctrl_interface={}\nupdate_config=0\n{p2p}pmf=1\nsae_pwe=2\n",
+            sockets.display()
+        ),
+    )
+    .with_context(|| format!("write {}", settings.display()))?;
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o644))
+        .with_context(|| format!("open {} to the supplicant", settings.display()))?;
     let socket = sockets.join(&cfg.interface);
     // One an earlier run left would answer nothing.
     if socket.exists() {
@@ -857,7 +1077,10 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         }
         if Instant::now() >= until {
             end(&mut child, None);
-            bail!("wpa_supplicant opened no control socket in {} seconds", SOCKET_WAIT.as_secs());
+            bail!(
+                "wpa_supplicant opened no control socket in {} seconds",
+                SOCKET_WAIT.as_secs()
+            );
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -883,21 +1106,30 @@ fn end(child: &mut Child, control: Option<&Control>) {
 /// Resolve the optional automatic profile against the installed vendor.
 /// Both AIDL and HIDL names must be offered before either directory starts.
 pub fn descriptions(cfg: &Config) -> Result<Vec<String>> {
+    if cfg.service.is_empty() {
+        return Ok(Vec::new());
+    }
     if cfg.service != "auto" {
         return Ok(vec![cfg.service.clone()]);
     }
-    let mut files = vec![PathBuf::from("/vendor/etc/vintf/manifest.xml"),
-        PathBuf::from("/vendor/manifest.xml")];
+    let mut files = vec![
+        PathBuf::from("/vendor/etc/vintf/manifest.xml"),
+        PathBuf::from("/vendor/manifest.xml"),
+    ];
     if let Ok(entries) = fs::read_dir("/vendor/etc/vintf/manifest") {
-        files.extend(entries.flatten().map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "xml")));
+        files.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "xml")),
+        );
     }
     let mut names = Vec::new();
     for file in files.into_iter().filter(|file| file.is_file()) {
-        let text = fs::read_to_string(&file)
-            .with_context(|| format!("read {}", file.display()))?;
+        let text = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
         for described in skyward_programs::description::read(&text)
-            .with_context(|| format!("read WLAN services from {}", file.display()))? {
+            .with_context(|| format!("read WLAN services from {}", file.display()))?
+        {
             if described.package.ends_with("wifi.supplicant") {
                 names.push(described.name());
             }
@@ -905,6 +1137,9 @@ pub fn descriptions(cfg: &Config) -> Result<Vec<String>> {
     }
     names.sort();
     names.dedup();
-    ensure!(!names.is_empty(), "installed vendor declares no WLAN supplicant service");
+    ensure!(
+        !names.is_empty(),
+        "installed vendor declares no WLAN supplicant service"
+    );
     Ok(names)
 }

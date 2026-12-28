@@ -7,6 +7,8 @@ soc = { hans = "第一代骁龙®8+移动平台", hant = "Snapdragon® 8+ Gen 1 
 os_version_prop = "ro.mi.os.version.incremental"
 
 [recovery]
+# Include the bundled read-only NTFS fallback for USB drives.
+ntfs3g = true
 # These verified per-vendor-SDK services need explicit loader/library order.
 # Do not also start upstream's automatically discovered key services.
 manual_key_services = true

@@ -1,0 +1,89 @@
+# Optional Wi-Fi config for the Xiaomi Mi Note 3 with the matching 4.19 wlan.ko.
+# Append to jason.toml and add vendor_boot as the first modules.sources entry.
+# Use Android 11 paths by default; MIUI Android 9 uses its system/vendor tree.
+# Remote storage uses the RAM isolation in wlan_qcom, never the real modem NV.
+[wlan]
+qcom_remote_storage = true
+qcom_remote_storage_zram = true
+jason_miui_pie = true
+modules = ["wlan"]
+writes = [{ path = "/sys/kernel/boot_adsp/boot", value = "1" }, { path = "/dev/wlan", value = "ON\u0000" }]
+firmware = [
+    # This kernel requests adsp.* even though the Jason device tree selects adsp_c8.
+    { name = "adsp.mdt", path = "/firmware/image/adsp_c8.mdt" },
+    { name = "adsp.b00", path = "/firmware/image/adsp_c8.b00" },
+    { name = "adsp.b01", path = "/firmware/image/adsp_c8.b01" },
+    { name = "adsp.b02", path = "/firmware/image/adsp_c8.b02" },
+    { name = "adsp.b03", path = "/firmware/image/adsp_c8.b03" },
+    { name = "adsp.b04", path = "/firmware/image/adsp_c8.b04" },
+    { name = "adsp.b05", path = "/firmware/image/adsp_c8.b05" },
+    { name = "adsp.b06", path = "/firmware/image/adsp_c8.b06" },
+    { name = "adsp.b07", path = "/firmware/image/adsp_c8.b07" },
+    { name = "adsp.b08", path = "/firmware/image/adsp_c8.b08" },
+    { name = "adsp.b09", path = "/firmware/image/adsp_c8.b09" },
+    { name = "adsp.b10", path = "/firmware/image/adsp_c8.b10" },
+    { name = "adsp.b11", path = "/firmware/image/adsp_c8.b11" },
+    { name = "adsp.b12", path = "/firmware/image/adsp_c8.b12" },
+    { name = "adsp.b13", path = "/firmware/image/adsp_c8.b13" },
+    { name = "adsp.b14", path = "/firmware/image/adsp_c8.b14" },
+    { name = "adsp.b15", path = "/firmware/image/adsp_c8.b15" },
+    { name = "adsp.b16", path = "/firmware/image/adsp_c8.b16" },
+    { name = "adsp.b17", path = "/firmware/image/adsp_c8.b17" },
+    { name = "adsp.b18", path = "/firmware/image/adsp_c8.b18" },
+    { name = "adsp.b19", path = "/firmware/image/adsp_c8.b19" },
+    { name = "adsp.b20", path = "/firmware/image/adsp_c8.b20" },
+    { name = "adsp.b21", path = "/firmware/image/adsp_c8.b21" },
+    { name = "adsp.b22", path = "/firmware/image/adsp_c8.b22" },
+    { name = "wlan/qca_cld/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/wlan_mac.bin", partition = "persist", path = "wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/skyward/jason-wpa-supplicant"
+service = ""
+probe = "http://connect.rom.miui.com/generate_204"
+
+[[wlan.services]]
+path = "/skyward/qrtr-ns"
+args = ["-f"]
+
+[[wlan.services]]
+path = "/vendor/bin/vndservicemanager"
+args = ["/dev/vndbinder"]
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pd-mapper"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/tftp_server"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/rmt_storage"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pm-service"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/pm-proxy"
+args = []
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]
+
+[[wlan.services]]
+path = "/vendor/bin/cnss-daemon"
+args = ["-n", "-l"]
+loader = "/system_root/system/apex/com.android.runtime/bin/linker64"
+libraries = ["/vendor/lib64", "/system_root/system/apex/com.android.runtime/lib64/bionic", "/vendor/apex/com.android.vndk.current.on_vendor/lib64", "/system_root/system/apex/com.android.vndk.current/lib64", "/system_root/system/lib64"]

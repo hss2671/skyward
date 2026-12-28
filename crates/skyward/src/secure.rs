@@ -2,7 +2,7 @@
 //! recovery: the libraries their partitions were built against, and a
 //! service directory that knows the phone describes them.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,13 @@ use std::time::{Duration, Instant};
 
 /// Where a phone keeps the bundles of shared libraries its own partitions
 /// were built against.
-const BUNDLE_DIRS: [&str; 5] = ["/mnt/system_ext/apex", "/mnt/system/system/apex", "/mnt/product/apex", "/vendor/apex", "/system_root/system/apex"];
+const BUNDLE_DIRS: [&str; 5] = [
+    "/mnt/system_ext/apex",
+    "/mnt/system/system/apex",
+    "/mnt/product/apex",
+    "/vendor/apex",
+    "/system_root/system/apex",
+];
 
 /// The file inside a bundle that holds its filesystem. It is stored whole,
 /// so the bundle can be opened where it lies.
@@ -30,9 +36,13 @@ static LEGACY_ALIASES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// cust vendor can belong to a different ROM, so don't load its HAL modules.
 pub fn prepare_legacy_fde() -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    for (path, uid, gid, mode) in [("/dev/qseecom", 1000, 1026, 0o660),
-        ("/dev/ion", 1000, 1000, 0o664), ("/dev/mmcblk0rpmb", 1000, 1000, 0o660)] {
-        std::os::unix::fs::chown(path, Some(uid), Some(gid)).with_context(|| format!("set legacy FDE owner of {path}"))?;
+    for (path, uid, gid, mode) in [
+        ("/dev/qseecom", 1000, 1026, 0o660),
+        ("/dev/ion", 1000, 1000, 0o664),
+        ("/dev/mmcblk0rpmb", 1000, 1000, 0o660),
+    ] {
+        std::os::unix::fs::chown(path, Some(uid), Some(gid))
+            .with_context(|| format!("set legacy FDE owner of {path}"))?;
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
     if !Path::new("/dev/block/mmcblk0rpmb").exists() {
@@ -40,7 +50,10 @@ pub fn prepare_legacy_fde() -> Result<()> {
     }
     let from = Path::new("/system_root/vendor/lib64/hw");
     let to = Path::new("/vendor/lib64/hw");
-    ensure!(from.join("keystore.sdm660.so").is_file(), "API28 FDE vendor has no matching keystore HAL");
+    ensure!(
+        from.join("keystore.sdm660.so").is_file(),
+        "API28 FDE vendor has no matching keystore HAL"
+    );
     if fs::canonicalize(from)? != fs::canonicalize(to)? {
         let mut aliases = LEGACY_ALIASES.lock().expect("legacy aliases poisoned");
         if !aliases.iter().any(|p| p == to) {
@@ -48,7 +61,10 @@ pub fn prepare_legacy_fde() -> Result<()> {
             let target = fs::metadata(to)?;
             let same = source.dev() == target.dev() && source.ino() == target.ino();
             if !same {
-                ensure!(!skyward_block::mount::is_mount_point(to)?, "another HAL directory is already mounted over API28 vendor");
+                ensure!(
+                    !skyward_block::mount::is_mount_point(to)?,
+                    "another HAL directory is already mounted over API28 vendor"
+                );
                 skyward_block::mount::bind(from, to)?;
             }
             aliases.push(to.to_path_buf());
@@ -153,8 +169,16 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
         .filter(|p| p.is_file())
         // Android 9 and older have no runtime APEX. Their loader lives
         // directly on system, alongside the matching bionic libraries.
-        .or_else(|| ["/system_root/system/bin/linker64", "/system_root/bin/linker64", "/mnt/system/system/bin/linker64"]
-            .into_iter().map(PathBuf::from).find(|p| p.is_file()))
+        .or_else(|| {
+            [
+                "/system_root/system/bin/linker64",
+                "/system_root/bin/linker64",
+                "/mnt/system/system/bin/linker64",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+        })
         .context("the installed system carries no runtime loader")?;
     let dir = loader.parent().expect("the loader is in a directory");
     fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
@@ -166,13 +190,23 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
     if loader.exists() {
         fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
     }
-    std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
+    std::os::unix::fs::symlink(&from, loader)
+        .with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
     // Recent libhidlbase checks these standard executable paths before it
     // talks to a hardware directory, even when that directory is running.
     let hardware_program = Path::new("/system/bin/hwservicemanager");
-    let installed_hardware = ["/mnt/system_ext/bin/hwservicemanager", "/system_root/system/system_ext/bin/hwservicemanager", "/system_root/system/bin/hwservicemanager", "/system_root/bin/hwservicemanager"].iter().map(Path::new).find(|p| p.is_file());
+    let installed_hardware = [
+        "/mnt/system_ext/bin/hwservicemanager",
+        "/system_root/system/system_ext/bin/hwservicemanager",
+        "/system_root/system/bin/hwservicemanager",
+        "/system_root/bin/hwservicemanager",
+    ]
+    .iter()
+    .map(Path::new)
+    .find(|p| p.is_file());
     if let Some(installed_hardware) = installed_hardware.filter(|_| !hardware_program.exists()) {
-        std::os::unix::fs::symlink(installed_hardware, hardware_program).context("expose installed hardware service directory")?;
+        std::os::unix::fs::symlink(installed_hardware, hardware_program)
+            .context("expose installed hardware service directory")?;
     }
     let driver = Path::new(HARDWARE_DRIVER);
     if !driver.exists() {
@@ -189,10 +223,14 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
     // The directory reads both of these as the user its init script names,
     // and what the recovery makes under its own umask is root's alone: they
     // are given the modes the system's own copies have.
-    fs::set_permissions(RECOVERY_LABELS, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .with_context(|| format!("open {RECOVERY_LABELS} to every user"))?;
+    fs::set_permissions(
+        RECOVERY_LABELS,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .with_context(|| format!("open {RECOVERY_LABELS} to every user"))?;
     let system = ["/system_root/system", "/system_root", "/mnt/system/system"]
-        .into_iter().find(|root| Path::new(root).join("build.prop").is_file())
+        .into_iter()
+        .find(|root| Path::new(root).join("build.prop").is_file())
         .context("installed system build.prop is missing")?;
     let hardware_labels = Path::new(system).join("etc/selinux/plat_hwservice_contexts");
     let service_labels = Path::new(system).join("etc/selinux/plat_service_contexts");
@@ -203,29 +241,44 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
     for from in labels {
         let into = Path::new(RECOVERY_LABELS).join(from.file_name().expect("a named file"));
         if legacy_fde && from == hardware_labels && !from.exists() {
-            fs::write(&into, concat!(
-                "android.hardware.keymaster::IKeymasterDevice u:object_r:hal_keymaster_hwservice:s0\n",
-                "android.hidl.manager::IServiceManager u:object_r:hidl_manager_hwservice:s0\n",
-                "android.hidl.base::IBase u:object_r:hidl_base_hwservice:s0\n"))?;
+            fs::write(
+                &into,
+                concat!(
+                    "android.hardware.keymaster::IKeymasterDevice u:object_r:hal_keymaster_hwservice:s0\n",
+                    "android.hidl.manager::IServiceManager u:object_r:hidl_manager_hwservice:s0\n",
+                    "android.hidl.base::IBase u:object_r:hidl_base_hwservice:s0\n"
+                ),
+            )?;
             // init may give recovery umask 0077. Unlike copy(), write()
             // does not inherit an installed file's readable mode, while
             // hwservicemanager runs as system rather than root.
             fs::set_permissions(&into, std::os::unix::fs::PermissionsExt::from_mode(0o644))
                 .with_context(|| format!("let the hardware directory read {}", into.display()))?;
         } else {
-            fs::copy(from, &into).with_context(|| format!("copy {} to {}", from.display(), into.display()))?;
+            fs::copy(from, &into)
+                .with_context(|| format!("copy {} to {}", from.display(), into.display()))?;
         }
     }
-    fs::create_dir_all(RECOVERY_DESCRIPTIONS).context("make recovery service description directory")?;
-    let manifest_dir = Path::new(RECOVERY_MANIFEST).parent().expect("manifest directory");
-    fs::set_permissions(manifest_dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .context("let service directories traverse recovery VINTF directory")?;
+    fs::create_dir_all(RECOVERY_DESCRIPTIONS)
+        .context("make recovery service description directory")?;
+    let manifest_dir = Path::new(RECOVERY_MANIFEST)
+        .parent()
+        .expect("manifest directory");
+    fs::set_permissions(
+        manifest_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .context("let service directories traverse recovery VINTF directory")?;
     // HIDL-only devices do not pass through publish_descriptions. Their
     // directory still reads every stock fragment as a framework fragment.
     say_framework(Path::new(RECOVERY_DESCRIPTIONS))?;
-    fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?).with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
-    fs::set_permissions(RECOVERY_MANIFEST, std::os::unix::fs::PermissionsExt::from_mode(0o644))
-        .with_context(|| format!("let every user read {RECOVERY_MANIFEST}"))?;
+    fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?)
+        .with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
+    fs::set_permissions(
+        RECOVERY_MANIFEST,
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .with_context(|| format!("let every user read {RECOVERY_MANIFEST}"))?;
     // The directory turns itself off when it cannot find its own
     // description, and a run of it before this was written may have left
     // that behind.
@@ -241,7 +294,9 @@ fn describe_hardware(wanted: &[String]) -> Result<String> {
     let mut out = String::from("<manifest version=\"1.0\" type=\"framework\">\n");
     let mut seen = BTreeSet::new();
     for name in std::iter::once(HARDWARE_DIRECTORY).chain(wanted.iter().map(String::as_str)) {
-        if !seen.insert(name) { continue; }
+        if !seen.insert(name) {
+            continue;
+        }
         let (package, rest) = name
             .split_once('@')
             .with_context(|| format!("{name} does not read as a hardware service's name"))?;
@@ -259,19 +314,27 @@ fn describe_hardware(wanted: &[String]) -> Result<String> {
 /// against and give the directory they are in. A phone whose partitions
 /// need no bundle has none to open.
 pub fn libraries() -> Result<Option<PathBuf>> {
-    let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(None) };
+    let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else {
+        return Ok(None);
+    };
     let named = bundle(&format!("com.android.vndk.v{version}"))?;
     // Some Android 12 ports ship the vendor ABI bundle under "current".
     // Use that only when no numbered bundle was found in the installed OS.
-    let at = match named { Some(at) => Some(at), None => bundle("com.android.vndk.current")? };
+    let at = match named {
+        Some(at) => Some(at),
+        None => bundle("com.android.vndk.current")?,
+    };
     Ok(at.map(|at| at.join(BUNDLE_LIBS)))
 }
 
 /// Open modules explicitly named by the selected services' loader and
 /// library paths, including legacy vendors with no ro.vndk.version.
-pub fn prepare_bundles<'a>(services: impl Iterator<Item = &'a skyward_config::Service>) -> Result<()> {
-    let names: BTreeSet<_> = services.flat_map(|s| s.loader.iter().chain(&s.interpreter).chain(&s.preload).chain(&s.libraries))
-        .filter_map(|path| crate::bundles::named_by(Path::new(path)))
+pub fn prepare_bundles<'a>(
+    services: impl Iterator<Item = &'a skyward_config::Service>,
+) -> Result<()> {
+    let names: BTreeSet<_> = services
+        .flat_map(skyward_config::Service::runtime_paths)
+        .filter_map(crate::bundles::named_by)
         .collect();
     for name in names {
         bundle(name)?;
@@ -296,63 +359,110 @@ fn bundle(name: &str) -> Result<Option<PathBuf>> {
             skyward_block::mount::bind(&from, &at)?;
             // The installed partitions were mounted read-only; the bind
             // inherits that flag and does not require a loop device.
-            OPEN_BUNDLES.lock().expect("bundle list poisoned").push((at.clone(), None));
-            skyward_sys::kmsg(&format!("flattened APEX {} is mounted at {}", from.display(), at.display()))?;
+            OPEN_BUNDLES
+                .lock()
+                .expect("bundle list poisoned")
+                .push((at.clone(), None));
+            skyward_sys::kmsg(&format!(
+                "flattened APEX {} is mounted at {}",
+                from.display(),
+                at.display()
+            ))?;
             return Ok(Some(at));
         }
     };
-    let (offset, length) = image(&file)?;
+    let (offset, length, filesystem) = image(&file)?;
     // Android's loop worker uses the context of the opener's descriptor.
     // A legacy policy can deny kernel -> recovery:fd use although recovery
     // itself is permissive. Only the configured one-shot helper changes
     // domain; the recovery and its service children do not.
     let config = Path::new("/").join(skyward_config::ramdisk::CONFIG);
     let context = if config.is_file() {
-        skyward_config::DeviceConfig::load(&config)?.recovery.apex_loop_context
+        skyward_config::DeviceConfig::load(&config)?
+            .recovery
+            .apex_loop_context
     } else {
         None
     };
-    let device = match context {
-        None => skyward_block::loopdev::attach(&file, offset, length)?,
-        Some(context) => {
-            let output = std::process::Command::new("/system/bin/runcon")
-                .arg(&context)
-                .arg(std::env::current_exe().context("locate the APEX loop helper")?)
-                .arg("apex-loop")
-                .arg(&file)
-                .arg(offset.to_string())
-                .arg(length.to_string())
-                .output()
-                .with_context(|| format!("start the APEX loop helper in {context}"))?;
-            ensure!(output.status.success(), "APEX loop helper in {context} ended with {}: {}",
-                output.status, String::from_utf8_lossy(&output.stderr).trim());
-            let text = std::str::from_utf8(&output.stdout).context("APEX loop helper returned a non-text device")?.trim();
-            let device = PathBuf::from(text);
-            ensure!(device.is_absolute() && device.exists()
+    let device =
+        match context {
+            None => skyward_block::loopdev::attach(&file, offset, length)?,
+            Some(context) => {
+                let output = std::process::Command::new("/system/bin/runcon")
+                    .arg(&context)
+                    .arg(std::env::current_exe().context("locate the APEX loop helper")?)
+                    .arg("apex-loop")
+                    .arg(&file)
+                    .arg(offset.to_string())
+                    .arg(length.to_string())
+                    .output()
+                    .with_context(|| format!("start the APEX loop helper in {context}"))?;
+                ensure!(
+                    output.status.success(),
+                    "APEX loop helper in {context} ended with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                let text = std::str::from_utf8(&output.stdout)
+                    .context("APEX loop helper returned a non-text device")?
+                    .trim();
+                let device = PathBuf::from(text);
+                ensure!(device.is_absolute() && device.exists()
                 && device.file_name().and_then(|n| n.to_str())
                     .and_then(|n| n.strip_prefix("loop"))
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())),
                 "APEX loop helper returned an invalid device: {text:?}");
-            skyward_sys::kmsg(&format!("{} opened for {} by the {context} loop helper", device.display(), file.display()))?;
-            device
-        }
-    };
-    OPEN_BUNDLES.lock().expect("bundle list poisoned").push((at.clone(), Some(device.clone())));
+                skyward_sys::kmsg(&format!(
+                    "{} opened for {} by the {context} loop helper",
+                    device.display(),
+                    file.display()
+                ))?;
+                device
+            }
+        };
+    OPEN_BUNDLES
+        .lock()
+        .expect("bundle list poisoned")
+        .push((at.clone(), Some(device.clone())));
     fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-    skyward_block::mount::mount_ro(&device, &at)?;
+    // A wrong filesystem driver can return EIO instead of EINVAL on older
+    // kernels. Use the type found in the payload, keeping real errors fatal.
+    let filesystem = match filesystem.as_deref() {
+        Some(filesystem) => {
+            skyward_block::mount::mount(&device, &at, filesystem, &["ro".into()])?;
+            filesystem
+        }
+        None => skyward_block::mount::mount_ro(&device, &at)?,
+    };
+    skyward_sys::kmsg(&format!(
+        "APEX {} is mounted at {} ({filesystem})",
+        file.display(),
+        at.display()
+    ))?;
     Ok(Some(at))
 }
 
 /// Where the filesystem lies inside a bundle.
-fn image(file: &Path) -> Result<(u64, u64)> {
+fn image(file: &Path) -> Result<(u64, u64, Option<String>)> {
     let f = fs::File::open(file).with_context(|| format!("open {}", file.display()))?;
-    let mut bundle = zip::ZipArchive::new(f).with_context(|| format!("read what is in {}", file.display()))?;
-    let entry = bundle.by_name(BUNDLE_IMAGE).with_context(|| format!("{} holds no {BUNDLE_IMAGE}", file.display()))?;
+    let mut bundle =
+        zip::ZipArchive::new(f).with_context(|| format!("read what is in {}", file.display()))?;
+    let mut entry = bundle
+        .by_name(BUNDLE_IMAGE)
+        .with_context(|| format!("{} holds no {BUNDLE_IMAGE}", file.display()))?;
     if entry.compression() != zip::CompressionMethod::Stored {
-        anyhow::bail!("{} keeps its {BUNDLE_IMAGE} packed, which cannot be opened where it lies", file.display());
+        anyhow::bail!(
+            "{} keeps its {BUNDLE_IMAGE} packed, which cannot be opened where it lies",
+            file.display()
+        );
     }
-    let start = entry.data_start().with_context(|| format!("{BUNDLE_IMAGE} in {} says where it is not", file.display()))?;
-    Ok((start, entry.size()))
+    let start = entry
+        .data_start()
+        .with_context(|| format!("{BUNDLE_IMAGE} in {} says where it is not", file.display()))?;
+    let size = entry.size();
+    let filesystem = skyward_block::probe::filesystem_in(&mut entry)
+        .with_context(|| format!("read {BUNDLE_IMAGE} filesystem in {}", file.display()))?;
+    Ok((start, size, filesystem))
 }
 
 /// Tell the phone's service directory of the services in `wanted`, which
@@ -378,17 +488,35 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     // already, as they do of the boot control on some phones, is left out.
     let mut shipped = vec![PathBuf::from(RECOVERY_MANIFEST)];
     for entry in fs::read_dir(into).with_context(|| format!("read {}", into.display()))? {
-        shipped.push(entry.with_context(|| format!("read {}", into.display()))?.path());
+        shipped.push(
+            entry
+                .with_context(|| format!("read {}", into.display()))?
+                .path(),
+        );
     }
     let mut told = Vec::new();
-    for path in shipped.iter().filter(|p| **p != to && p.extension().is_some_and(|e| e == "xml") && p.is_file()) {
+    for path in shipped
+        .iter()
+        .filter(|p| **p != to && p.extension().is_some_and(|e| e == "xml") && p.is_file())
+    {
         let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let services = skyward_programs::description::read(&text).with_context(|| format!("read {}", path.display()))?;
-        told.extend(services.iter().map(skyward_programs::description::Described::name));
+        let services = skyward_programs::description::read(&text)
+            .with_context(|| format!("read {}", path.display()))?;
+        told.extend(
+            services
+                .iter()
+                .map(skyward_programs::description::Described::name),
+        );
     }
-    let untold: Vec<String> = wanted.iter().filter(|name| !told.contains(name)).cloned().collect();
-    fs::write(&to, skyward_programs::description::offering(&untold)?).with_context(|| format!("write {}", to.display()))?;
-    fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o644)).with_context(|| format!("let every user read {}", to.display()))?;
+    let untold: Vec<String> = wanted
+        .iter()
+        .filter(|name| !told.contains(name))
+        .cloned()
+        .collect();
+    fs::write(&to, skyward_programs::description::offering(&untold)?)
+        .with_context(|| format!("write {}", to.display()))?;
+    fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+        .with_context(|| format!("let every user read {}", to.display()))?;
     let rewritten = say_framework(into)?;
     // The directory reads the descriptions once and keeps to them, so one
     // that read them before these were written has to start again to see
@@ -404,9 +532,9 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
         || {
             let binder = skyward_binder::driver::Binder::open()?;
             for name in wanted {
-                if !skyward_binder::service::declared(&binder, name)
-                    .with_context(|| format!("ask the service directory whether it knows {name} described"))?
-                {
+                if !skyward_binder::service::declared(&binder, name).with_context(|| {
+                    format!("ask the service directory whether it knows {name} described")
+                })? {
                     return Ok(true);
                 }
             }
@@ -417,7 +545,8 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
             // registered with it to register again.
             let registered = registered()?;
             let was = crate::services::running(DIRECTORY_PROGRAM);
-            skyward_sys::set_prop("ctl.restart", DIRECTORY_SERVICE).context("have the service directory start again")?;
+            skyward_sys::set_prop("ctl.restart", DIRECTORY_SERVICE)
+                .context("have the service directory start again")?;
             answering_again(was)?;
             register_again(&registered)
         },
@@ -446,19 +575,27 @@ pub fn select_directory(services: &[skyward_config::Service]) -> Result<()> {
         .parse()
         .context("service directory SDK is not a number")?;
     skyward_sys::set_prop("skyward.servicemanager.sdk", &sdk)?;
-    skyward_sys::set_prop("skyward.binder.header", if installed { "SYST" } else { "RECO" })
+    skyward_sys::set_prop(
+        "skyward.binder.header",
+        if installed { "SYST" } else { "RECO" },
+    )
 }
 
 /// What has registered with the service directory, each with the init
 /// service whose process serves it; the directory's own entry is left out.
 fn registered() -> Result<Vec<(String, String)>> {
-    let Some(directory) = crate::services::running(DIRECTORY_PROGRAM) else { return Ok(Vec::new()) };
+    let Some(directory) = crate::services::running(DIRECTORY_PROGRAM) else {
+        return Ok(Vec::new());
+    };
     let binder = skyward_binder::driver::Binder::open()?;
     let started = skyward_sys::props(SERVICE_PIDS);
     let mut out = Vec::new();
     for name in skyward_binder::service::names(&binder)? {
-        let Some(service) = skyward_binder::service::find(&binder, &name)? else { continue };
-        let pid = skyward_binder::service::pid(&service).with_context(|| format!("ask which process serves {name}"))?;
+        let Some(service) = skyward_binder::service::find(&binder, &name)? else {
+            continue;
+        };
+        let pid = skyward_binder::service::pid(&service)
+            .with_context(|| format!("ask which process serves {name}"))?;
         if pid == directory {
             continue;
         }
@@ -476,19 +613,27 @@ fn registered() -> Result<Vec<(String, String)>> {
 /// out the pause it keeps between two starts of a service, seconds after
 /// the service last started; stopping it and starting it does not.
 fn register_again(registered: &[(String, String)]) -> Result<()> {
-    let services: BTreeSet<&str> = registered.iter().map(|(_, service)| service.as_str()).collect();
+    let services: BTreeSet<&str> = registered
+        .iter()
+        .map(|(_, service)| service.as_str())
+        .collect();
     for service in &services {
-        skyward_sys::set_prop("ctl.stop", service).with_context(|| format!("have init stop {service}"))?;
+        skyward_sys::set_prop("ctl.stop", service)
+            .with_context(|| format!("have init stop {service}"))?;
     }
     for service in &services {
         skyward_sys::wait_prop(&format!("init.svc.{service}"), "stopped", STOP_TIMEOUT)?;
-        skyward_sys::set_prop("ctl.start", service).with_context(|| format!("have init start {service} again"))?;
+        skyward_sys::set_prop("ctl.start", service)
+            .with_context(|| format!("have init start {service} again"))?;
     }
     let binder = skyward_binder::driver::Binder::open()?;
     let until = Instant::now() + REGISTER_TIMEOUT;
     for (name, service) in registered {
         while skyward_binder::service::find(&binder, name)?.is_none() {
-            ensure!(Instant::now() < until, "{name} has not registered again since init started {service} again");
+            ensure!(
+                Instant::now() < until,
+                "{name} has not registered again since init started {service} again"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         skyward_sys::kmsg(&format!("{name} registered again from {service}"))?;
@@ -502,7 +647,8 @@ fn register_again(registered: &[(String, String)]) -> Result<()> {
 /// the two readers drops the whole set over one description that says it
 /// is the phone's.
 fn as_framework(text: &str) -> String {
-    text.replace("type=\"device\"", "type=\"framework\"").replace("type='device'", "type='framework'")
+    text.replace("type=\"device\"", "type=\"framework\"")
+        .replace("type='device'", "type='framework'")
 }
 
 /// Say the same of the descriptions already there, which a recovery ships
@@ -510,7 +656,9 @@ fn as_framework(text: &str) -> String {
 fn say_framework(dir: &Path) -> Result<usize> {
     let mut rewritten = 0;
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry.with_context(|| format!("read {}", dir.display()))?.path();
+        let path = entry
+            .with_context(|| format!("read {}", dir.display()))?
+            .path();
         if path.extension().is_none_or(|e| e != "xml") {
             continue;
         }

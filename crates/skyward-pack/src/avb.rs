@@ -6,7 +6,7 @@
 //! anything but a vbmeta image, as a stock footer left behind an image
 //! written over the start of the partition does.
 
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
 /// The unit avbtool lays an image and its vbmeta image out in.
@@ -22,9 +22,21 @@ const RELEASE: &[u8] = b"skyward-pack";
 /// vbmeta image carries `rollback_index`, which the bootloader holds against
 /// its stored one per partition: a stock recovery written there first set
 /// the bar, and a lower image is refused as a rollback even unlocked.
-pub fn footed(image: &[u8], partition: &str, partition_size: usize, salt: &[u8], rollback_index: u64) -> Result<Vec<u8>> {
-    let digest = Sha256::new().chain_update(salt).chain_update(image).finalize();
-    let vbmeta = vbmeta(&hash_descriptor(image.len() as u64, partition, salt, &digest), rollback_index);
+pub fn footed(
+    image: &[u8],
+    partition: &str,
+    partition_size: usize,
+    salt: &[u8],
+    rollback_index: u64,
+) -> Result<Vec<u8>> {
+    let digest = Sha256::new()
+        .chain_update(salt)
+        .chain_update(image)
+        .finalize();
+    let vbmeta = vbmeta(
+        &hash_descriptor(image.len() as u64, partition, salt, &digest),
+        rollback_index,
+    );
     let offset = image.len().next_multiple_of(BLOCK);
     let end = offset + vbmeta.len().next_multiple_of(BLOCK);
     ensure!(
@@ -89,7 +101,19 @@ fn vbmeta(descriptors: &[u8], rollback_index: u64) -> Vec<u8> {
     // metadata and the descriptors, then the rollback index, which ends the
     // eleven 8-byte fields of the header at the flags.
     let n = descriptors.len();
-    let fields: [u64; 11] = [0, 0, 0, 0, n as u64, 0, n as u64, 0, 0, n as u64, rollback_index];
+    let fields: [u64; 11] = [
+        0,
+        0,
+        0,
+        0,
+        n as u64,
+        0,
+        n as u64,
+        0,
+        0,
+        n as u64,
+        rollback_index,
+    ];
     for field in fields {
         v.extend_from_slice(&field.to_be_bytes());
     }
@@ -148,7 +172,10 @@ mod tests {
     #[test]
     fn an_image_that_leaves_no_room_for_its_vbmeta_and_footer_is_refused() {
         let image = vec![b'S'; 8192];
-        assert!(footed(&image, "recovery", 16384, &SALT, 0).is_ok(), "a block each for the vbmeta image and the footer");
+        assert!(
+            footed(&image, "recovery", 16384, &SALT, 0).is_ok(),
+            "a block each for the vbmeta image and the footer"
+        );
         assert!(footed(&image, "recovery", 12288, &SALT, 0).is_err());
     }
 
@@ -160,9 +187,18 @@ mod tests {
         }
         let mut raised = avbtool(4096).to_vec();
         let footer = raised.len() - FOOTER_LEN;
-        let offset = u64::from_be_bytes(raised[footer + 20..footer + 28].try_into().unwrap()) as usize;
+        let offset =
+            u64::from_be_bytes(raised[footer + 20..footer + 28].try_into().unwrap()) as usize;
         raised[offset + 112..offset + 120].copy_from_slice(&1u64.to_be_bytes());
-        assert_eq!(stock_rollback_index(&raised), Some(1), "a stock image set at 1");
-        assert_eq!(stock_rollback_index(&[0; 512]), None, "not an image with a footer");
+        assert_eq!(
+            stock_rollback_index(&raised),
+            Some(1),
+            "a stock image set at 1"
+        );
+        assert_eq!(
+            stock_rollback_index(&[0; 512]),
+            None,
+            "not an image with a footer"
+        );
     }
 }

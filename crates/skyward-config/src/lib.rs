@@ -1277,11 +1277,14 @@ impl DeviceConfig {
                     "/vendor/bin/pm-service",
                     "/vendor/bin/cnss-daemon",
                 ];
-                let required: &[&str] = if cfg.device.codename == "jason" {
-                    &sdm660
-                } else {
-                    &sdm845
-                };
+                // Both SDM660 profiles use the static QRTR helper and the
+                // pm-proxy stage; polaris (SDM845) keeps the vendor helper.
+                let required: &[&str] =
+                    if matches!(cfg.device.codename.as_str(), "jason" | "wayne") {
+                        &sdm660
+                    } else {
+                        &sdm845
+                    };
                 let paths: Vec<_> = wlan.services.iter().map(|s| s.path.as_str()).collect();
                 ensure!(
                     paths == required,
@@ -1717,7 +1720,26 @@ path = "/vendor/bin/b-hal"
                 "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
             );
         }
-        assert_eq!(selected("35").len(), 4);
+        let services = selected("35");
+        assert_eq!(services.len(), 5, "SDK35");
+        assert_eq!(services[0].path, "/system/bin/sh");
+        assert!(services[0].oneshot);
+        assert!(services[0].args[1].contains("/dev/mmcblk0rpmb"));
+        assert!(services[0].args[1].contains("ln -s /dev/mmcblk0rpmb /dev/block/mmcblk0rpmb"));
+        assert_eq!(
+            services[1].path,
+            "/system_root/system/system_ext/bin/hwservicemanager"
+        );
+        assert_eq!(services[2].path, "/vendor/bin/qseecomd");
+        assert_eq!(services[2].preload, ["/skyward/liblegacy-rpmb-compat.so"]);
+        assert_eq!(
+            services[3].path,
+            "/vendor/bin/hw/android.hardware.keymaster@3.0-service"
+        );
+        assert_eq!(
+            services[4].path,
+            "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
+        );
         assert!(selected("29").is_empty());
     }
 
@@ -3021,7 +3043,6 @@ codename = "sample"
         }
         for text in [
             include_str!("../../../devices/diting.toml"),
-            include_str!("../../../devices/wayne.toml"),
         ] {
             assert!(
                 !DeviceConfig::parse(text)
@@ -3030,15 +3051,33 @@ codename = "sample"
                     .is_some_and(|w| w.qcom_remote_storage)
             );
         }
-        // The Note 3's Wi-Fi configuration opts in, and parsing it holds its
-        // complete ordered remote storage stack in place.
-        assert!(
-            DeviceConfig::parse(include_str!("../../../devices/jason.toml"))
-                .unwrap()
-                .wlan
-                .unwrap()
-                .qcom_remote_storage
-        );
+        // The Note 3 and Mi 6X Wi-Fi configurations opt in, and parsing them
+        // holds the complete ordered SDM660 remote storage stack in place.
+        for (text, codename) in [
+            (include_str!("../../../devices/jason.toml"), "jason"),
+            (include_str!("../../../devices/wayne.toml"), "wayne"),
+        ] {
+            let cfg = DeviceConfig::parse(text).unwrap();
+            assert_eq!(cfg.device.codename, codename);
+            let wlan = cfg.wlan.unwrap();
+            assert!(wlan.qcom_remote_storage && wlan.qcom_remote_storage_zram);
+            assert_eq!(wlan.supplicant, "/skyward/jason-wpa-supplicant");
+            assert!(wlan.service.is_empty());
+            assert_eq!(wlan.services[0].path, "/skyward/qrtr-ns");
+            assert_eq!(
+                wlan.services.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+                [
+                    "/skyward/qrtr-ns",
+                    "/vendor/bin/vndservicemanager",
+                    "/vendor/bin/pd-mapper",
+                    "/vendor/bin/tftp_server",
+                    "/vendor/bin/rmt_storage",
+                    "/vendor/bin/pm-service",
+                    "/vendor/bin/pm-proxy",
+                    "/vendor/bin/cnss-daemon",
+                ]
+            );
+        }
     }
 
     #[test]

@@ -501,8 +501,15 @@ fn end_left(s: &Service) -> Result<()> {
     let Some(pid) = running(&s.path) else {
         return Ok(());
     };
-    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
-        let e = io::Error::last_os_error();
+    let group = own_group(pid);
+    let ended = match group {
+        Some(group) => signal_group(group, libc::SIGKILL),
+        None => match unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        },
+    };
+    if let Err(e) = ended {
         // It ended between being found and being told to.
         if e.raw_os_error() != Some(libc::ESRCH) {
             return Err(e).with_context(|| {
@@ -514,6 +521,17 @@ fn end_left(s: &Service) -> Result<()> {
         }
     }
     wait_for(pid)?;
+    if let Some(group) = group {
+        let until = Instant::now() + STOP_TIMEOUT;
+        while group_running(group) {
+            ensure!(
+                Instant::now() < until,
+                "{}: pid {pid} ended but its process group {group} is still running",
+                s.path
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     let until = Instant::now() + READY_TIMEOUT;
     while s.ready_service.as_deref().is_some_and(registered) {
         ensure!(
@@ -792,30 +810,71 @@ fn stop_controls(controls: &[(String, Arc<crate::service_control::Control>)]) ->
         control.stop();
     }
     for (path, control) in controls.iter().rev() {
-        let signal = |number| {
-            control.signal(|pid| {
-                if unsafe { libc::kill(pid as libc::pid_t, number) } == 0 {
-                    return Ok(());
-                }
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            })
-        };
-        signal(libc::SIGTERM).with_context(|| format!("stop {path}"))?;
-        if !control.wait(STOP_TIMEOUT) {
-            signal(libc::SIGKILL).with_context(|| format!("end {path}"))?;
-            ensure!(
-                control.wait(STOP_TIMEOUT),
-                "{path} has not exited; refusing to overwrite its partitions"
-            );
+        // Keep the leader's id before waiting clears it: a child it forked
+        // stays in its process group and has to be told to end as well.
+        if let Some(leader) = control.pid() {
+            signal_group(leader, libc::SIGTERM).with_context(|| format!("stop {path}"))?;
+            if !stopped(control, leader, STOP_TIMEOUT) {
+                signal_group(leader, libc::SIGKILL).with_context(|| format!("end {path}"))?;
+                ensure!(
+                    stopped(control, leader, STOP_TIMEOUT),
+                    "{path} has not exited; refusing to overwrite its partitions"
+                );
+            }
         }
         let _ = skyward_sys::kmsg(&format!("stopped {path}; supervisor retired"));
     }
     Ok(())
+}
+
+/// Send `signal` to a service's process group: the leader and every child
+/// it forked, which would otherwise outlive it.
+fn signal_group(group: u32, signal: libc::c_int) -> io::Result<()> {
+    if unsafe { libc::kill(-(group as libc::pid_t), signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Whether anything is still running in the service's process group.
+fn group_running(group: u32) -> bool {
+    if unsafe { libc::kill(-(group as libc::pid_t), 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// The process group `pid` belongs to, when it is a service's own group
+/// and not the recovery's.
+fn own_group(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    let _parent = fields.next()?;
+    let group: u32 = fields.next()?.parse().ok()?;
+    let ours = unsafe { libc::getpgrp() } as u32;
+    (group > 1 && group != ours).then_some(group)
+}
+
+/// Wait until the service's leader has exited and its process group is
+/// empty, so nothing it started still holds the installed system.
+fn stopped(control: &crate::service_control::Control, leader: u32, timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    loop {
+        if control.wait(Duration::ZERO) && !group_running(leader) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The program as it is started: with what it is given, from the top of the
@@ -857,6 +916,10 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
     for (variable, socket) in handed {
         cmd.env(variable, socket.as_raw_fd().to_string());
     }
+    // Each service leads a process group of its own, so that stopping it
+    // also stops the children it forked: qseecomd serves requests from a
+    // child that would otherwise keep the installed system busy.
+    cmd.process_group(0);
     let who = who.clone();
     let isolation = given.isolation.clone();
     let sockets: Vec<RawFd> = handed

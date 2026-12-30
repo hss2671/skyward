@@ -44,6 +44,12 @@ impl Control {
         state.pid.map(inspect)
     }
 
+    /// The process the service is running as, if it has one now.
+    pub fn pid(&self) -> Option<u32> {
+        self.state.lock().expect("service control poisoned").pid
+    }
+
+    #[cfg(test)]
     pub fn signal(&self, send: impl FnOnce(u32) -> io::Result<()>) -> io::Result<()> {
         let state = self.state.lock().expect("service control poisoned");
         if let Some(pid) = state.pid {

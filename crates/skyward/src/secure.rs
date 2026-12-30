@@ -271,6 +271,10 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
     .context("let service directories traverse recovery VINTF directory")?;
     // HIDL-only devices do not pass through publish_descriptions. Their
     // directory still reads every stock fragment as a framework fragment.
+    // Fragments the recovery base shipped may use a manifest version newer
+    // than the installed system's libvintf accepts (Android 15 reads 8.0),
+    // which makes it reject the whole framework manifest.
+    drop_shipped_descriptions(Path::new(RECOVERY_DESCRIPTIONS))?;
     say_framework(Path::new(RECOVERY_DESCRIPTIONS))?;
     fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?)
         .with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
@@ -483,6 +487,7 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     fs::set_permissions(into, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("open {} to every user", into.display()))?;
     let to = into.join(PHONE_DESCRIPTION);
+    drop_shipped_descriptions(into)?;
     // A service told of twice has the directory take none of what it
     // reads, so what the descriptions the recovery ships with tell of
     // already, as they do of the boot control on some phones, is left out.
@@ -649,6 +654,37 @@ fn register_again(registered: &[(String, String)]) -> Result<()> {
 fn as_framework(text: &str) -> String {
     text.replace("type=\"device\"", "type=\"framework\"")
         .replace("type='device'", "type='framework'")
+}
+
+/// Remove description fragments this recovery did not write. The recovery
+/// base ramdisk ships a fragment declaring manifest version 9.0; an
+/// installed Android 15 system reads manifests with libvintf 8.0 and
+/// rejects the whole framework manifest over it, so hwservicemanager would
+/// treat HIDL as unsupported and never register for keymaster to ask for
+/// FBE keys. [phone.xml] written here stays.
+fn drop_shipped_descriptions(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("read {}", dir.display())),
+    };
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("read {}", dir.display()))?
+            .path();
+        if path.extension().is_none_or(|extension| extension != "xml") {
+            continue;
+        }
+        if path
+            .file_name()
+            .is_some_and(|name| name == PHONE_DESCRIPTION)
+        {
+            continue;
+        }
+        fs::remove_file(&path)
+            .with_context(|| format!("remove shipped description {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Say the same of the descriptions already there, which a recovery ships

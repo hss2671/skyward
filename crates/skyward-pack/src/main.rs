@@ -471,7 +471,8 @@ fn main() -> Result<()> {
                 install_ramdisk_modules(&mut rd, &dir)?;
             }
             if let Some(wlan) = cfg.wlan.as_ref().filter(|w| {
-                cfg.device.codename == "jason" && w.supplicant == "/skyward/jason-wpa-supplicant"
+                matches!(cfg.device.codename.as_str(), "jason" | "wayne")
+                    && w.supplicant == "/skyward/jason-wpa-supplicant"
             }) {
                 ensure!(wlan.loader.is_none(), "the local WLAN helper is static");
                 install_jason_wlan_tools(&mut rd, jason_wlan_tools.as_deref())?;
@@ -502,7 +503,7 @@ fn main() -> Result<()> {
                     );
                 }
             } else {
-                ensure!(jason_wlan_tools.is_none(), "--jason-wlan-tools requires the Note 3 WLAN overlay");
+                ensure!(jason_wlan_tools.is_none(), "--jason-wlan-tools requires the Jason/Wayne WLAN overlay");
             }
             ntfs3g::install_selected(&mut rd, cfg.recovery.ntfs3g, ntfs3g.as_deref())?;
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;

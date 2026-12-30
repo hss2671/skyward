@@ -16,6 +16,8 @@ soc = { hans = "骁龙®660移动平台", hant = "Snapdragon® 660 行動平台"
 os_version_prop = "ro.build.version.incremental"
 
 [recovery]
+# Include the bundled read-only NTFS fallback for USB drives.
+ntfs3g = true
 # No logd in the supplied ramdisk. Keep process output in RAM:
 # /skyward/run/recovery.log; export it before rebooting.
 capture_stdio = true
@@ -35,7 +37,6 @@ legacy_fbe = true
 # configure -38 when launched with the installed Android 11 properties.
 # Align the packed header and runtime properties. Password unlock was
 # verified with the patched Wayne 4.19 kernel; stock Melon is insufficient.
-legacy_version = { release = "11.0.0", security_patch = "2022-10-05" }
 
 [display]
 width = 1080

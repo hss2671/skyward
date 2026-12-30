@@ -32,7 +32,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 刷机包的安装脚本可以使用 `7za` 和 `zstd`，支持刷入 super 镜像使用 zstd 压缩的第三方 ROM；`unzip -p` 边解压边输出镜像。安装脚本还可以使用 `avbctl` 关闭验证启动的校验，使用 `resetprop` 读取和设置属性。
 
-分区镜像按内容识别：boot、init_boot、vendor_boot、recovery、dtbo、vbmeta 和整个 super 的镜像各自刷入对应的分区；包含 erofs、ext4 或 f2fs 文件系统的镜像可以刷入当前槽位在 super 中的任何一个逻辑分区，刷入前这个逻辑分区会调整为镜像的大小，和 fastbootd 的做法相同。内容无法识别的镜像按文件名刷入同名的分区，例如 `modem.img` 刷入 modem，这个分区必须在两个槽位各有一份，或者是 super 中的逻辑分区。sparse 格式的镜像在刷入时展开。系统更新尚未合并的时候，暂不刷入 super 和其中的逻辑分区。
+分区镜像按内容识别：boot、init_boot、vendor_boot、recovery、dtbo、vbmeta 和整个 super 的镜像各自刷入对应的分区；包含 erofs、ext4 或 f2fs 文件系统的镜像可以刷入当前槽位在 super 中的任何一个逻辑分区，刷入前这个逻辑分区会调整为镜像的大小，和 fastbootd 的做法相同。内容无法识别的镜像按文件名刷入同名的分区，例如 `modem.img` 刷入 modem，这个分区必须在两个槽位各有一份，或者是 super 中的逻辑分区。文件名取第一个点之前的部分，并去掉槽位后缀，所以 `system_a.sparse.img` 对应 system。adb sideload 发送的镜像没有文件名：内容无法确定分区的时候，选择分区的页面会列出所有可以刷入的分区，由你选择之后再刷入。选择分区的页面显示每个分区的容量，容纳不下镜像的分区不能选择。sparse 格式的镜像在刷入时展开。系统更新尚未合并的时候，暂不刷入 super 和其中的逻辑分区。
 
 ### 在线更新
 
@@ -91,6 +91,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | 小米 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM（Android 17） |
 | 小米 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM（Android 16） |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM（Android 17） |
+| 小米 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM（Android 16） |
 
 ### 🚧 施工中
 
@@ -100,11 +101,10 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | --- | --- | --- |
 | 🚧 小米 13 | `fuxi` | OS3.0.309.0.WMCCNXM（Android 16） |
 | 🚧 小米 13 Pro | `nuwa` | OS3.0.312.0.WMBCNXM（Android 16） |
-| 🚧 小米 14 | `houji` | OS3.0.307.0.WNCCNXM（Android 16） |
+| 🚧 小米 14 | `houji` | OS4.0.2.0.XNCCNXM（Android 17） |
 | 🚧 小米 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM（Android 16） |
 | 🚧 小米 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM（Android 16） |
-| 🚧 小米 15 | `dada` | OS3.0.307.0.WOCCNXM（Android 16） |
-| 🚧 小米 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM（Android 16） |
+| 🚧 小米 15 | `dada` | OS4.0.4.0.XOCCNXM（Android 17） |
 | 🚧 小米 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM（Android 16） |
 | 🚧 小米 17 | `pudding` | OS4.0.4.0.XPCCNXM（Android 17） |
 | 🚧 小米 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM（Android 17） |
@@ -123,14 +123,14 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 Skyward 需要已解锁的 bootloader。从 [Releases](https://github.com/kirklin/skyward/releases) 下载对应机型的 zip，每个文件都标有机型和代号，例如 Xiaomi 17 Ultra (nezha)。使用 `SHA256SUMS` 核对并解压之后，在手机处于 fastboot 模式的时候，把其中的镜像刷入当前运行槽位的 recovery 分区：
 
 ```sh
-unzip skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 
 之后连接 WLAN，就可以在“设置”的“Skyward 更新”页面更新到最新版本，也可以在 Skyward 自己的“安装”页面安装解压出来的新版镜像。打开 **自动重新刷入 Skyward** 之后，系统更新或者刷机包覆盖 recovery 分区的时候，Skyward 会重新刷回这些分区。
 
-Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。
+Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。在“设置”中关闭 **adb 调试** 之后，adb 不再开启，重新启动后仍然保持关闭，直到再次开启；`adb sideload`、文件传输和 fastboot 在关闭之后照常使用。
 
 ## 双系统的工作方式
 
@@ -166,17 +166,15 @@ cargo build --release -p skyward-pack
 RUSTFLAGS="-C target-feature=+crt-static" cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 ```
 
-读取 NTFS U 盘时，若手机内核没有 NTFS 驱动，可在 Linux/WSL 构建静态 NTFS-3G：
+打包器已内置 `crates/skyward-pack/assets/ntfs3g/` 中的静态 ARM64 NTFS-3G、
+许可证和对应源码。设备配置在 `[recovery]` 下设置 `ntfs3g = true` 即可打包；
+K50U（`diting`）、MIX 2S（`polaris`）、小米 6X（`wayne`）和 Note 3（`jason`）已启用。
+重新克隆后正常编译 `skyward-pack` 就能打包，无需单独编译 NTFS-3G。
+其他机型默认关闭，可按需开启。
 
-```sh
-sudo apt-get install -y make autoconf automake libtool pkg-config libgcrypt20-dev patch python3
-bash tools/build-ntfs3g.sh
-```
-
-脚本使用 `ANDROID_NDK_HOME`，下载并校验固定版本源码，生成 `target/ntfs3g`。
-在下方打包命令中增加 `--ntfs3g target/ntfs3g` 即可包含读取程序、许可证及对应源码。
-GitHub Actions 构建默认包含它。NTFS 以只读方式打开，不修复卷；
-数据分区无法读取时，不会改为显示 Ventoy 的 `VTOYEFI` 引导分区。
+`--ntfs3g <目录>` 仍可用来指定外部工具包，例如 `tools/build-ntfs3g.sh` 的产物。
+NTFS 仍以只读方式挂载，不修复卷；数据分区无法读取时，不会改为显示 Ventoy 的
+`VTOYEFI` 引导分区。
 
 部分 ROM 的安装脚本还需要 `awk`，较旧的原厂 Toybox 可能未包含它。
 打包器已从 `crates/skyward-pack/assets/awk/` 内嵌验证过的静态 ARM64
@@ -238,4 +236,4 @@ cargo run --release -p skyward-preview -- target/preview --lang en
 
 ## 许可证
 
-[GPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](LICENSE)

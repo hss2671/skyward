@@ -55,9 +55,11 @@ mod tests {
                     .position(|p| p == Path::new("/vendor"))
                     .unwrap()
         );
-        assert!(!points
-            .iter()
-            .any(|p| p == Path::new("/") || p.starts_with("/data") || p.starts_with("/sdcard")));
+        assert!(
+            !points
+                .iter()
+                .any(|p| p == Path::new("/") || p.starts_with("/data") || p.starts_with("/sdcard"))
+        );
     }
 
     #[test]
@@ -67,12 +69,16 @@ mod tests {
             ("/vendor", (259, 30)),
             ("/vendor/firmware_mnt", (259, 24)),
             ("/vendor/firmware_mnt", (259, 24)),
-        ].map(|(p, d)| (PathBuf::from(p), d));
-        assert_eq!(plan(&roots, &mounts), vec![
-            PathBuf::from("/vendor/firmware_mnt"),
-            PathBuf::from("/vendor/firmware_mnt"),
-            PathBuf::from("/vendor"),
-        ]);
+        ]
+        .map(|(p, d)| (PathBuf::from(p), d));
+        assert_eq!(
+            plan(&roots, &mounts),
+            vec![
+                PathBuf::from("/vendor/firmware_mnt"),
+                PathBuf::from("/vendor/firmware_mnt"),
+                PathBuf::from("/vendor"),
+            ]
+        );
     }
 
     #[test]

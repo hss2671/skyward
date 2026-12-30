@@ -116,8 +116,12 @@ fn without_fastboot(text: &str, services: &BTreeSet<String>) -> String {
         // The legacy gadget can advertise several FunctionFS aliases in
         // one command. Remove only fastboot and keep ADB's alias.
         if command == "write"
-            && fields.get(1).is_some_and(|path| path.ends_with("/f_ffs/aliases"))
-            && let Some(value) = fields.get(2).filter(|v| v.split(',').any(|v| v == "fastboot"))
+            && fields
+                .get(1)
+                .is_some_and(|path| path.ends_with("/f_ffs/aliases"))
+            && let Some(value) = fields
+                .get(2)
+                .filter(|v| v.split(',').any(|v| v == "fastboot"))
         {
             let kept: Vec<_> = value.split(',').filter(|v| *v != "fastboot").collect();
             if !kept.is_empty() {

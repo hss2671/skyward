@@ -6,7 +6,7 @@
 //! partition encrypted in neither way keeps it as the plain filesystem it
 //! is, which opens with no key and no key service.
 
-use crate::encryption::{self, key_dir, target, Encryption};
+use crate::encryption::{self, Encryption, key_dir, target};
 use crate::gatekeeper::Gatekeeper;
 use crate::keymint::KeyMint;
 use crate::keyservice::KeyService;
@@ -49,7 +49,9 @@ fn hardware_key<K: KeyService>(service: &K, dir: &Path, wrapped: bool) -> Result
     let stored = StoredKey::load(dir).with_context(|| format!("read the key in {}", dir.display()))?;
     let key = stored.unwrap(Unwrap::Hardware(service)).with_context(|| format!("unwrap the key in {}", dir.display()))?;
     match wrapped {
-        true => service.ephemeral_storage_key(&key).with_context(|| format!("make the key in {} usable now", dir.display())),
+        true => service
+            .ephemeral_storage_key(&key)
+            .with_context(|| format!("make the key in {} usable now", dir.display())),
         false => Ok(key),
     }
 }
@@ -58,7 +60,10 @@ fn hardware_key<K: KeyService>(service: &K, dir: &Path, wrapped: bool) -> Result
 /// it has for it, the one the system tries first first.
 fn table() -> Result<Vec<Entry>> {
     let entries = skyward_block::fstab::read(MOUNT)?;
-    anyhow::ensure!(!entries.is_empty(), "the phone's own table says nothing about {MOUNT}");
+    anyhow::ensure!(
+        !entries.is_empty(),
+        "the phone's own table says nothing about {MOUNT}"
+    );
     Ok(entries)
 }
 
@@ -100,17 +105,32 @@ fn open<K: KeyService>(keys: Option<&K>, entries: &[Entry]) -> Result<Opened> {
         // A phone that names the partition once per filesystem it might
         // hold mounts it with the entry of the one it holds.
         let holds = skyward_block::probe::filesystem(&reached.device)?;
-        let entry = entries.iter().find(|e| holds.as_ref() == Some(&e.filesystem)).unwrap_or(&entries[0]);
+        let entry = entries
+            .iter()
+            .find(|e| holds.as_ref() == Some(&e.filesystem))
+            .unwrap_or(&entries[0]);
         let checked = match entry.extras.iter().any(|e| e == "check") {
-            true => Some(skyward_block::fsck::check(&reached.device, &entry.filesystem)?),
+            true => Some(skyward_block::fsck::check(
+                &reached.device,
+                &entry.filesystem,
+            )?),
             false => None,
         };
         std::fs::create_dir_all(MOUNT).with_context(|| format!("make {MOUNT}"))?;
-        mount::mount(&reached.device, Path::new(MOUNT), &entry.filesystem, &entry.options)?;
+        mount::mount(
+            &reached.device,
+            Path::new(MOUNT),
+            &entry.filesystem,
+            &entry.options,
+        )?;
         Ok((checked, entry.filesystem.clone()))
     })();
     match mounted {
-        Ok((checked, filesystem)) => Ok(Opened { mapped: reached.device, filesystem, checked }),
+        Ok((checked, filesystem)) => Ok(Opened {
+            mapped: reached.device,
+            filesystem,
+            checked,
+        }),
         Err(e) => match reached.close() {
             Ok(()) => Err(e),
             Err(r) => Err(e.context(format!("removing {MAPPED} afterwards failed too: {r:#}"))),
@@ -145,12 +165,22 @@ impl Reached {
 fn reach<K: KeyService>(keys: Option<&K>, entries: &[Entry]) -> Result<Reached> {
     let device = skyward_block::fstab::device(&entries[0])?;
     let Some((entry, encryption)) = encryption::whole(entries)? else {
-        return Ok(Reached { device: PathBuf::from(device), mapped: false });
+        return Ok(Reached {
+            device: PathBuf::from(device),
+            mapped: false,
+        });
     };
     let key = storage_key(key_service(keys)?, entry, &encryption)?;
     let sectors = skyward_block::size_bytes(&device)? / 512;
-    let mapped = dm::create(MAPPED, &[target(&device, sectors, &key, &encryption)], false)?;
-    Ok(Reached { device: mapped, mapped: true })
+    let mapped = dm::create(
+        MAPPED,
+        &[target(&device, sectors, &key, &encryption)],
+        false,
+    )?;
+    Ok(Reached {
+        device: mapped,
+        mapped: true,
+    })
 }
 
 /// Reach the data partition's filesystem without mounting it, for it to be
@@ -174,7 +204,11 @@ fn show_owner_storage() -> Result<()> {
 /// The owner directory on multi-user Android, or the older shared layout.
 pub fn shared_storage() -> PathBuf {
     let owner = Path::new(SHARED_STORAGE).join(OWNER.to_string());
-    if owner.is_dir() { owner } else { PathBuf::from(SHARED_STORAGE) }
+    if owner.is_dir() {
+        owner
+    } else {
+        PathBuf::from(SHARED_STORAGE)
+    }
 }
 
 /// Opt-in Qualcomm cryptfs FDE. Authenticate before enabling ICE; the
@@ -184,45 +218,94 @@ pub fn open_legacy_fde(operation: &crate::fde::Operation) -> Result<Option<Openi
     use std::os::unix::fs::MetadataExt;
     if fde::active() {
         if mount::is_mount_point(Path::new(MOUNT))? {
-            anyhow::ensure!(dm::status(MAPPED)?.is_some(), "active cryptfs mount has lost its bounded device");
+            anyhow::ensure!(
+                dm::status(MAPPED)?.is_some(),
+                "active cryptfs mount has lost its bounded device"
+            );
             show_owner_storage()?;
-            return Ok(Some(Opening { mounted: None, closed: Vec::new() }));
+            return Ok(Some(Opening {
+                mounted: None,
+                closed: Vec::new(),
+            }));
         }
         close_locked(operation)?;
     }
     let entries = table()?;
-    let entry = entries.iter().find(|e| e.filesystem == "ext4").context("cryptfs needs an ext4 data entry")?;
+    let entry = entries
+        .iter()
+        .find(|e| e.filesystem == "ext4")
+        .context("cryptfs needs an ext4 data entry")?;
     let device = PathBuf::from(skyward_block::fstab::device(entry)?);
-    let Some(footer) = fde::read_footer(&device)? else { return Ok(None); };
-    anyhow::ensure!(!mount::is_mount_point(Path::new(MOUNT))? && dm::status(MAPPED)?.is_none(), "data is already open");
+    let Some(footer) = fde::read_footer(&device)? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !mount::is_mount_point(Path::new(MOUNT))? && dm::status(MAPPED)?.is_none(),
+        "data is already open"
+    );
     let binder = Binder::hardware()?;
     let service = Keymaster3::open(&binder)?;
     let derived = footer.derive_default(|blob, input| service.cryptfs_sign(blob, input))?;
-    anyhow::ensure!(footer.verify(&derived)?, "cryptfs intermediate-key verification failed");
+    anyhow::ensure!(
+        footer.verify(&derived)?,
+        "cryptfs intermediate-key verification failed"
+    );
     let activation = fde::activate(&device, &derived, operation)?;
     let dev = std::fs::metadata(&device)?.rdev();
-    let target = dm::Target::Linear { sectors: footer.sectors, device: (libc::major(dev) as u32, libc::minor(dev) as u32), offset: 0 };
+    let target = dm::Target::Linear {
+        sectors: footer.sectors,
+        device: (libc::major(dev) as u32, libc::minor(dev) as u32),
+        offset: 0,
+    };
     let mapped = dm::create(MAPPED, &[target], false)?;
     let result = (|| -> Result<Opening> {
         mount::prepare(Path::new(MOUNT))?;
         // Confirm ordinary directories while replay and writes are off.
-        mount::mount(&mapped, Path::new(MOUNT), "ext4", &["ro".into(), "noload".into(), "nosuid".into(), "nodev".into()])?;
+        mount::mount(
+            &mapped,
+            Path::new(MOUNT),
+            "ext4",
+            &[
+                "ro".into(),
+                "noload".into(),
+                "nosuid".into(),
+                "nodev".into(),
+            ],
+        )?;
         let media = std::fs::read_dir(SHARED_STORAGE).context("read cryptfs media directory")?;
-        for item in media { item.context("read cryptfs media entry")?; }
+        for item in media {
+            item.context("read cryptfs media entry")?;
+        }
         mount::umount(Path::new(MOUNT))?;
         // Ordinary ext4 I/O is now encrypted in both directions. A full
         // mount, not a noload remount, lets ext4 replay its own journal.
-        let options: Vec<_> = entry.options.iter().filter(|o| !matches!(o.as_str(), "inlinecrypt" | "ro" | "noload")).cloned().collect();
+        let options: Vec<_> = entry
+            .options
+            .iter()
+            .filter(|o| !matches!(o.as_str(), "inlinecrypt" | "ro" | "noload"))
+            .cloned()
+            .collect();
         mount::mount(&mapped, Path::new(MOUNT), "ext4", &options)?;
         show_owner_storage()?;
-        Ok(Opening { mounted: Some(Opened { mapped: mapped.clone(), filesystem: "ext4".into(), checked: None }), closed: Vec::new() })
+        Ok(Opening {
+            mounted: Some(Opened {
+                mapped: mapped.clone(),
+                filesystem: "ext4".into(),
+                checked: None,
+            }),
+            closed: Vec::new(),
+        })
     })();
     match result {
-        Ok(opening) => { activation.commit(); Ok(Some(opening)) },
+        Ok(opening) => {
+            activation.commit();
+            Ok(Some(opening))
+        }
         Err(error) => {
-            close_locked(operation).with_context(|| format!("close cryptfs after failed opening: {error:#}"))?;
+            close_locked(operation)
+                .with_context(|| format!("close cryptfs after failed opening: {error:#}"))?;
             Err(error)
-        },
+        }
     }
 }
 
@@ -243,23 +326,37 @@ pub fn open_legacy_without_credential() -> Result<Opening> {
 pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
     use crate::{fscrypt, keymaster3::Keymaster3};
     let mut entries = skyward_block::fstab::read(MOUNT)?;
-    anyhow::ensure!(entries.iter().all(|e| e.extra("metadata_encryption").is_none()), "legacy FBE does not support metadata encryption");
+    anyhow::ensure!(
+        entries
+            .iter()
+            .all(|e| e.extra("metadata_encryption").is_none()),
+        "legacy FBE does not support metadata encryption"
+    );
     let newly_mounted = !mount::is_mount_point(Path::new(MOUNT))?;
     let mounted = if newly_mounted {
         let mut opened = None;
         for entry in &entries {
             let device = PathBuf::from(skyward_block::fstab::device(entry)?);
-            if skyward_block::probe::filesystem(&device)?.as_deref() != Some(&entry.filesystem) { continue; }
+            if skyward_block::probe::filesystem(&device)?.as_deref() != Some(&entry.filesystem) {
+                continue;
+            }
             mount::prepare(Path::new(MOUNT))?;
             let options = crate::plain::mount_options(&entry.options, false);
             mount::mount(&device, Path::new(MOUNT), &entry.filesystem, &options)?;
-            opened = Some(Opened { mapped: device, filesystem: entry.filesystem.clone(), checked: None });
+            opened = Some(Opened {
+                mapped: device,
+                filesystem: entry.filesystem.clone(),
+                checked: None,
+            });
             break;
         }
         Some(opened.context("legacy data has no directly mountable filesystem")?)
-    } else { None };
+    } else {
+        None
+    };
     let opened = (|| -> Result<(fscrypt::FileEncryptionMode, Vec<Closed>)> {
-        let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read legacy encryption mode {FILE_MODE}"))?;
+        let mode = std::fs::read_to_string(FILE_MODE)
+            .with_context(|| format!("read legacy encryption mode {FILE_MODE}"))?;
         let encryption = fscrypt::file_encryption_mode(&mode)?;
         let reference = std::fs::read(SHARED_NAME)?;
         encryption.validate_reference(&reference)?;
@@ -267,57 +364,77 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
         let service = Keymaster3::open(&binder)?;
         if automatic {
             if let Some(opened) = &mounted {
-                let entry = entries.iter_mut().find(|e| e.filesystem == opened.filesystem)
+                let entry = entries
+                    .iter_mut()
+                    .find(|e| e.filesystem == opened.filesystem)
                     .context("legacy data filesystem entry disappeared")?;
                 let initial_inline = entry.options.iter().any(|o| o == "inlinecrypt");
                 // Unwrap and authenticate the common key once. A hardware
                 // failure here is unrelated to inlinecrypt, so do not retry.
                 let mut raw = StoredKey::load(Path::new(SHARED_KEY))?
-                    .unwrap(Unwrap::Hardware(&service)).context("unwrap common key before legacy mount probe")?;
+                    .unwrap(Unwrap::Hardware(&service))
+                    .context("unwrap common key before legacy mount probe")?;
                 let mut current_inline = initial_inline;
-                let selected = crate::legacy_mount::probe(initial_inline,
-                    mode.trim() == "ice:aes-256-cts:v1",
+                let selected = crate::legacy_mount::probe(
+                    initial_inline,
+                    fscrypt::uses_legacy_ice(&mode),
                     |inline| {
                         if inline != current_inline {
                             // No media bind, user keys, or ordinary writes
                             // exist yet. Never force or lazily unmount.
                             mount::umount(Path::new(MOUNT))?;
                             let selected = crate::legacy_mount::options(&entry.options, inline);
-                            mount::mount(&opened.mapped, Path::new(MOUNT), &opened.filesystem,
-                                &crate::plain::mount_options(&selected, false))?;
+                            mount::mount(
+                                &opened.mapped,
+                                Path::new(MOUNT),
+                                &opened.filesystem,
+                                &crate::plain::mount_options(&selected, false),
+                            )?;
                             current_inline = inline;
                         }
                         Ok(())
                     },
                     || {
                         use crate::legacy_mount::ProbeError;
-                        encryption.install(Path::new(MOUNT), &raw, Some(&reference))
+                        encryption
+                            .install(Path::new(MOUNT), &raw, Some(&reference))
                             .map_err(ProbeError::Service)?;
                         let dir = Path::new(USER_KEYS).join("de").join(OWNER.to_string());
                         let stored = StoredKey::load(&dir).map_err(ProbeError::contents)?;
                         // Layout byte '1' alone is not evidence of successful
                         // decryption. Require the hardware-backed GCM tag too.
-                        let mut key = stored.unwrap(Unwrap::Hardware(&service)).map_err(ProbeError::Service)?;
+                        let mut key = stored
+                            .unwrap(Unwrap::Hardware(&service))
+                            .map_err(ProbeError::Service)?;
                         let valid = key.len() == 64;
                         key.fill(0);
                         if !valid {
-                            return Err(ProbeError::Service(anyhow::anyhow!("legacy DE key has an unexpected size")));
+                            return Err(ProbeError::Service(anyhow::anyhow!(
+                                "legacy DE key has an unexpected size"
+                            )));
                         }
                         Ok(())
-                    });
+                    },
+                );
                 raw.fill(0);
                 let inline = selected?;
                 entry.options = crate::legacy_mount::options(&entry.options, inline);
-                eprintln!("legacy FBE auto: authenticated DE key with inlinecrypt={inline}; packed version properties retained");
+                eprintln!(
+                    "legacy FBE auto: authenticated DE key with inlinecrypt={inline}; packed version properties retained"
+                );
             } else {
                 // Other processes may use this mount. Verify normally below,
                 // but never switch encryption under a live UI/MTP session.
-                eprintln!("legacy FBE auto: keeping existing data mount; close data before changing mount options");
+                eprintln!(
+                    "legacy FBE auto: keeping existing data mount; close data before changing mount options"
+                );
             }
         }
         let mode = encryption;
         let install = |dir: &Path, expected: Option<&[u8]>| -> Result<()> {
-            let mut raw = StoredKey::load(dir)?.unwrap(Unwrap::Hardware(&service)).with_context(|| format!("unwrap legacy key in {}", dir.display()))?;
+            let mut raw = StoredKey::load(dir)?
+                .unwrap(Unwrap::Hardware(&service))
+                .with_context(|| format!("unwrap legacy key in {}", dir.display()))?;
             let result = mode.install(Path::new(MOUNT), &raw, expected);
             raw.fill(0);
             result.map(|_| ())
@@ -326,15 +443,27 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
         let users = users()?;
         anyhow::ensure!(users.contains(&OWNER), "legacy DE key for owner is absent");
         for user in &users {
-            install(&Path::new(USER_KEYS).join("de").join(user.to_string()), None)?;
+            install(
+                &Path::new(USER_KEYS).join("de").join(user.to_string()),
+                None,
+            )?;
             for prefix in ["user_de", "system_de"] {
                 let dir = Path::new(MOUNT).join(prefix).join(user.to_string());
-                if dir.is_dir() { anyhow::ensure!(mode.unlocked(&dir)?, "DE key does not open {}", dir.display()); }
+                if dir.is_dir() {
+                    anyhow::ensure!(
+                        mode.unlocked(&dir)?,
+                        "DE key does not open {}",
+                        dir.display()
+                    );
+                }
             }
         }
         let mut closed = Vec::new();
         for user in users {
-            let dir = Path::new(USER_KEYS).join("ce").join(user.to_string()).join("current");
+            let dir = Path::new(USER_KEYS)
+                .join("ce")
+                .join(user.to_string())
+                .join("current");
             let stored = StoredKey::load(&dir)?;
             if stored.hardware_bound() {
                 install(&dir, None).context("unwrap legacy hardware-bound CE key")?;
@@ -342,8 +471,15 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
             } else {
                 let protector = protector(user)?;
                 if let Some(lock) = &protector.lock {
-                    closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id),
-                        why: made_up(user, &protector.id).then(|| "legacy FBE does not yet support credentials tied to another user".into()) });
+                    closed.push(Closed {
+                        user,
+                        lock: lock.kind,
+                        made_up: made_up(user, &protector.id),
+                        why: made_up(user, &protector.id).then(|| {
+                            "legacy FBE does not yet support credentials tied to another user"
+                                .into()
+                        }),
+                    });
                 } else {
                     open_legacy_user_files(&service, mode, user, None)?;
                 }
@@ -356,10 +492,16 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
         Err(error) => {
             if newly_mounted {
                 let cleanup = mount::is_mount_point(Path::new(MOUNT)).and_then(|mounted| {
-                    if mounted { mount::umount(Path::new(MOUNT)) } else { Ok(()) }
+                    if mounted {
+                        mount::umount(Path::new(MOUNT))
+                    } else {
+                        Ok(())
+                    }
                 });
                 if let Err(cleanup) = cleanup {
-                    return Err(error.context(format!("unmount legacy data after failed unlock: {cleanup:#}")));
+                    return Err(error.context(format!(
+                        "unmount legacy data after failed unlock: {cleanup:#}"
+                    )));
                 }
             }
             return Err(error);
@@ -369,11 +511,19 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
         // v1 keys survive a fresh mount via the session keyring. v2 keys
         // belong to this filesystem instance and must survive the switch
         // to writable operation without a full unmount.
-        let entry = entries.iter().find(|e| e.filesystem == opened.filesystem).context("legacy data filesystem entry disappeared")?;
+        let entry = entries
+            .iter()
+            .find(|e| e.filesystem == opened.filesystem)
+            .context("legacy data filesystem entry disappeared")?;
         match mode {
             fscrypt::FileEncryptionMode::V1 => {
                 mount::umount(Path::new(MOUNT))?;
-                mount::mount(&opened.mapped, Path::new(MOUNT), &opened.filesystem, &crate::plain::mount_options(&entry.options, true))?;
+                mount::mount(
+                    &opened.mapped,
+                    Path::new(MOUNT),
+                    &opened.filesystem,
+                    &crate::plain::mount_options(&entry.options, true),
+                )?;
             }
             fscrypt::FileEncryptionMode::V2 => {
                 // v2 keys belong to this superblock. A full unmount would
@@ -385,7 +535,10 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
         }
     }
     if !closed.iter().any(|c| c.user == OWNER) {
-        anyhow::ensure!(shared_storage().is_dir(), "legacy data has no existing shared storage");
+        anyhow::ensure!(
+            shared_storage().is_dir(),
+            "legacy data has no existing shared storage"
+        );
         show_owner_storage()?;
     }
     Ok(Opening { mounted, closed })
@@ -394,7 +547,13 @@ pub fn open_legacy_with_mount_selection(automatic: bool) -> Result<Opening> {
 fn verify_legacy_user(mode: crate::fscrypt::FileEncryptionMode, user: u32) -> Result<()> {
     for prefix in ["user", "system_ce", "media"] {
         let dir = Path::new(MOUNT).join(prefix).join(user.to_string());
-        if dir.is_dir() { anyhow::ensure!(mode.unlocked(&dir)?, "CE key does not open {}", dir.display()); }
+        if dir.is_dir() {
+            anyhow::ensure!(
+                mode.unlocked(&dir)?,
+                "CE key does not open {}",
+                dir.display()
+            );
+        }
     }
     Ok(())
 }
@@ -406,23 +565,36 @@ fn legacy_protector_key(alias: &str) -> Result<Vec<u8>> {
     let database = Path::new(crate::keystore2::DATABASE);
     match std::fs::metadata(database) {
         Ok(_) => crate::keystore2::key_blob(database, alias),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-            crate::keystore1::key_blob(Path::new("/data/misc/keystore"), alias),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            crate::keystore1::key_blob(Path::new("/data/misc/keystore"), alias)
+        }
         Err(e) => Err(e).context("inspect the phone's keystore database"),
     }
 }
 
-fn open_legacy_user_files(service: &crate::keymaster3::Keymaster3, mode: crate::fscrypt::FileEncryptionMode,
-    user: u32, credential: Option<&[u8]>) -> Result<()> {
+fn open_legacy_user_files(
+    service: &crate::keymaster3::Keymaster3,
+    mode: crate::fscrypt::FileEncryptionMode,
+    user: u32,
+    credential: Option<&[u8]>,
+) -> Result<()> {
     let protector = protector(user)?;
-    anyhow::ensure!(!made_up(user, &protector.id), "legacy FBE does not yet support a credential tied to another user");
-    anyhow::ensure!(matches!(&protector.bound, Bound::Secdiscardable(_)), "legacy FBE requires unsupported Weaver authentication");
+    anyhow::ensure!(
+        !made_up(user, &protector.id),
+        "legacy FBE does not yet support a credential tied to another user"
+    );
+    anyhow::ensure!(
+        matches!(&protector.bound, Bound::Secdiscardable(_)),
+        "legacy FBE requires unsupported Weaver authentication"
+    );
     // Validate the supported format and fetch the key before attempting
     // authentication. One submitted credential causes one Gatekeeper try.
     crate::user::content(&protector.blob)?;
     let held = legacy_protector_key(&protector.key_alias())?;
     let mut stretched = match &protector.lock {
-        Some(lock) => lock.stretched(credential.context("legacy FBE requires the screen-lock credential")?)?,
+        Some(lock) => {
+            lock.stretched(credential.context("legacy FBE requires the screen-lock credential")?)?
+        }
         None => crate::user::stretched_without_credential(),
     };
     let recovered = (|| -> Result<Vec<u8>> {
@@ -431,7 +603,12 @@ fn open_legacy_user_files(service: &crate::keymaster3::Keymaster3, mode: crate::
                 let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
                 let mut password = crate::user::gatekeeper_password(&stretched);
                 let verified = Gatekeeper::open(&binder, &hardware)?.verify(
-                    TYPED_SLOT.checked_add(user).context("Gatekeeper user slot overflow")?, &lock.enrolled, &password);
+                    TYPED_SLOT
+                        .checked_add(user)
+                        .context("Gatekeeper user slot overflow")?,
+                    &lock.enrolled,
+                    &password,
+                );
                 password.fill(0);
                 Some(verified?)
             }
@@ -439,14 +616,20 @@ fn open_legacy_user_files(service: &crate::keymaster3::Keymaster3, mode: crate::
         };
         crate::user::file_secret_with_stretched(&protector, &stretched, |nonce, body| {
             service.gcm_decrypt_authenticated(&held, &[], nonce, body, token.as_ref())
-        }).context("recover legacy CE synthetic-password secret")
+        })
+        .context("recover legacy CE synthetic-password secret")
     })();
     stretched.fill(0);
     let mut secret = recovered?;
-    let dir = Path::new(USER_KEYS).join("ce").join(user.to_string()).join("current");
-    let unwrapped = StoredKey::load(&dir).and_then(|stored| stored.unwrap(Unwrap::<crate::keymaster3::Keymaster3>::Secret(&secret)));
+    let dir = Path::new(USER_KEYS)
+        .join("ce")
+        .join(user.to_string())
+        .join("current");
+    let unwrapped = StoredKey::load(&dir)
+        .and_then(|stored| stored.unwrap(Unwrap::<crate::keymaster3::Keymaster3>::Secret(&secret)));
     secret.fill(0);
-    let mut raw = unwrapped.with_context(|| format!("unwrap legacy CE key in {}", dir.display()))?;
+    let mut raw =
+        unwrapped.with_context(|| format!("unwrap legacy CE key in {}", dir.display()))?;
     let installed = mode.install(Path::new(MOUNT), &raw, None);
     raw.fill(0);
     installed?;
@@ -456,14 +639,23 @@ fn open_legacy_user_files(service: &crate::keymaster3::Keymaster3, mode: crate::
 /// Unlock a user on the opt-in Keymaster 3 path. Keep other users closed
 /// and publish owner storage only after its CE policy really opens.
 pub fn unlock_legacy(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>> {
-    anyhow::ensure!(closed.iter().any(|c| c.user == user && !c.made_up), "user is not awaiting a legacy credential");
-    anyhow::ensure!(mount::is_mount_point(Path::new(MOUNT))?, "legacy data is not mounted");
+    anyhow::ensure!(
+        closed.iter().any(|c| c.user == user && !c.made_up),
+        "user is not awaiting a legacy credential"
+    );
+    anyhow::ensure!(
+        mount::is_mount_point(Path::new(MOUNT))?,
+        "legacy data is not mounted"
+    );
     let mode = crate::fscrypt::file_encryption_mode(&std::fs::read_to_string(FILE_MODE)?)?;
     let binder = Binder::hardware()?;
     let service = crate::keymaster3::Keymaster3::open(&binder)?;
     open_legacy_user_files(&service, mode, user, Some(credential))?;
     if user == OWNER {
-        anyhow::ensure!(shared_storage().is_dir(), "legacy data has no existing shared storage");
+        anyhow::ensure!(
+            shared_storage().is_dir(),
+            "legacy data has no existing shared storage"
+        );
         show_owner_storage()?;
     }
     Ok(closed.iter().filter(|c| c.user != user).cloned().collect())
@@ -474,46 +666,75 @@ pub fn unlock_legacy(closed: &[Closed], user: u32, credential: &[u8]) -> Result<
 /// Initialize media only on an empty filesystem without encryption policies.
 pub fn open_without_keys() -> Result<Opening> {
     let entries = skyward_block::fstab::read(MOUNT)?;
-    anyhow::ensure!(!entries.is_empty(), "the phone's table names no data filesystem");
-    anyhow::ensure!(!entries.iter().any(|e| e.extra("metadata_encryption").is_some()),
-        "data is configured for metadata encryption and needs a key service");
+    anyhow::ensure!(
+        !entries.is_empty(),
+        "the phone's table names no data filesystem"
+    );
+    anyhow::ensure!(
+        !entries
+            .iter()
+            .any(|e| e.extra("metadata_encryption").is_some()),
+        "data is configured for metadata encryption and needs a key service"
+    );
     let newly_mounted = !mount::is_mount_point(Path::new(MOUNT))?;
     let mounted = if newly_mounted {
         let mut opened = None;
         for entry in &entries {
             let device = PathBuf::from(skyward_block::fstab::device(entry)?);
-            if skyward_block::probe::filesystem(&device)?.as_deref() != Some(&entry.filesystem) { continue; }
+            if skyward_block::probe::filesystem(&device)?.as_deref() != Some(&entry.filesystem) {
+                continue;
+            }
             mount::prepare(Path::new(MOUNT))?;
             // Let ext4 replay committed metadata before inspecting paths.
             // noload can expose stale directory entries after a reset,
             // including media pointing to an inode not yet recovered.
             let options = crate::plain::mount_options(&entry.options, false);
             mount::mount(&device, Path::new(MOUNT), &entry.filesystem, &options)?;
-            opened = Some(Opened { mapped: device, filesystem: entry.filesystem.clone(), checked: None });
+            opened = Some(Opened {
+                mapped: device,
+                filesystem: entry.filesystem.clone(),
+                checked: None,
+            });
             break;
         }
         Some(opened.context("data holds no directly mountable filesystem; legacy encrypted data needs decryption support")?)
-    } else { None };
+    } else {
+        None
+    };
     let opened = (|| -> Result<()> {
         let file_encryption = entries.iter().any(|e| e.extra("fileencryption").is_some());
-        let mut initialize = crate::plain::inspect(Path::new(MOUNT), file_encryption, ensure_plain)?;
+        let mut initialize =
+            crate::plain::inspect(Path::new(MOUNT), file_encryption, ensure_plain)?;
         if let Some(opened) = &mounted {
             // A writable remount retains ext4's noload/norecovery option.
             // Reopen normally so subsequent writes have a working journal
             // and use the device table's nosuid/nodev and other options.
-            let entry = entries.iter().find(|e| e.filesystem == opened.filesystem).context("data filesystem entry disappeared")?;
+            let entry = entries
+                .iter()
+                .find(|e| e.filesystem == opened.filesystem)
+                .context("data filesystem entry disappeared")?;
             mount::umount(Path::new(MOUNT))?;
-            mount::mount(&opened.mapped, Path::new(MOUNT), &opened.filesystem, &crate::plain::mount_options(&entry.options, true))?;
+            mount::mount(
+                &opened.mapped,
+                Path::new(MOUNT),
+                &opened.filesystem,
+                &crate::plain::mount_options(&entry.options, true),
+            )?;
             // Journal replay must not turn an apparently plain layout into
             // a reported unlock of encrypted data.
             initialize = crate::plain::inspect(Path::new(MOUNT), file_encryption, ensure_plain)?;
         }
         if initialize {
             use std::os::unix::fs::PermissionsExt;
-            for dir in [SHARED_STORAGE.to_string(), format!("{SHARED_STORAGE}/{OWNER}")] {
-                std::fs::create_dir(&dir).with_context(|| format!("initialize {dir} after formatting data"))?;
+            for dir in [
+                SHARED_STORAGE.to_string(),
+                format!("{SHARED_STORAGE}/{OWNER}"),
+            ] {
+                std::fs::create_dir(&dir)
+                    .with_context(|| format!("initialize {dir} after formatting data"))?;
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770))?;
-                std::os::unix::fs::chown(&dir, Some(1023), Some(1023)).with_context(|| format!("set media ownership of {dir}"))?;
+                std::os::unix::fs::chown(&dir, Some(1023), Some(1023))
+                    .with_context(|| format!("set media ownership of {dir}"))?;
             }
         }
         show_owner_storage()
@@ -524,7 +745,10 @@ pub fn open_without_keys() -> Result<Opening> {
         }
         return Err(error);
     }
-    Ok(Opening { mounted, closed: Vec::new() })
+    Ok(Opening {
+        mounted,
+        closed: Vec::new(),
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -535,8 +759,18 @@ fn ensure_plain(dir: &Path) -> Result<()> {
     const GET_POLICY: u32 = 0x400c_6615;
     let file = std::fs::File::open(dir)?;
     let mut policy = [0u8; 12];
-    let result = unsafe { libc::ioctl(file.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) };
-    anyhow::ensure!(result != 0, "{} has an encryption policy and needs keys", dir.display());
+    let result = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            GET_POLICY as libc::Ioctl,
+            policy.as_mut_ptr(),
+        )
+    };
+    anyhow::ensure!(
+        result != 0,
+        "{} has an encryption policy and needs keys",
+        dir.display()
+    );
     let error = std::io::Error::last_os_error();
     // A v2 policy is invisible to the v1 query above, which answers as if
     // the inode carried none. Android 12 phones set v2 policies, so ask for
@@ -552,12 +786,18 @@ fn ensure_plain(dir: &Path) -> Result<()> {
             // encryption context fails, including malformed contexts. Check
             // the inode flag on the same open descriptor before accepting it
             // as policy-free; never reinterpret File::open's ENOENT here.
-            const GET_FLAGS: u32 = 0x8000_6601 | ((std::mem::size_of::<libc::c_long>() as u32) << 16);
+            const GET_FLAGS: u32 =
+                0x8000_6601 | ((std::mem::size_of::<libc::c_long>() as u32) << 16);
             let mut flags: libc::c_long = 0;
-            let result = unsafe { libc::ioctl(file.as_raw_fd(), GET_FLAGS as libc::Ioctl, &mut flags) };
+            let result =
+                unsafe { libc::ioctl(file.as_raw_fd(), GET_FLAGS as libc::Ioctl, &mut flags) };
             if result != 0 {
-                return Err(std::io::Error::last_os_error())
-                    .with_context(|| format!("inspect inode flags of {} after missing encryption policy", dir.display()));
+                return Err(std::io::Error::last_os_error()).with_context(|| {
+                    format!(
+                        "inspect inode flags of {} after missing encryption policy",
+                        dir.display()
+                    )
+                });
             }
             crate::plain::ensure_unencrypted_flags(flags as u32)
                 .with_context(|| format!("inspect encryption of {}", dir.display()))
@@ -634,7 +874,10 @@ pub fn open_without_credential<K: KeyService>(keys: Option<&K>) -> Result<Openin
         if Path::new(SHARED_STORAGE).join(OWNER.to_string()).is_dir() {
             show_owner_storage()?;
         }
-        return Ok(Opening { mounted, closed: Vec::new() });
+        return Ok(Opening {
+            mounted,
+            closed: Vec::new(),
+        });
     }
     let service = key_service(keys)?;
     open_shared(service)?;
@@ -655,10 +898,18 @@ pub fn open_without_credential<K: KeyService>(keys: Option<&K>) -> Result<Openin
                     owner = note;
                 }
             }
-            Some(lock) => closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id), why: None }),
+            Some(lock) => closed.push(Closed {
+                user,
+                lock: lock.kind,
+                made_up: made_up(user, &protector.id),
+                why: None,
+            }),
         }
     }
-    Ok(Opening { mounted, closed: open_made_up(service, closed, &owner) })
+    Ok(Opening {
+        mounted,
+        closed: open_made_up(service, closed, &owner),
+    })
 }
 
 /// Open the own files of `user` with what they typed at their screen lock
@@ -682,7 +933,10 @@ fn open_made_up<K: KeyService>(service: &K, closed: Vec<Closed>, owner: &Note) -
         return closed
             .into_iter()
             .map(|c| match c.made_up {
-                true => Closed { why: owner.refused.clone(), ..c },
+                true => Closed {
+                    why: owner.refused.clone(),
+                    ..c
+                },
                 false => c,
             })
             .collect();
@@ -693,7 +947,10 @@ fn open_made_up<K: KeyService>(service: &K, closed: Vec<Closed>, owner: &Note) -
             false => Some(c),
             true => match open_user_files(service, c.user, None, Some(token)) {
                 Ok(_) => None,
-                Err(e) => Some(Closed { why: Some(format!("{e:#}")), ..c }),
+                Err(e) => Some(Closed {
+                    why: Some(format!("{e:#}")),
+                    ..c
+                }),
             },
         })
         .collect()
@@ -735,8 +992,16 @@ fn users() -> Result<Vec<u32>> {
     let dir = Path::new(USER_KEYS).join("de");
     let mut users = Vec::new();
     for entry in std::fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry.with_context(|| format!("read {}", dir.display()))?.path();
-        let Some(user) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let path = entry
+            .with_context(|| format!("read {}", dir.display()))?
+            .path();
+        let Some(user) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
         users.push(user);
     }
     users.sort_unstable();
@@ -778,14 +1043,19 @@ fn protector(user: u32) -> Result<crate::user::Protector> {
     let dir = blobs(user);
     let mut ids = Vec::new();
     for entry in std::fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry.with_context(|| format!("read {}", dir.display()))?.path();
+        let path = entry
+            .with_context(|| format!("read {}", dir.display()))?
+            .path();
         if path.extension().is_some_and(|e| e == "spblob")
             && let Some(id) = path.file_stem().and_then(|s| s.to_str())
         {
             ids.push(id.to_string());
         }
     }
-    let id = match crate::locksettings::current_protector(Path::new(crate::locksettings::DATABASE), user)? {
+    let id = match crate::locksettings::current_protector(
+        Path::new(crate::locksettings::DATABASE),
+        user,
+    )? {
         Some(recorded) => {
             anyhow::ensure!(
                 ids.contains(&recorded),
@@ -819,13 +1089,17 @@ fn protector(user: u32) -> Result<crate::user::Protector> {
     // other keeps the bytes the blob is bound to beside it.
     let slot = dir.join(format!("{id}.weaver"));
     let bound = match slot.exists() {
-        true => Bound::Weaver(crate::user::weaver_slot(&std::fs::read(&slot).with_context(|| format!("read {}", slot.display()))?)?),
+        true => Bound::Weaver(crate::user::weaver_slot(
+            &std::fs::read(&slot).with_context(|| format!("read {}", slot.display()))?,
+        )?),
         false => Bound::Secdiscardable(
-            std::fs::read(dir.join(format!("{id}.secdis"))).with_context(|| format!("read what the blob in {} is bound to", dir.display()))?,
+            std::fs::read(dir.join(format!("{id}.secdis")))
+                .with_context(|| format!("read what the blob in {} is bound to", dir.display()))?,
         ),
     };
     Ok(crate::user::Protector {
-        blob: std::fs::read(dir.join(format!("{id}.spblob"))).with_context(|| format!("read the blob in {}", dir.display()))?,
+        blob: std::fs::read(dir.join(format!("{id}.spblob")))
+            .with_context(|| format!("read the blob in {}", dir.display()))?,
         bound,
         id,
         lock,
@@ -873,7 +1147,9 @@ fn made_up_record(user: u32, id: &str) -> Option<(PathBuf, String)> {
         return Some((android, format!("{MADE_UP_KEY}{user}")));
     }
     let hyperos = blobs(user).join(format!("{id}.{MADE_UP_BESIDE_BLOB}"));
-    hyperos.is_file().then(|| (hyperos, format!("{MADE_UP_KEY}{user}.{id}")))
+    hyperos
+        .is_file()
+        .then(|| (hyperos, format!("{MADE_UP_KEY}{user}.{id}")))
 }
 
 /// The credential a phone made up for `user`, whose protector is `id`,
@@ -886,7 +1162,11 @@ fn made_up_credential<K: KeyService>(service: &K, user: u32, id: &str, owner: Op
     let Some((file, alias)) = made_up_record(user, id) else { return Ok(None) };
     let stored = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
     if stored.len() < NONCE_BYTES + TAG_BYTES {
-        anyhow::bail!("{} is {} bytes, too few to hold a credential", file.display(), stored.len());
+        anyhow::bail!(
+            "{} is {} bytes, too few to hold a credential",
+            file.display(),
+            stored.len()
+        );
     }
     let (nonce, body) = stored.split_at(NONCE_BYTES);
     let held = crate::keystore2::key_blob(Path::new(crate::keystore2::DATABASE), &alias)?;
@@ -931,7 +1211,10 @@ fn open_user_files<K: KeyService>(service: &K, user: u32, credential: Option<&[u
             let weaver = Weaver::open(&binder)?;
             let key = crate::user::weaver_key(&stretched, weaver.config()?.key_bytes)?;
             let value = weaver.read(*slot, &key)?;
-            (crate::user::weaver_protector_secret(&stretched, &value), None)
+            (
+                crate::user::weaver_protector_secret(&stretched, &value),
+                None,
+            )
         }
         // The key holding this user's secret is guarded by the screen lock,
         // so the secure world has to be shown the credential itself before
@@ -943,11 +1226,20 @@ fn open_user_files<K: KeyService>(service: &K, user: u32, credential: Option<&[u
                 &lock.enrolled,
                 &crate::user::gatekeeper_password(&stretched),
             )?;
-            (crate::user::protector_secret(&stretched, secdiscardable), Some(note))
+            (
+                crate::user::protector_secret(&stretched, secdiscardable),
+                Some(note),
+            )
         }
-        (Bound::Secdiscardable(secdiscardable), None) => (crate::user::protector_secret(&stretched, secdiscardable), None),
+        (Bound::Secdiscardable(secdiscardable), None) => (
+            crate::user::protector_secret(&stretched, secdiscardable),
+            None,
+        ),
     };
-    let held = crate::keystore2::key_blob(Path::new(crate::keystore2::DATABASE), &protector.key_alias())?;
+    let held = crate::keystore2::key_blob(
+        Path::new(crate::keystore2::DATABASE),
+        &protector.key_alias(),
+    )?;
     let content = crate::user::content(&protector.blob)?;
     if content.len() < NONCE_BYTES + TAG_BYTES {
         anyhow::bail!("the user's blob is too short to hold anything");
@@ -966,7 +1258,9 @@ fn open_user_files<K: KeyService>(service: &K, user: u32, credential: Option<&[u
     let stored = StoredKey::load(&dir).with_context(|| format!("read the key in {}", dir.display()))?;
     let raw = stored.unwrap(Unwrap::<KeyMint>::Secret(&file_secret)).with_context(|| format!("unwrap the key in {}", dir.display()))?;
     let raw = match wrapped {
-        true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
+        true => service
+            .ephemeral_storage_key(&raw)
+            .with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
     let directory = Path::new("/data/media").join(user.to_string());
@@ -1005,9 +1299,17 @@ fn secret_note(user: u32, synthetic_password: &[u8]) -> Result<Note> {
     let password = crate::user::secret_gatekeeper_password(synthetic_password);
     let asked = Gatekeeper::open(&binder, &hardware)
         .and_then(|gatekeeper| gatekeeper.verify(user, &enrolled, &password))
-        .with_context(|| format!("have the secure world check the secret behind user {user}'s credential"));
+        .with_context(|| {
+            format!("have the secure world check the secret behind user {user}'s credential")
+        });
     Ok(match asked {
-        Ok(token) => Note { token: Some(token), refused: None },
-        Err(e) => Note { token: None, refused: Some(format!("{e:#}")) },
+        Ok(token) => Note {
+            token: Some(token),
+            refused: None,
+        },
+        Err(e) => Note {
+            token: None,
+            refused: Some(format!("{e:#}")),
+        },
     })
 }

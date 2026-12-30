@@ -2,27 +2,50 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
 use skyward_crypto::keymaster4::Keymaster4;
 use skyward_crypto::keyservice::KeyService;
 use skyward_crypto::keymint::KeyMint;
+use skyward_crypto::refused::Refused;
 use skyward_sys::worker::Worker;
+use std::fs;
+use std::io::ErrorKind;
 use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
 
 pub enum Job {
     /// Open the partition as far as it opens with nothing a user knows.
     Open,
     /// Open the own files of `user` with what they entered at their screen
     /// lock; `closed` are the users whose own files are still closed.
-    Unlock { closed: Vec<Closed>, user: u32, credential: Vec<u8> },
+    Unlock {
+        closed: Vec<Closed>,
+        user: u32,
+        credential: Vec<u8>,
+    },
 }
 
 /// How a job ended: what it opened, or why it did not.
 pub enum Ended {
     Opened(Result<Opening, String>),
-    Unlocked(Result<Vec<Closed>, String>),
+    /// The users whose own files are still closed once those of `user`
+    /// opened, or why theirs did not.
+    Unlocked {
+        user: u32,
+        still: Result<Vec<Closed>, NotOpened>,
+    },
+}
+
+/// Why what a user entered at their screen lock did not open their own
+/// files.
+pub enum NotOpened {
+    /// The phone's secure hardware turned it down, answering at `at` on
+    /// [`boottime_ms`]'s clock.
+    Refused { how: Refused, at: u64 },
+    /// Anything else, in words for the page.
+    Failed(String),
 }
 
 /// A job done on a thread of its own, which the screen lets go once the
@@ -37,12 +60,14 @@ impl Decryptor {
         let worker = Worker::start("decrypt", move |tell| {
             tell.tell(match job {
                 Job::Open => Ended::Opened(open_data()),
-                Job::Unlock { closed, user, credential } => {
-                    let result = unlock_data(&closed, user, &credential);
-                    let mut credential = credential;
-                    credential.fill(0);
-                    Ended::Unlocked(result)
-                }
+                Job::Unlock {
+                    closed,
+                    user,
+                    credential,
+                } => Ended::Unlocked {
+                    user,
+                    still: unlock(&closed, user, &credential),
+                },
             });
         })?;
         Ok(Decryptor { worker })
@@ -63,12 +88,22 @@ impl Decryptor {
 /// why it failed in words for the page.
 pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, String> {
     let done = (|| {
+        let cfg = skyward_config::DeviceConfig::load("/skyward/device.toml")?;
+        if cfg.recovery.uses_legacy_fbe() {
+            return data::unlock_legacy(closed, user, credential);
+        }
         let binder = Binder::open()?;
         let hardware = Binder::hardware()?;
         let service = open_keys(&binder, &hardware)?;
         work(&service)
     })();
-    done.map_err(|e| format!("{e:#}"))
+    done.map_err(|e| match Refused::told_by(&e) {
+        Some(how) => NotOpened::Refused {
+            how,
+            at: boottime_ms(),
+        },
+        None => NotOpened::Failed(format!("{e:#}")),
+    })
 }
 
 /// The phone's key service: AIDL KeyMint where the vendor publishes it,
@@ -129,9 +164,16 @@ pub fn open_data() -> Result<Opening, String> {
     let config = skyward_config::DeviceConfig::load("/skyward/device.toml");
     let operation = if config.as_ref().is_ok_and(|cfg| cfg.recovery.legacy_fde) {
         Some(skyward_crypto::fde::lock().map_err(|e| format!("{e:#}"))?)
-    } else { None };
-    if let Some(operation) = &operation && skyward_crypto::fde::active() {
-        return data::open_legacy_fde(operation).and_then(|opening| opening.ok_or_else(|| anyhow::anyhow!("active cryptfs has no footer")))
+    } else {
+        None
+    };
+    if let Some(operation) = &operation
+        && skyward_crypto::fde::active()
+    {
+        return data::open_legacy_fde(operation)
+            .and_then(|opening| {
+                opening.ok_or_else(|| anyhow::anyhow!("active cryptfs has no footer"))
+            })
             .map_err(|e| format!("{e:#}"));
     }
     match data::open_without_keys() {
@@ -140,16 +182,21 @@ pub fn open_data() -> Result<Opening, String> {
             if let Some(operation) = &operation {
                 match data::open_legacy_fde(operation) {
                     Ok(Some(opening)) => return Ok(opening),
-                    Ok(None) => {},
+                    Ok(None) => {}
                     Err(error) => return Err(format!("legacy FDE: {error:#}")),
                 }
             }
             // A damaged/unreplayed filesystem is not evidence that a key
             // service should be tried. Its later missing-key error would
             // obscure the directory I/O failure that actually needs fixing.
-            if plain.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
-                .is_some_and(|io| matches!(io.raw_os_error(), Some(libc::EUCLEAN | libc::EIO)))) {
-                return Err(format!("data filesystem could not be read; check its filesystem before retrying: {plain:#}"));
+            if plain.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| matches!(io.raw_os_error(), Some(libc::EUCLEAN | libc::EIO)))
+            }) {
+                return Err(format!(
+                    "data filesystem could not be read; check its filesystem before retrying: {plain:#}"
+                ));
             }
             let config = skyward_config::DeviceConfig::load("/skyward/device.toml");
             if let Ok(cfg) = config
@@ -160,7 +207,8 @@ pub fn open_data() -> Result<Opening, String> {
                 } else {
                     data::open_legacy_without_credential()
                 };
-                return opening.map_err(|error| format!("plain data: {plain:#}; legacy FBE: {error:#}"));
+                return opening
+                    .map_err(|error| format!("plain data: {plain:#}; legacy FBE: {error:#}"));
             }
             with_data_keys(|keys| data::open_without_credential(keys))
                 .map_err(|hardware| format!("plain data: {plain:#}; encrypted data: {hardware}"))

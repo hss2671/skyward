@@ -26,10 +26,16 @@ fn main() -> anyhow::Result<()> {
         println!("{label}: {}", String::from_utf8_lossy(&bytes[..length]));
     }
     if let Some(path) = std::env::args_os().nth(1) {
-        use skyward_crypto::{keymaster3::Keymaster3, keystore::{StoredKey, Unwrap}};
+        use skyward_crypto::{
+            keymaster3::Keymaster3,
+            keystore::{StoredKey, Unwrap},
+        };
         let dir = std::path::Path::new(&path);
         let blob = std::fs::read(dir.join("keymaster_key_blob"))?;
-        let app_id = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &std::fs::read(dir.join("secdiscardable"))?);
+        let app_id = skyward_crypto::keystore::hash_with_prefix(
+            b"Android secdiscardable SHA512",
+            &std::fs::read(dir.join("secdiscardable"))?,
+        );
         let mut call = Message::call(interface);
         call.bytes(blob.strip_prefix(b"pKMblob\0").unwrap_or(&blob));
         call.bytes(&app_id);
@@ -42,10 +48,16 @@ fn main() -> anyhow::Result<()> {
         if code == 0 {
             let frames = read.pointed()?;
             anyhow::ensure!(frames.len() == 32, "invalid key characteristics");
-            for (label, frame) in ["software", "hardware"].iter().zip(frames.as_chunks::<16>().0) {
+            for (label, frame) in ["software", "hardware"]
+                .iter()
+                .zip(frames.as_chunks::<16>().0)
+            {
                 let count = u32::from_le_bytes(frame[8..12].try_into()?) as usize;
                 let raw = read.pointed()?;
-                anyhow::ensure!(raw.len() == count * 32, "invalid characteristic parameter count");
+                anyhow::ensure!(
+                    raw.len() == count * 32,
+                    "invalid characteristic parameter count"
+                );
                 for p in raw.as_chunks::<32>().0 {
                     let tag = u32::from_le_bytes(p[..4].try_into()?);
                     let value = u64::from_le_bytes(p[8..16].try_into()?);
@@ -57,7 +69,8 @@ fn main() -> anyhow::Result<()> {
             }
         }
         let service = Keymaster3::open(&binder)?;
-        let key = StoredKey::load(std::path::Path::new(&path))?.unwrap(Unwrap::Hardware(&service))?;
+        let key =
+            StoredKey::load(std::path::Path::new(&path))?.unwrap(Unwrap::Hardware(&service))?;
         println!("authenticated key bytes: {} (key not exported)", key.len());
     }
     Ok(())

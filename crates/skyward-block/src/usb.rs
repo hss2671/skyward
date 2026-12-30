@@ -3,7 +3,7 @@
 //! on them to be read.
 
 use crate::mount;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path};
@@ -21,8 +21,13 @@ const NTFS_HELPER: &str = "/skyward/ntfs-3g";
 /// what each is mounted with to give names as the drive keeps them: FAT
 /// and exFAT keep long names in UTF-16, which the kernel otherwise turns
 /// into a code page without Chinese.
-const FILESYSTEMS: [(&str, &str); 5] =
-    [("vfat", "utf8"), ("exfat", "iocharset=utf8"), ("ntfs3", "iocharset=utf8"), ("ext4", ""), ("f2fs", "")];
+const FILESYSTEMS: [(&str, &str); 5] = [
+    ("vfat", "utf8"),
+    ("exfat", "iocharset=utf8"),
+    ("ntfs3", "iocharset=utf8"),
+    ("ext4", ""),
+    ("f2fs", ""),
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Volume {
@@ -69,7 +74,9 @@ impl Drive {
     /// Whether ueventd has made the nodes of the disk and its partitions,
     /// which come a moment after the kernel lists them.
     pub fn ready(&self) -> bool {
-        std::iter::once(&self.disk).chain(self.parts.iter().map(|(name, _)| name)).all(|name| Path::new(DEV_BLOCK).join(name).exists())
+        std::iter::once(&self.disk)
+            .chain(self.parts.iter().map(|(name, _)| name))
+            .all(|name| Path::new(DEV_BLOCK).join(name).exists())
     }
 
     /// What to show of the drive, in the order it is tried: its partitions,
@@ -94,20 +101,34 @@ pub fn drives() -> Result<Vec<Drive>> {
 fn drives_in(listed: &Path) -> Result<Vec<Drive>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(listed).with_context(|| format!("read {}", listed.display()))? {
-        let link = entry.with_context(|| format!("read {}", listed.display()))?.path();
-        let Some(device) = present(fs::canonicalize(&link)).with_context(|| format!("follow {}", link.display()))? else { continue };
+        let link = entry
+            .with_context(|| format!("read {}", listed.display()))?
+            .path();
+        let Some(device) = present(fs::canonicalize(&link))
+            .with_context(|| format!("follow {}", link.display()))?
+        else {
+            continue;
+        };
         if !on_usb(&device) {
             continue;
         }
         // A card reader with no card in it is a disk of no size.
-        let Some(size) = sectors(&device)? else { continue };
+        let Some(size) = sectors(&device)? else {
+            continue;
+        };
         if size == 0 {
             continue;
         }
-        let Some(inside) = present(fs::read_dir(&device)).with_context(|| format!("read {}", device.display()))? else { continue };
+        let Some(inside) =
+            present(fs::read_dir(&device)).with_context(|| format!("read {}", device.display()))?
+        else {
+            continue;
+        };
         let mut parts = Vec::new();
         for entry in inside {
-            let dir = entry.with_context(|| format!("read {}", device.display()))?.path();
+            let dir = entry
+                .with_context(|| format!("read {}", device.display()))?
+                .path();
             if !dir.join("partition").is_file() {
                 continue;
             }
@@ -115,7 +136,10 @@ fn drives_in(listed: &Path) -> Result<Vec<Drive>> {
             parts.push((name(&dir)?, size * 512));
         }
         parts.sort();
-        found.push(Drive { disk: name(&link)?, parts });
+        found.push(Drive {
+            disk: name(&link)?,
+            parts,
+        });
     }
     found.sort_by(|a, b| a.disk.cmp(&b.disk));
     Ok(found)
@@ -138,13 +162,24 @@ fn on_usb(device: &Path) -> bool {
 /// sectors; none once it is gone.
 fn sectors(dir: &Path) -> Result<Option<u64>> {
     let path = dir.join("size");
-    let Some(text) = present(fs::read_to_string(&path)).with_context(|| format!("read {}", path.display()))? else { return Ok(None) };
-    let sectors = text.trim().parse().with_context(|| format!("{} holds {text:?}", path.display()))?;
+    let Some(text) =
+        present(fs::read_to_string(&path)).with_context(|| format!("read {}", path.display()))?
+    else {
+        return Ok(None);
+    };
+    let sectors = text
+        .trim()
+        .parse()
+        .with_context(|| format!("{} holds {text:?}", path.display()))?;
     Ok(Some(sectors))
 }
 
 fn name(path: &Path) -> Result<String> {
-    Ok(path.file_name().with_context(|| format!("{} has no name", path.display()))?.to_string_lossy().into_owned())
+    Ok(path
+        .file_name()
+        .with_context(|| format!("{} has no name", path.display()))?
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// What `r` holds, or nothing for what was gone when it was looked at.
@@ -161,18 +196,45 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
 /// reader when the kernel has no driver. Gives the partition and filesystem.
 pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
     fs::create_dir_all(at).with_context(|| format!("create {}", at.display()))?;
-    mount_using(drive, Path::new(DEV_BLOCK), |device, filesystem, own| {
-        let options: Vec<String> = ["ro", "nosuid", "nodev", "noexec", own].map(str::to_string).into();
-        mount::mount(device, at, filesystem, &options)
-    }, |device| {
-        let helper = Path::new(NTFS_HELPER);
-        anyhow::ensure!(helper.is_file(), "this kernel cannot mount NTFS; rebuild the recovery with --ntfs3g (see tools/build-ntfs3g.sh)");
-        let args = ["-o", "ro,nosuid,nodev,noexec,norecover", device.to_str().context("USB device path is not UTF-8")?, at.to_str().context("USB mount path is not UTF-8")?];
-        let out = std::process::Command::new(helper).args(args).output().context("run the NTFS reader")?;
-        anyhow::ensure!(out.status.success(), "NTFS reader ended with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
-        anyhow::ensure!(mount::is_mount_point(at)?, "NTFS reader did not mount {}", device.display());
-        Ok(())
-    })
+    mount_using(
+        drive,
+        Path::new(DEV_BLOCK),
+        |device, filesystem, own| {
+            let options: Vec<String> = ["ro", "nosuid", "nodev", "noexec", own]
+                .map(str::to_string)
+                .into();
+            mount::mount(device, at, filesystem, &options)
+        },
+        |device| {
+            let helper = Path::new(NTFS_HELPER);
+            anyhow::ensure!(
+                helper.is_file(),
+                "this kernel cannot mount NTFS; repack recovery with ntfs3g = true under [recovery] in the device configuration"
+            );
+            let args = [
+                "-o",
+                "ro,nosuid,nodev,noexec,norecover",
+                device.to_str().context("USB device path is not UTF-8")?,
+                at.to_str().context("USB mount path is not UTF-8")?,
+            ];
+            let out = std::process::Command::new(helper)
+                .args(args)
+                .output()
+                .context("run the NTFS reader")?;
+            anyhow::ensure!(
+                out.status.success(),
+                "NTFS reader ended with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            anyhow::ensure!(
+                mount::is_mount_point(at)?,
+                "NTFS reader did not mount {}",
+                device.display()
+            );
+            Ok(())
+        },
+    )
 }
 
 fn mount_using(
@@ -213,7 +275,11 @@ fn mount_using(
             }
         }
     }
-    bail!("{} has no readable data filesystem: {}", drive.disk, tried.join("; "))
+    bail!(
+        "{} has no readable data filesystem: {}",
+        drive.disk,
+        tried.join("; ")
+    )
 }
 
 #[cfg(test)]
@@ -241,22 +307,60 @@ mod tests {
     #[test]
     fn only_disks_on_a_usb_bus_that_hold_something_are_drives() {
         let root = std::env::temp_dir().join(format!("skyward-usb-{}", std::process::id()));
-        disk(&root, "platform/soc/1d84000.ufshc/host0/target0:0:0/0:0:0:0/block/sda", 61_440_000, &[("sda1", 8), ("sda2", 2_048)]);
+        disk(
+            &root,
+            "platform/soc/1d84000.ufshc/host0/target0:0:0/0:0:0:0/block/sda",
+            61_440_000,
+            &[("sda1", 8), ("sda2", 2_048)],
+        );
         disk(&root, "virtual/block/loop0", 2_048, &[]);
         let usb = "platform/soc/a600000.ssusb/a600000.dwc3/xhci-hcd.0.auto/usb1";
-        disk(&root, &format!("{usb}/1-1/1-1:1.0/host1/target1:0:0/1:0:0:0/block/sdg"), 60_437_492, &[("sdg2", 60_000_000), ("sdg1", 409_600)]);
-        disk(&root, &format!("{usb}/1-2/1-2:1.0/host2/target2:0:0/2:0:0:0/block/sdh"), 0, &[]);
+        disk(
+            &root,
+            &format!("{usb}/1-1/1-1:1.0/host1/target1:0:0/1:0:0:0/block/sdg"),
+            60_437_492,
+            &[("sdg2", 60_000_000), ("sdg1", 409_600)],
+        );
+        disk(
+            &root,
+            &format!("{usb}/1-2/1-2:1.0/host2/target2:0:0/2:0:0:0/block/sdh"),
+            0,
+            &[],
+        );
         let found = drives_in(&root.join("block")).unwrap();
-        let sdg = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 409_600 * 512), ("sdg2".into(), 60_000_000 * 512)] };
-        assert_eq!(found, [sdg], "the phone's storage, a loop device and an empty card reader are left out");
+        let sdg = Drive {
+            disk: "sdg".into(),
+            parts: vec![
+                ("sdg1".into(), 409_600 * 512),
+                ("sdg2".into(), 60_000_000 * 512),
+            ],
+        };
+        assert_eq!(
+            found,
+            [sdg],
+            "the phone's storage, a loop device and an empty card reader are left out"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn the_largest_partition_is_tried_first_and_a_disk_without_any_whole() {
-        let mac = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 209_715_200), ("sdg2".into(), 63_000_000_000)] };
-        assert_eq!(mac.candidates(), ["sdg2", "sdg1"], "the data before the EFI partition in front of it");
-        let floppy = Drive { disk: "sdh".into(), parts: Vec::new() };
+        let mac = Drive {
+            disk: "sdg".into(),
+            parts: vec![
+                ("sdg1".into(), 209_715_200),
+                ("sdg2".into(), 63_000_000_000),
+            ],
+        };
+        assert_eq!(
+            mac.candidates(),
+            ["sdg2", "sdg1"],
+            "the data before the EFI partition in front of it"
+        );
+        let floppy = Drive {
+            disk: "sdh".into(),
+            parts: Vec::new(),
+        };
         assert_eq!(floppy.candidates(), ["sdh"]);
     }
 
@@ -275,25 +379,54 @@ mod tests {
         efi[43..54].copy_from_slice(b"VTOYEFI    ");
         efi[54..62].copy_from_slice(b"FAT16   ");
         fs::write(root.path().join("sdg2"), &efi).unwrap();
-        let drive = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 500_000_000), ("sdg2".into(), 32_000_000)] };
+        let drive = Drive {
+            disk: "sdg".into(),
+            parts: vec![("sdg1".into(), 500_000_000), ("sdg2".into(), 32_000_000)],
+        };
         let mut attempted = Vec::new();
-        let shown = mount_using(&drive, root.path(), |device, fs, _| {
-            attempted.push((device.file_name().unwrap().to_string_lossy().to_string(), fs));
-            bail!("kernel driver unavailable")
-        }, |device| {
-            assert!(device.ends_with("sdg1"));
-            Ok(())
-        }).unwrap();
+        let shown = mount_using(
+            &drive,
+            root.path(),
+            |device, fs, _| {
+                attempted.push((
+                    device.file_name().unwrap().to_string_lossy().to_string(),
+                    fs,
+                ));
+                bail!("kernel driver unavailable")
+            },
+            |device| {
+                assert!(device.ends_with("sdg1"));
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(shown, ("sdg1".into(), "ntfs-3g"));
-        assert_eq!(attempted, [("sdg1".into(), "ntfs3"), ("sdg1".into(), "ntfs")]);
+        assert_eq!(
+            attempted,
+            [("sdg1".into(), "ntfs3"), ("sdg1".into(), "ntfs")]
+        );
 
-        let refused = mount_using(&drive, root.path(), |device, _, _| {
-            assert!(!device.ends_with("sdg2"), "boot partition must not be mounted when data is unreadable");
-            bail!("kernel driver unavailable")
-        }, |_| bail!("NTFS reader missing")).unwrap_err().to_string();
+        let refused = mount_using(
+            &drive,
+            root.path(),
+            |device, _, _| {
+                assert!(
+                    !device.ends_with("sdg2"),
+                    "boot partition must not be mounted when data is unreadable"
+                );
+                bail!("kernel driver unavailable")
+            },
+            |_| bail!("NTFS reader missing"),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(refused.contains("NTFS reader missing"));
         assert!(refused.contains("skipped Ventoy boot partition"));
-        assert_eq!(fs::read(root.path().join("sdg2")).unwrap(), efi, "probing does not modify the drive");
+        assert_eq!(
+            fs::read(root.path().join("sdg2")).unwrap(),
+            efi,
+            "probing does not modify the drive"
+        );
     }
 
     #[test]
@@ -305,13 +438,31 @@ mod tests {
         fs::write(root.path().join("sdg1"), &fat).unwrap();
         fs::write(root.path().join("sdh"), &fat).unwrap();
         for (drive, name) in [
-            (Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 1_000_000)] }, "sdg1"),
-            (Drive { disk: "sdh".into(), parts: vec![] }, "sdh"),
+            (
+                Drive {
+                    disk: "sdg".into(),
+                    parts: vec![("sdg1".into(), 1_000_000)],
+                },
+                "sdg1",
+            ),
+            (
+                Drive {
+                    disk: "sdh".into(),
+                    parts: vec![],
+                },
+                "sdh",
+            ),
         ] {
-            let shown = mount_using(&drive, root.path(), |_, fs, _| {
-                assert_eq!(fs, "vfat");
-                Ok(())
-            }, |_| panic!("FAT must not use the NTFS reader")).unwrap();
+            let shown = mount_using(
+                &drive,
+                root.path(),
+                |_, fs, _| {
+                    assert_eq!(fs, "vfat");
+                    Ok(())
+                },
+                |_| panic!("FAT must not use the NTFS reader"),
+            )
+            .unwrap();
             assert_eq!(shown, (name.into(), "vfat"));
         }
         assert_eq!(volume(&[]), Volume::Other);
@@ -323,11 +474,20 @@ mod tests {
     fn native_ntfs_support_does_not_start_a_userspace_reader() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("sdg1"), boot(b"NTFS    ")).unwrap();
-        let drive = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 1_000_000)] };
-        let shown = mount_using(&drive, root.path(), |_, filesystem, _| {
-            assert_eq!(filesystem, "ntfs3");
-            Ok(())
-        }, |_| panic!("native NTFS does not need a helper")).unwrap();
+        let drive = Drive {
+            disk: "sdg".into(),
+            parts: vec![("sdg1".into(), 1_000_000)],
+        };
+        let shown = mount_using(
+            &drive,
+            root.path(),
+            |_, filesystem, _| {
+                assert_eq!(filesystem, "ntfs3");
+                Ok(())
+            },
+            |_| panic!("native NTFS does not need a helper"),
+        )
+        .unwrap();
         assert_eq!(shown, ("sdg1".into(), "ntfs3"));
         let mut fat32 = boot(b"MSWIN4.1");
         fat32[71..82].copy_from_slice(b"VTOYEFI    ");

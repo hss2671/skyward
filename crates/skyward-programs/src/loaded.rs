@@ -5,9 +5,9 @@
 //! its own, run as another account than root.
 
 use anyhow::{Context, Result};
+use object::Endianness;
 use object::elf::{DT_NEEDED, DT_RUNPATH};
 use object::read::elf::ElfFile64;
-use object::Endianness;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -39,10 +39,16 @@ fn asks(file: &Path) -> Result<Asks> {
         let mut asks = Asks::default();
         for entry in table.iter() {
             if entry.tag == DT_NEEDED {
-                asks.libraries.push(String::from_utf8_lossy(table.string(entry)?).into_owned());
+                asks.libraries
+                    .push(String::from_utf8_lossy(table.string(entry)?).into_owned());
             } else if entry.tag == DT_RUNPATH {
                 let folders = String::from_utf8_lossy(table.string(entry)?).into_owned();
-                asks.folders.extend(folders.split(':').filter(|folder| !folder.is_empty()).map(str::to_string));
+                asks.folders.extend(
+                    folders
+                        .split(':')
+                        .filter(|folder| !folder.is_empty())
+                        .map(str::to_string),
+                );
             }
         }
         Ok(asks)
@@ -55,7 +61,9 @@ fn asks(file: &Path) -> Result<Asks> {
 fn named_from(folder: &str, origin: &Path) -> PathBuf {
     let mut folder = folder.to_string();
     for (name, value) in [(ORIGIN, origin.to_string_lossy().as_ref()), LIBRARIES] {
-        folder = folder.replace(&format!("${{{name}}}"), value).replace(&format!("${name}"), value);
+        folder = folder
+            .replace(&format!("${{{name}}}"), value)
+            .replace(&format!("${name}"), value);
     }
     PathBuf::from(folder)
 }
@@ -77,10 +85,17 @@ pub struct Beyond {
 /// loader looks first in the folders the file that asks names; a library
 /// found among `others` asks as it will from `placed`, the one of the
 /// loader's folders it is to be put in.
-pub fn beyond(program: &Path, loader: &[PathBuf], others: &[PathBuf], placed: &Path) -> Result<Beyond> {
+pub fn beyond(
+    program: &Path,
+    loader: &[PathBuf],
+    others: &[PathBuf],
+    placed: &Path,
+) -> Result<Beyond> {
     let mut out = Beyond::default();
     let mut asked: HashSet<String> = HashSet::from([LOADER.to_string()]);
-    let origin = program.parent().with_context(|| format!("{} is in no folder", program.display()))?;
+    let origin = program
+        .parent()
+        .with_context(|| format!("{} is in no folder", program.display()))?;
     let mut loading = VecDeque::from([(program.to_path_buf(), origin.to_path_buf())]);
     let has = |folder: PathBuf, name: &str| Some(folder.join(name)).filter(|file| file.is_file());
     while let Some((file, origin)) = loading.pop_front() {
@@ -89,11 +104,18 @@ pub fn beyond(program: &Path, loader: &[PathBuf], others: &[PathBuf], placed: &P
             if !asked.insert(name.clone()) {
                 continue;
             }
-            let named = asks.folders.iter().map(|folder| named_from(folder, &origin));
-            if let Some(found) = named.chain(loader.iter().cloned()).find_map(|folder| has(folder, &name)) {
+            let named = asks
+                .folders
+                .iter()
+                .map(|folder| named_from(folder, &origin));
+            if let Some(found) = named
+                .chain(loader.iter().cloned())
+                .find_map(|folder| has(folder, &name))
+            {
                 let folder = found.parent().expect("a file in a folder").to_path_buf();
                 loading.push_back((found, folder));
-            } else if let Some(found) = others.iter().cloned().find_map(|folder| has(folder, &name)) {
+            } else if let Some(found) = others.iter().cloned().find_map(|folder| has(folder, &name))
+            {
                 out.elsewhere.push(found.clone());
                 loading.push_back((found, placed.to_path_buf()));
             } else {

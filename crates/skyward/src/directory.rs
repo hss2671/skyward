@@ -48,10 +48,15 @@ mod tests {
     fn init_directory_restarts_for_missing_or_rewritten_descriptions() {
         for (unknown, rewritten) in [(true, false), (false, true), (true, true)] {
             let restarted = Cell::new(0);
-            refresh(true, rewritten, || Ok(unknown), || {
-                restarted.set(restarted.get() + 1);
-                Ok(())
-            })
+            refresh(
+                true,
+                rewritten,
+                || Ok(unknown),
+                || {
+                    restarted.set(restarted.get() + 1);
+                    Ok(())
+                },
+            )
             .unwrap();
             assert_eq!(restarted.get(), 1);
         }

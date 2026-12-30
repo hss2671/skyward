@@ -42,9 +42,14 @@ partition. One that holds an erofs, ext4 or f2fs filesystem goes to any logical
 partition the running slot has in super, which is first made as large as the
 image, as fastbootd makes it. An image that tells nothing of itself goes to the
 partition its file is named after, as `modem.img` goes to modem, where the phone
-has that partition in both slots or as a logical one in super. An image in the
-sparse format is expanded as it is written. While a system update waits to be
-merged, super and the logical partitions in it are not flashed.
+has that partition in both slots or as a logical one in super. The name is read
+up to its first dot and without a slot's suffix, so `system_a.sparse.img` is
+named after system. An image adb sideload sends has no file name: where what it
+holds does not tell its partition, the page lists every partition it can go to,
+and it goes to the one you choose. The page shows the room each partition has
+for the image, and a partition the image does not fit in can't be chosen. An
+image in the sparse format is expanded as it is written. While a system update
+waits to be merged, super and the logical partitions in it are not flashed.
 
 ### Online updates
 
@@ -106,6 +111,7 @@ merged, super and the logical partitions in it are not flashed.
 | Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
+| Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
 
 ### 🚧 Under construction
 
@@ -120,11 +126,10 @@ not been verified.
 | --- | --- | --- |
 | 🚧 Xiaomi 13 | `fuxi` | OS3.0.309.0.WMCCNXM (Android 16) |
 | 🚧 Xiaomi 13 Pro | `nuwa` | OS3.0.312.0.WMBCNXM (Android 16) |
-| 🚧 Xiaomi 14 | `houji` | OS3.0.307.0.WNCCNXM (Android 16) |
+| 🚧 Xiaomi 14 | `houji` | OS4.0.2.0.XNCCNXM (Android 17) |
 | 🚧 Xiaomi 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM (Android 16) |
 | 🚧 Xiaomi 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM (Android 16) |
-| 🚧 Xiaomi 15 | `dada` | OS3.0.307.0.WOCCNXM (Android 16) |
-| 🚧 Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+| 🚧 Xiaomi 15 | `dada` | OS4.0.4.0.XOCCNXM (Android 17) |
 | 🚧 Xiaomi 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM (Android 16) |
 | 🚧 Xiaomi 17 | `pudding` | OS4.0.4.0.XPCCNXM (Android 17) |
 | 🚧 Xiaomi 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM (Android 17) |
@@ -147,8 +152,8 @@ phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
 the slot the phone runs from, with the phone in fastboot mode:
 
 ```sh
-unzip skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.img
+unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
+fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
 fastboot reboot recovery
 ```
 
@@ -158,7 +163,9 @@ Install page. With **Flash Skyward again** on, a system update or zip that write
 over the recovery partitions gets Skyward back in them.
 
 adb in Skyward is a root shell that needs no authorization on the phone: anyone
-with the phone and a cable can reach its storage while it is in recovery.
+with the phone and a cable can reach its storage while it is in recovery. **adb
+debugging** in Settings turns it off, and it stays off across restarts until it is
+turned on again; `adb sideload`, file transfer and fastboot work either way.
 
 ## How dual boot works
 
@@ -231,19 +238,16 @@ is built as a static program:
 RUSTFLAGS="-C target-feature=+crt-static" cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 ```
 
-For NTFS USB drives on kernels without an NTFS driver, build the static NTFS-3G
-reader on Linux/WSL:
+The packer embeds a static ARM64 NTFS-3G reader, its licence and matching
+source from `crates/skyward-pack/assets/ntfs3g/`. Set `ntfs3g = true` under
+`[recovery]` to add it to an image. The `diting`, `polaris`, `wayne` and `jason`
+profiles already enable it. Rebuild `skyward-pack` and use the usual packing
+command; no separate NTFS-3G build is needed. Other profiles opt in as needed.
 
-```sh
-sudo apt-get install -y make autoconf automake libtool pkg-config libgcrypt20-dev patch python3
-bash tools/build-ntfs3g.sh
-```
-
-The script uses `ANDROID_NDK_HOME`, downloads checksum-pinned source, and writes
-`target/ntfs3g`. Add `--ntfs3g target/ntfs3g` to the packing command below to include
-the reader, its licence and corresponding source. GitHub Actions includes it by
-default. NTFS is opened read-only without volume repair. An unreadable data
-partition no longer falls back to showing Ventoy's `VTOYEFI` boot partition.
+`--ntfs3g <directory>` still selects an external bundle, such as one made by
+`tools/build-ntfs3g.sh`. On the phone, NTFS USB volumes are mounted read-only
+without volume repair. An unreadable data partition does not make Skyward
+show Ventoy's `VTOYEFI` boot partition instead.
 
 Some ROM install scripts also require `awk`, which older stock Toybox builds
 do not include. The packer embeds a verified static ARM64 One True Awk,
@@ -323,4 +327,4 @@ for two texts that run into each other.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](LICENSE)

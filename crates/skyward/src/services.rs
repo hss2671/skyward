@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use procfs::process::{FDTarget, MMapPath, Process};
 use skyward_config::Service;
 use skyward_programs::loaded;
@@ -16,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +29,21 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_POLL: Duration = Duration::from_millis(100);
 
-static CONTROLS: Mutex<Vec<(String, Arc<crate::service_control::Control>)>> = Mutex::new(Vec::new());
+static CONTROLS: Mutex<Vec<(String, Arc<crate::service_control::Control>)>> =
+    Mutex::new(Vec::new());
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+static LAUNCHING: Mutex<()> = Mutex::new(());
+
+pub fn installing() -> bool {
+    INSTALLING.load(Ordering::Acquire)
+}
+
+/// Precomputed namespace operations, executed before credentials are dropped.
+/// Implementations must use only async-signal-safe calls after fork.
+pub trait Isolation: Send + Sync {
+    fn enter(&self) -> io::Result<()>;
+}
+
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Where the kernel says the highest capability it knows.
@@ -64,12 +79,108 @@ const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 /// `libraries` is a directory of shared libraries every one of them may
 /// need, searched after whatever it names itself.
 pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
+    launch(programs, libraries, &mut Vec::new())
+}
+
+/// Services owned by one WLAN session. Stop their supervisors before
+/// releasing the firmware directories or allowing a retry.
+#[cfg(feature = "wifi")]
+#[derive(Default)]
+pub struct Group {
+    controls: Vec<(String, Arc<crate::service_control::Control>)>,
+}
+
+#[cfg(feature = "wifi")]
+impl Group {
+    pub fn with_pid<T>(&self, path: &str, inspect: impl FnOnce(u32) -> T) -> Option<T> {
+        let (_, control) = self.controls.iter().find(|(name, _)| name == path)?;
+        control.with_pid(inspect)
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        stop_controls(&self.controls)?;
+        CONTROLS
+            .lock()
+            .expect("service controls poisoned")
+            .retain(|(_, c)| !self.controls.iter().any(|(_, ours)| Arc::ptr_eq(c, ours)));
+        self.controls.clear();
+        Ok(())
+    }
+}
+
+#[cfg(feature = "wifi")]
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            let _ = skyward_sys::kmsg(&format!("could not stop WLAN services: {error:#}"));
+        }
+    }
+}
+
+/// Start optional driver dependencies only while WLAN is requested.
+/// A partial start is also stopped when a later program cannot start.
+#[cfg(feature = "wifi")]
+pub fn start_group(programs: &[Started], libraries: Option<&Path>) -> Result<Group> {
+    start_group_with(programs, libraries, |_| None)
+}
+
+#[cfg(feature = "wifi")]
+pub fn start_group_with(
+    programs: &[Started],
+    libraries: Option<&Path>,
+    isolate: impl Fn(&Service) -> Option<Arc<dyn Isolation>>,
+) -> Result<Group> {
+    for program in programs {
+        ensure!(
+            Path::new(&program.service.path).is_file(),
+            "{} is missing; is its partition mounted?",
+            program.service.path
+        );
+    }
+    let mut group = Group::default();
+    launch_with(programs, libraries, &mut group.controls, isolate)?;
+    Ok(group)
+}
+
+fn launch(
+    programs: &[Started],
+    libraries: Option<&Path>,
+    controls: &mut Vec<(String, Arc<crate::service_control::Control>)>,
+) -> Result<()> {
+    launch_with(programs, libraries, controls, |_| None)
+}
+
+fn launch_with(
+    programs: &[Started],
+    libraries: Option<&Path>,
+    controls: &mut Vec<(String, Arc<crate::service_control::Control>)>,
+    isolate: impl Fn(&Service) -> Option<Arc<dyn Isolation>>,
+) -> Result<()> {
+    let _launching = LAUNCHING.lock().expect("service launch poisoned");
+    ensure!(
+        !installing(),
+        "installed services were retired for installation; restart recovery to use WLAN"
+    );
     let known = accounts();
     for program in programs {
-        let (s, who, given) = readied(program, libraries, &known)?;
+        let (s, who, mut given) = readied(program, libraries, &known)?;
+        let original = &program.service;
+        given.isolation = isolate(original);
+        if given.isolation.is_some() {
+            ensure!(
+                running(&original.path).is_none() && running(&s.path).is_none(),
+                "{} already runs outside this WLAN session; restart recovery",
+                original.path
+            );
+        }
         if s.oneshot {
             let status = to_its_end(&s, &who, &given)?;
-            ensure!(status.success(), "{} {} ended: {status}", s.path, s.args.join(" "));
+            ensure!(
+                status.success(),
+                "{} {} ended: {status}",
+                s.path,
+                s.args.join(" ")
+            );
             skyward_sys::kmsg(&format!("ran {} {}", s.path, s.args.join(" ")))?;
             continue;
         }
@@ -79,16 +190,28 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
         // A property the program an earlier run of the recovery service
         // started has set says nothing of the one started now, which the
         // programs after it wait for.
-        if let Some(property) = s.ready_property.as_ref().filter(|_| running(&s.path).is_none())
+        if let Some(property) = s
+            .ready_property
+            .as_ref()
+            .filter(|_| running(&s.path).is_none())
             && skyward_sys::prop(property).is_some_and(|value| !value.is_empty())
         {
             skyward_sys::set_prop(property, "")?;
         }
         let waiting = s.clone();
-        let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
+        let name = Path::new(&s.path)
+            .file_name()
+            .map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
         let control = Arc::new(crate::service_control::Control::default());
-        CONTROLS.lock().expect("service controls poisoned").push((s.path.clone(), control.clone()));
-        thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given, &control)).context("start a supervising thread")?;
+        CONTROLS
+            .lock()
+            .expect("service controls poisoned")
+            .push((s.path.clone(), control.clone()));
+        controls.push((original.path.clone(), control.clone()));
+        thread::Builder::new()
+            .name(name)
+            .spawn(move || supervise(&s, &who, &given, &control))
+            .context("start a supervising thread")?;
         ready(&waiting)?;
     }
     Ok(())
@@ -105,13 +228,23 @@ pub fn once(program: &Started) -> Result<ExitStatus> {
 
 /// The accounts the phone knows, each by its name.
 fn accounts() -> HashMap<String, u32> {
-    ueventd::accounts(&ueventd::PASSWD_FILES.iter().chain(&ueventd::GROUP_FILES).copied().collect::<Vec<_>>())
+    ueventd::accounts(
+        &ueventd::PASSWD_FILES
+            .iter()
+            .chain(&ueventd::GROUP_FILES)
+            .copied()
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// What `program` is started with, worked out before it is: the program
 /// itself, which has to be there, with `libraries` after its own, who it
 /// runs as and what init hands it.
-fn readied(program: &Started, libraries: Option<&Path>, known: &HashMap<String, u32>) -> Result<(Service, Credentials, Given)> {
+fn readied(
+    program: &Started,
+    libraries: Option<&Path>,
+    known: &HashMap<String, u32>,
+) -> Result<(Service, Credentials, Given)> {
     let mut s = program.service.clone();
     if !Path::new(&s.path).is_file() {
         bail!("{} is missing; is its partition mounted?", s.path);
@@ -122,8 +255,13 @@ fn readied(program: &Started, libraries: Option<&Path>, known: &HashMap<String, 
     let who = Credentials::of(&s, known)?;
     let given = Given::of(program, known)?;
     if let Some(loader) = &s.interpreter {
-        ensure!(s.loader.is_none(), "service cannot use both loader and interpreter");
-        s.path = crate::interpreter::stage(&s.path, loader)?.to_string_lossy().into_owned();
+        ensure!(
+            s.loader.is_none(),
+            "service cannot use both loader and interpreter"
+        );
+        s.path = crate::interpreter::stage(&s.path, loader)?
+            .to_string_lossy()
+            .into_owned();
     }
     if who.uid != 0 && carries_capabilities(&s.path)? {
         bring_within_reach(&s)?;
@@ -140,7 +278,14 @@ const FILE_CAPABILITIES: &CStr = c"security.capability";
 /// from them: the loader looks in its own alone.
 fn carries_capabilities(path: &str) -> Result<bool> {
     let file = CString::new(path).with_context(|| format!("{path} has a zero byte in its name"))?;
-    let length = unsafe { libc::getxattr(file.as_ptr(), FILE_CAPABILITIES.as_ptr(), std::ptr::null_mut(), 0) };
+    let length = unsafe {
+        libc::getxattr(
+            file.as_ptr(),
+            FILE_CAPABILITIES.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if length >= 0 {
         return Ok(length > 0);
     }
@@ -163,10 +308,18 @@ fn bring_within_reach(s: &Service) -> Result<()> {
     let beyond = loaded::beyond(Path::new(&s.path), &loader, &named, own)?;
     for library in &beyond.elsewhere {
         let put = place(library, own)?;
-        skyward_sys::kmsg(&format!("{} is at {} for {}, whose loader takes no folders from the recovery", library.display(), put.display(), s.path))?;
+        skyward_sys::kmsg(&format!(
+            "{} is at {} for {}, whose loader takes no folders from the recovery",
+            library.display(),
+            put.display(),
+            s.path
+        ))?;
     }
     for name in &beyond.nowhere {
-        skyward_sys::kmsg(&format!("{} asks for {name}, which none of its folders has", s.path))?;
+        skyward_sys::kmsg(&format!(
+            "{} asks for {name}, which none of its folders has",
+            s.path
+        ))?;
     }
     Ok(())
 }
@@ -175,10 +328,20 @@ fn bring_within_reach(s: &Service) -> Result<()> {
 /// put. It is copied under another name and renamed into place, so a
 /// program that has an earlier copy open keeps the one it has.
 pub fn place(library: &Path, folder: &Path) -> Result<PathBuf> {
-    let to = folder.join(library.file_name().with_context(|| format!("{} names no file", library.display()))?);
+    let to = folder.join(
+        library
+            .file_name()
+            .with_context(|| format!("{} names no file", library.display()))?,
+    );
     let mut part = to.clone().into_os_string();
     part.push(".part");
-    fs::copy(library, &part).with_context(|| format!("copy {} to {}", library.display(), Path::new(&part).display()))?;
+    fs::copy(library, &part).with_context(|| {
+        format!(
+            "copy {} to {}",
+            library.display(),
+            Path::new(&part).display()
+        )
+    })?;
     fs::rename(&part, &to).with_context(|| format!("put {} in place", to.display()))?;
     Ok(to)
 }
@@ -186,15 +349,18 @@ pub fn place(library: &Path, folder: &Path) -> Result<PathBuf> {
 /// Start the program, wait until it ends and give how it ended.
 fn to_its_end(s: &Service, who: &Credentials, given: &Given) -> Result<ExitStatus> {
     let handed = given.make()?;
-    command(s, who, given, &handed).status().with_context(|| format!("run {}", s.path))
+    command(s, who, given, &handed)
+        .status()
+        .with_context(|| format!("run {}", s.path))
 }
 
 /// What init hands a program as it starts it besides what its line gives
 /// it, worked out before the program is started: the sockets it makes for
 /// it, each with the user and the group it is given to, and what it sets
 /// in its environment.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Given {
+    isolation: Option<Arc<dyn Isolation>>,
     sockets: Vec<(Socket, libc::uid_t, libc::gid_t)>,
     environment: Vec<(String, String)>,
 }
@@ -205,11 +371,20 @@ impl Given {
     fn of(program: &Started, known: &HashMap<String, u32>) -> Result<Self> {
         let path = &program.service.path;
         let id = |name: &Option<String>| match name {
-            Some(name) => ueventd::account(known, name).with_context(|| format!("{path}: the phone has no account named {name}")),
+            Some(name) => ueventd::account(known, name)
+                .with_context(|| format!("{path}: the phone has no account named {name}")),
             None => Ok(0),
         };
-        let sockets = program.sockets.iter().map(|s| Ok((s.clone(), id(&s.user)?, id(&s.group)?))).collect::<Result<Vec<_>>>()?;
-        Ok(Self { sockets, environment: program.environment.clone() })
+        let sockets = program
+            .sockets
+            .iter()
+            .map(|s| Ok((s.clone(), id(&s.user)?, id(&s.group)?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            sockets,
+            environment: program.environment.clone(),
+            isolation: None,
+        })
     }
 
     /// Make each socket, as init makes them afresh every time it starts
@@ -219,8 +394,15 @@ impl Given {
     fn make(&self) -> Result<Vec<(String, OwnedFd)>> {
         let mut handed = Vec::new();
         for (socket, uid, gid) in &self.sockets {
-            let name: String = socket.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-            handed.push((format!("{SOCKET_VARIABLE}{name}"), make_socket(socket, *uid, *gid)?));
+            let name: String = socket
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            handed.push((
+                format!("{SOCKET_VARIABLE}{name}"),
+                make_socket(socket, *uid, *gid)?,
+            ));
         }
         Ok(handed)
     }
@@ -239,37 +421,75 @@ fn make_socket(socket: &Socket, uid: libc::uid_t, gid: libc::gid_t) -> Result<Ow
     };
     let done = |r: libc::c_int, what: &str| match r {
         0 => Ok(()),
-        _ => Err(io::Error::last_os_error()).with_context(|| format!("{what} the socket {}", path.display())),
+        _ => Err(io::Error::last_os_error())
+            .with_context(|| format!("{what} the socket {}", path.display())),
     };
     let fd = unsafe { libc::socket(libc::AF_UNIX, kind | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
-        return Err(io::Error::last_os_error()).with_context(|| format!("make the socket {}", path.display()));
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("make the socket {}", path.display()));
     }
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("take away the {} left there", path.display())),
+        Err(e) => {
+            return Err(e).with_context(|| format!("take away the {} left there", path.display()));
+        }
     }
     if socket.passcred {
         let on: libc::c_int = 1;
         let size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        done(unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED, (&on as *const libc::c_int).cast(), size) }, "have each peer's credentials come over")?;
+        done(
+            unsafe {
+                libc::setsockopt(
+                    fd.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PASSCRED,
+                    (&on as *const libc::c_int).cast(),
+                    size,
+                )
+            },
+            "have each peer's credentials come over",
+        )?;
     }
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     address.sun_family = libc::AF_UNIX as libc::sa_family_t;
     let name = path.as_os_str().as_bytes();
     // The name ends in a zero byte, which the address is already full of.
-    ensure!(name.len() < address.sun_path.len(), "{} is too long a name for a socket", path.display());
+    ensure!(
+        name.len() < address.sun_path.len(),
+        "{} is too long a name for a socket",
+        path.display()
+    );
     for (to, from) in address.sun_path.iter_mut().zip(name) {
         *to = *from as libc::c_char;
     }
     let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
-    done(unsafe { libc::bind(fd.as_raw_fd(), (&address as *const libc::sockaddr_un).cast(), size) }, "bind")?;
-    std::os::unix::fs::lchown(&path, Some(uid), Some(gid)).with_context(|| format!("give the socket {} to {uid}:{gid}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(socket.mode)).with_context(|| format!("give the socket {} the mode {:o}", path.display(), socket.mode))?;
+    done(
+        unsafe {
+            libc::bind(
+                fd.as_raw_fd(),
+                (&address as *const libc::sockaddr_un).cast(),
+                size,
+            )
+        },
+        "bind",
+    )?;
+    std::os::unix::fs::lchown(&path, Some(uid), Some(gid))
+        .with_context(|| format!("give the socket {} to {uid}:{gid}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(socket.mode)).with_context(|| {
+        format!(
+            "give the socket {} the mode {:o}",
+            path.display(),
+            socket.mode
+        )
+    })?;
     if socket.listen {
-        done(unsafe { libc::listen(fd.as_raw_fd(), WAITING_CALLERS) }, "listen on")?;
+        done(
+            unsafe { libc::listen(fd.as_raw_fd(), WAITING_CALLERS) },
+            "listen on",
+        )?;
     }
     Ok(fd)
 }
@@ -278,21 +498,54 @@ fn make_socket(socket: &Socket, uid: libc::uid_t, gid: libc::gid_t) -> Result<Ow
 /// and wait until the service it was ready with is gone from the service
 /// directory, so that waiting for the one started next waits for that one.
 fn end_left(s: &Service) -> Result<()> {
-    let Some(pid) = running(&s.path) else { return Ok(()) };
-    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
-        let e = io::Error::last_os_error();
+    let Some(pid) = running(&s.path) else {
+        return Ok(());
+    };
+    let group = own_group(pid);
+    let ended = match group {
+        Some(group) => signal_group(group, libc::SIGKILL),
+        None => match unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        },
+    };
+    if let Err(e) = ended {
         // It ended between being found and being told to.
         if e.raw_os_error() != Some(libc::ESRCH) {
-            return Err(e).with_context(|| format!("end {}, pid {pid}, left by an earlier recovery service", s.path));
+            return Err(e).with_context(|| {
+                format!(
+                    "end {}, pid {pid}, left by an earlier recovery service",
+                    s.path
+                )
+            });
         }
     }
     wait_for(pid)?;
+    if let Some(group) = group {
+        let until = Instant::now() + STOP_TIMEOUT;
+        while group_running(group) {
+            ensure!(
+                Instant::now() < until,
+                "{}: pid {pid} ended but its process group {group} is still running",
+                s.path
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     let until = Instant::now() + READY_TIMEOUT;
     while s.ready_service.as_deref().is_some_and(registered) {
-        ensure!(Instant::now() < until, "{}, pid {pid}, is ended and still registered {} seconds on", s.path, READY_TIMEOUT.as_secs());
+        ensure!(
+            Instant::now() < until,
+            "{}, pid {pid}, is ended and still registered {} seconds on",
+            s.path,
+            READY_TIMEOUT.as_secs()
+        );
         thread::sleep(READY_POLL);
     }
-    skyward_sys::kmsg(&format!("{}: pid {pid}, left by an earlier recovery service, ended to be started anew", s.path))
+    skyward_sys::kmsg(&format!(
+        "{}: pid {pid}, left by an earlier recovery service, ended to be started anew",
+        s.path
+    ))
 }
 
 /// Who a program runs as and what of root's it keeps, as the phone's own
@@ -322,20 +575,47 @@ impl Credentials {
     /// Who `s` runs as, by the names the phone gives its accounts: root,
     /// in no other group, keeping all of root's, where it names none.
     fn of(s: &Service, known: &HashMap<String, u32>) -> Result<Self> {
-        let id = |name: &String| ueventd::account(known, name).with_context(|| format!("{}: the phone has no account named {name}", s.path));
+        let id = |name: &String| {
+            ueventd::account(known, name)
+                .with_context(|| format!("{}: the phone has no account named {name}", s.path))
+        };
         let uid = s.user.as_ref().map(id).transpose()?.unwrap_or(0);
         let mut groups = s.groups.iter().map(id).collect::<Result<Vec<_>>>()?;
-        let gid = if groups.is_empty() { 0 } else { groups.remove(0) };
+        let gid = if groups.is_empty() {
+            0
+        } else {
+            groups.remove(0)
+        };
         let kept = if s.capabilities.is_empty() {
             None
         } else {
-            let bit = |name: &str| skyward_config::capability(name).map(|n| 1u64 << n).with_context(|| format!("{}: {name} is not a capability", s.path));
-            let mask = s.capabilities.iter().try_fold(0, |mask, c| bit(c).map(|b| mask | b))?;
-            let last = fs::read_to_string(CAP_LAST_CAP).with_context(|| format!("read {CAP_LAST_CAP}"))?;
-            let last = last.trim().parse().with_context(|| format!("read the number in {CAP_LAST_CAP}"))?;
-            Some(Kept { mask, dropping: mask | bit("SETPCAP")?, last })
+            let bit = |name: &str| {
+                skyward_config::capability(name)
+                    .map(|n| 1u64 << n)
+                    .with_context(|| format!("{}: {name} is not a capability", s.path))
+            };
+            let mask = s
+                .capabilities
+                .iter()
+                .try_fold(0, |mask, c| bit(c).map(|b| mask | b))?;
+            let last =
+                fs::read_to_string(CAP_LAST_CAP).with_context(|| format!("read {CAP_LAST_CAP}"))?;
+            let last = last
+                .trim()
+                .parse()
+                .with_context(|| format!("read the number in {CAP_LAST_CAP}"))?;
+            Some(Kept {
+                mask,
+                dropping: mask | bit("SETPCAP")?,
+                last,
+            })
         };
-        Ok(Self { uid, gid, groups, kept })
+        Ok(Self {
+            uid,
+            gid,
+            groups,
+            kept,
+        })
     }
 
     /// Become who the program runs as, in the child about to run it, as
@@ -343,8 +623,16 @@ impl Credentials {
     /// through the change where it keeps some, then drop every other one
     /// for good and hand those it keeps on through the exec.
     fn take_on(&self) -> io::Result<()> {
-        let done = |r: libc::c_int| if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
-        let prctl = |option: libc::c_int, a: libc::c_ulong, b: libc::c_ulong| done(unsafe { libc::prctl(option, a, b, 0 as libc::c_ulong, 0 as libc::c_ulong) });
+        let done = |r: libc::c_int| {
+            if r == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+        let prctl = |option: libc::c_int, a: libc::c_ulong, b: libc::c_ulong| {
+            done(unsafe { libc::prctl(option, a, b, 0 as libc::c_ulong, 0 as libc::c_ulong) })
+        };
         if self.kept.is_some() {
             prctl(libc::PR_SET_KEEPCAPS, 1, 0)?;
         }
@@ -358,7 +646,11 @@ impl Credentials {
         }
         set_capabilities(kept.mask)?;
         for cap in (0..=kept.last).filter(|c| kept.mask & 1 << c != 0) {
-            prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE as libc::c_ulong, cap.into())?;
+            prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_RAISE as libc::c_ulong,
+                cap.into(),
+            )?;
         }
         Ok(())
     }
@@ -377,8 +669,15 @@ fn set_capabilities(mask: u64) -> io::Result<()> {
         permitted: u32,
         inheritable: u32,
     }
-    let header = Header { version: CAPABILITY_VERSION_3, pid: 0 };
-    let half = |bits: u32| Sets { effective: bits, permitted: bits, inheritable: bits };
+    let header = Header {
+        version: CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let half = |bits: u32| Sets {
+        effective: bits,
+        permitted: bits,
+        inheritable: bits,
+    };
     let sets = [half(mask as u32), half((mask >> 32) as u32)];
     if unsafe { libc::syscall(libc::SYS_capset, &header, sets.as_ptr()) } == 0 {
         Ok(())
@@ -389,17 +688,36 @@ fn set_capabilities(mask: u64) -> io::Result<()> {
 
 /// Wait until the program has what it says it will be ready with.
 fn ready(s: &Service) -> Result<()> {
-    let waited_on = match (&s.ready_property, &s.ready_service, &s.ready_hardware_service) {
+    let waited_on = match (
+        &s.ready_property,
+        &s.ready_service,
+        &s.ready_hardware_service,
+    ) {
         (Some(p), _, _) => format!("set no {p}"),
         (_, Some(n), _) => format!("registered no {n}"),
         (_, _, Some(n)) => format!("registered no {n}"),
         _ => return Ok(()),
     };
-    let until = Instant::now() + READY_TIMEOUT;
+    let started = Instant::now();
+    let log_ready = |result: &str| {
+        let _ = skyward_sys::kmsg(&format!(
+            "{}: {result} after {} ms",
+            s.path,
+            started.elapsed().as_millis()
+        ));
+    };
     loop {
         if let Some(name) = &s.ready_property
-            && skyward_sys::prop(name).is_some_and(|v| !v.is_empty())
+            && let Some(value) = skyward_sys::prop(name).filter(|v| !v.is_empty())
         {
+            // Keep the readiness rule unchanged, but distinguish an actual
+            // listener-ready signal from another nonempty property value.
+            let state = match value.as_str() {
+                "true" | "1" => "true",
+                "false" | "0" => "false",
+                _ => "nonempty",
+            };
+            log_ready(&format!("readiness property {name}={state}"));
             return Ok(());
         }
         // Either directory may itself be starting again, and until it
@@ -407,27 +725,42 @@ fn ready(s: &Service) -> Result<()> {
         if let Some(name) = &s.ready_service
             && registered(name)
         {
+            log_ready(&format!("binder service {name} registered"));
             return Ok(());
         }
         if let Some(name) = &s.ready_hardware_service
             && registered_hardware(name)
         {
+            log_ready(&format!("HIDL service {name} registered"));
             return Ok(());
         }
-        if Instant::now() >= until {
-            bail!("{} {waited_on} in {} seconds", s.path, READY_TIMEOUT.as_secs());
+        if started.elapsed() >= READY_TIMEOUT {
+            bail!(
+                "{} {waited_on} in {} seconds",
+                s.path,
+                READY_TIMEOUT.as_secs()
+            );
         }
         thread::sleep(READY_POLL);
     }
 }
 
-fn supervise(s: &Service, who: &Credentials, given: &Given, control: &crate::service_control::Control) {
+fn supervise(
+    s: &Service,
+    who: &Credentials,
+    given: &Given,
+    control: &crate::service_control::Control,
+) {
     loop {
         let started = Instant::now();
         // Finding an earlier child and creating a new one both serialize
         // with stop: it cannot miss a process born during the stop.
         let launched = control.launch(|| {
-            if let Some(pid) = running(&s.path) { return Ok((pid, (pid, None))); }
+            if given.isolation.is_none()
+                && let Some(pid) = running(&s.path)
+            {
+                return Ok((pid, (pid, None)));
+            }
             let handed = given.make().map_err(io::Error::other)?;
             let child = command(s, who, given, &handed).spawn()?;
             drop(handed);
@@ -435,8 +768,12 @@ fn supervise(s: &Service, who: &Credentials, given: &Given, control: &crate::ser
         });
         let ended = match launched {
             Ok(None) => return,
-            Ok(Some((pid, Some(mut child)))) => child.wait().context("wait for it").map(|status| format!("pid {pid} ended: {status}")),
-            Ok(Some((pid, None))) => wait_for(pid).map(|()| format!("pid {pid}, left by an earlier recovery service, exited")),
+            Ok(Some((pid, Some(mut child)))) => child
+                .wait()
+                .context("wait for it")
+                .map(|status| format!("pid {pid} ended: {status}")),
+            Ok(Some((pid, None))) => wait_for(pid)
+                .map(|()| format!("pid {pid}, left by an earlier recovery service, exited")),
             Err(e) => Err(e).with_context(|| format!("start {}", s.path)),
         };
         control.finish();
@@ -455,22 +792,89 @@ fn supervise(s: &Service, who: &Credentials, given: &Given, control: &crate::ser
 /// Open data stays open; secure services need a fresh recovery boot after
 /// this, because their installed executables may now have been replaced.
 pub fn stop_for_install() -> Result<()> {
+    let mark_installing = || INSTALLING.store(true, Ordering::Release);
+    #[cfg(feature = "wifi")]
+    {
+        crate::wlan_qcom::begin_install(mark_installing)?;
+        crate::wlan::stop_for_install()?;
+    }
+    #[cfg(not(feature = "wifi"))]
+    mark_installing();
+    let _launching = LAUNCHING.lock().expect("service launch poisoned");
     let controls = CONTROLS.lock().expect("service controls poisoned").clone();
-    for (_, control) in &controls { control.stop(); }
+    stop_controls(&controls)
+}
+
+fn stop_controls(controls: &[(String, Arc<crate::service_control::Control>)]) -> Result<()> {
+    for (_, control) in controls {
+        control.stop();
+    }
     for (path, control) in controls.iter().rev() {
-        let signal = |number| control.signal(|pid| {
-            if unsafe { libc::kill(pid as libc::pid_t, number) } == 0 { return Ok(()); }
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) }
-        });
-        signal(libc::SIGTERM).with_context(|| format!("stop {path}"))?;
-        if !control.wait(STOP_TIMEOUT) {
-            signal(libc::SIGKILL).with_context(|| format!("end {path}"))?;
-            ensure!(control.wait(STOP_TIMEOUT), "{path} has not exited; refusing to overwrite its partitions");
+        // Keep the leader's id before waiting clears it: a child it forked
+        // stays in its process group and has to be told to end as well.
+        if let Some(leader) = control.pid() {
+            signal_group(leader, libc::SIGTERM).with_context(|| format!("stop {path}"))?;
+            if !stopped(control, leader, STOP_TIMEOUT) {
+                signal_group(leader, libc::SIGKILL).with_context(|| format!("end {path}"))?;
+                ensure!(
+                    stopped(control, leader, STOP_TIMEOUT),
+                    "{path} has not exited; refusing to overwrite its partitions"
+                );
+            }
         }
-        let _ = skyward_sys::kmsg(&format!("install: stopped {path}; supervisor retired until recovery reboots"));
+        let _ = skyward_sys::kmsg(&format!("stopped {path}; supervisor retired"));
     }
     Ok(())
+}
+
+/// Send `signal` to a service's process group: the leader and every child
+/// it forked, which would otherwise outlive it.
+fn signal_group(group: u32, signal: libc::c_int) -> io::Result<()> {
+    if unsafe { libc::kill(-(group as libc::pid_t), signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Whether anything is still running in the service's process group.
+fn group_running(group: u32) -> bool {
+    if unsafe { libc::kill(-(group as libc::pid_t), 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// The process group `pid` belongs to, when it is a service's own group
+/// and not the recovery's.
+fn own_group(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    let _parent = fields.next()?;
+    let group: u32 = fields.next()?.parse().ok()?;
+    let ours = unsafe { libc::getpgrp() } as u32;
+    (group > 1 && group != ours).then_some(group)
+}
+
+/// Wait until the service's leader has exited and its process group is
+/// empty, so nothing it started still holds the installed system.
+fn stopped(control: &crate::service_control::Control, leader: u32, timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    loop {
+        if control.wait(Duration::ZERO) && !group_running(leader) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The program as it is started: with what it is given, from the top of the
@@ -481,10 +885,18 @@ pub fn stop_for_install() -> Result<()> {
 /// searched after those it is given here.
 fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, OwnedFd)]) -> Command {
     let mut cmd = match &s.loader {
-        Some(loader) => { let mut cmd = Command::new(loader); cmd.arg(&s.path); cmd },
+        Some(loader) => {
+            let mut cmd = Command::new(loader);
+            cmd.arg(&s.path);
+            cmd
+        }
         None => Command::new(&s.path),
     };
-    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    cmd.args(&s.args)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
     let mut libraries = s.libraries.clone();
     for (name, value) in &given.environment {
         match name == LIBRARY_PATH {
@@ -494,6 +906,7 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
             }
         }
     }
+    cmd.envs(&s.environment);
     if !libraries.is_empty() {
         cmd.env(LIBRARY_PATH, libraries.join(":"));
     }
@@ -503,14 +916,25 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
     for (variable, socket) in handed {
         cmd.env(variable, socket.as_raw_fd().to_string());
     }
+    // Each service leads a process group of its own, so that stopping it
+    // also stops the children it forked: qseecomd serves requests from a
+    // child that would otherwise keep the installed system busy.
+    cmd.process_group(0);
     let who = who.clone();
-    let sockets: Vec<RawFd> = handed.iter().map(|(_, socket)| socket.as_raw_fd()).collect();
+    let isolation = given.isolation.clone();
+    let sockets: Vec<RawFd> = handed
+        .iter()
+        .map(|(_, socket)| socket.as_raw_fd())
+        .collect();
     // Only system calls run between the fork and the exec, on what was
     // worked out before it. The sockets are open in the recovery so that
     // no other program it starts gets them, and in the program about to
     // run they have to stay open through the exec.
     unsafe {
         cmd.pre_exec(move || {
+            if let Some(isolation) = &isolation {
+                isolation.enter()?;
+            }
             for socket in &sockets {
                 if libc::fcntl(*socket, libc::F_SETFD, 0) != 0 {
                     return Err(io::Error::last_os_error());
@@ -531,23 +955,39 @@ pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
     // A program run once has ended, and one between restarts has nothing in
     // memory to keep either.
     for s in services.iter().filter(|s| !s.oneshot) {
-        let Some(pid) = running(&s.path) else { continue };
+        let Some(pid) = running(&s.path) else {
+            continue;
+        };
         let process = Process::new(pid as i32).with_context(|| format!("open process {pid}"))?;
-        for map in process.maps().with_context(|| format!("read the mappings of {}", s.path))? {
+        for map in process
+            .maps()
+            .with_context(|| format!("read the mappings of {}", s.path))?
+        {
             if let MMapPath::Path(p) = map.pathname {
                 files.insert(p);
             }
         }
-        for fd in process.fd().with_context(|| format!("read the files {} has open", s.path))? {
-            if let FDTarget::Path(p) = fd.with_context(|| format!("read a file {} has open", s.path))?.target {
+        for fd in process
+            .fd()
+            .with_context(|| format!("read the files {} has open", s.path))?
+        {
+            if let FDTarget::Path(p) = fd
+                .with_context(|| format!("read a file {} has open", s.path))?
+                .target
+            {
                 files.insert(p);
             }
         }
     }
     let mut busy: Vec<PathBuf> = Vec::new();
     for file in files {
-        let Some(m) = mounted.iter().find(|m| file.starts_with(&m.mount_point)) else { continue };
-        if !fs::metadata(&file).with_context(|| format!("stat {}", file.display()))?.is_file() {
+        let Some(m) = mounted.iter().find(|m| file.starts_with(&m.mount_point)) else {
+            continue;
+        };
+        if !fs::metadata(&file)
+            .with_context(|| format!("stat {}", file.display()))?
+            .is_file()
+        {
             continue;
         }
         lock(&file)?;
@@ -563,16 +1003,29 @@ pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
 /// for every process that maps the file.
 fn lock(path: &Path) -> Result<()> {
     let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let len = file.metadata().with_context(|| format!("stat {}", path.display()))?.len() as usize;
+    let len = file
+        .metadata()
+        .with_context(|| format!("stat {}", path.display()))?
+        .len() as usize;
     if len == 0 {
         return Ok(());
     }
-    let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
     if at == libc::MAP_FAILED {
         return Err(io::Error::last_os_error()).with_context(|| format!("map {}", path.display()));
     }
     if unsafe { libc::mlock(at, len) } != 0 {
-        return Err(io::Error::last_os_error()).with_context(|| format!("lock {} in memory", path.display()));
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("lock {} in memory", path.display()));
     }
     Ok(())
 }
@@ -591,9 +1044,14 @@ pub fn registered(name: &str) -> bool {
 /// directory its kind uses. It is named as the interface and then which of
 /// them it is.
 pub fn registered_hardware(name: &str) -> bool {
-    let Some((interface, instance)) = name.rsplit_once('/') else { return false };
+    let Some((interface, instance)) = name.rsplit_once('/') else {
+        return false;
+    };
     match skyward_binder::driver::Binder::hardware() {
-        Ok(binder) => matches!(skyward_binder::hidl::find(&binder, interface, instance), Ok(Some(_))),
+        Ok(binder) => matches!(
+            skyward_binder::hidl::find(&binder, interface, instance),
+            Ok(Some(_))
+        ),
         Err(_) => false,
     }
 }
@@ -612,12 +1070,16 @@ pub fn running(path: &str) -> Option<u32> {
     fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
         let pid: u32 = e.file_name().to_str()?.parse().ok()?;
         let exe = fs::read_link(e.path().join("exe")).ok()?;
-        if exe == Path::new(path) { return Some(pid); }
+        if exe == Path::new(path) {
+            return Some(pid);
+        }
         // Direct invocation of a matching linker keeps /proc/exe naming
         // that linker. Its first argument identifies the actual service.
         if exe.file_name().is_some_and(|n| n == "linker64") {
             let args = fs::read(e.path().join("cmdline")).ok()?;
-            if args.split(|b| *b == 0).nth(1) == Some(path.as_bytes()) { return Some(pid); }
+            if args.split(|b| *b == 0).nth(1) == Some(path.as_bytes()) {
+                return Some(pid);
+            }
         }
         None
     })
@@ -638,7 +1100,11 @@ fn wait_for(pid: u32) -> Result<()> {
         return Err(e).context("open a pidfd");
     }
     let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     loop {
         if unsafe { libc::poll(&mut pfd, 1, -1) } >= 0 {
             return Ok(());

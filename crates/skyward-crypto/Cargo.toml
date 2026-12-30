@@ -19,6 +19,8 @@ skyward-block = { path = "../skyward-block" }
 # The phone's own stores are sqlite databases, read on the phone and in the
 # tests of the readers.
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+tempfile = "3.27.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = { workspace = true }
+skyward-sys = { path = "../skyward-sys" }

@@ -45,8 +45,14 @@ pub enum Missing {
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Missing::Unmounted(base) => write!(f, "the {base} partition, which holds the program, is not mounted"),
-            Missing::Absent(name) => write!(f, "neither the recovery nor the installed system has {name}"),
+            Missing::Unmounted(base) => write!(
+                f,
+                "the {base} partition, which holds the program, is not mounted"
+            ),
+            Missing::Absent(name) => write!(
+                f,
+                "neither the recovery nor the installed system has {name}"
+            ),
         }
     }
 }
@@ -65,7 +71,12 @@ pub struct Ran {
 /// The program `name`: the recovery's own, or the installed system's for
 /// one the recovery does not carry.
 pub fn find(name: &str) -> Result<Tool, Missing> {
-    look(name, Path::new(BIN), Path::new("/sbin"), Path::new(SYSTEM_BIN))
+    look(
+        name,
+        Path::new(BIN),
+        Path::new("/sbin"),
+        Path::new(SYSTEM_BIN),
+    )
 }
 
 fn look(name: &str, bin: &Path, legacy_bin: &Path, system_bin: &Path) -> Result<Tool, Missing> {
@@ -77,12 +88,18 @@ fn look(name: &str, bin: &Path, legacy_bin: &Path, system_bin: &Path) -> Result<
     }
     for own in candidates {
         if own.is_file() {
-            return Ok(Tool { program: own, libraries: Vec::new() });
+            return Ok(Tool {
+                program: own,
+                libraries: Vec::new(),
+            });
         }
     }
     let installed = system_bin.join(name);
     if installed.exists() {
-        return Ok(Tool { program: installed, libraries: SYSTEM_LIBRARIES.map(str::to_string).to_vec() });
+        return Ok(Tool {
+            program: installed,
+            libraries: SYSTEM_LIBRARIES.map(str::to_string).to_vec(),
+        });
     }
     // An unmounted system holds its programs out of reach rather than not
     // having them.
@@ -100,9 +117,15 @@ impl Tool {
         if !self.libraries.is_empty() {
             command.env("LD_LIBRARY_PATH", self.libraries.join(":"));
         }
-        let out = command.output().with_context(|| format!("run {}", self.describe(args)))?;
-        let status = out.status.code().with_context(|| format!("{} ended with {}", self.describe(args), out.status))?;
-        let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let out = command
+            .output()
+            .with_context(|| format!("run {}", self.describe(args)))?;
+        let status = out
+            .status
+            .code()
+            .with_context(|| format!("{} ended with {}", self.describe(args), out.status))?;
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
         Ok(Ran { status, said })
     }
 
@@ -141,7 +164,13 @@ mod tests {
             std::fs::write(dir.join("fsck.f2fs"), []).unwrap();
         }
         let found = look("fsck.f2fs", &bin, &bin.join("sbin"), &system_bin).unwrap();
-        assert_eq!(found, Tool { program: bin.join("fsck.f2fs"), libraries: Vec::new() });
+        assert_eq!(
+            found,
+            Tool {
+                program: bin.join("fsck.f2fs"),
+                libraries: Vec::new()
+            }
+        );
     }
 
     #[test]
@@ -152,12 +181,28 @@ mod tests {
         let static_tool = legacy_bin.join("mke2fs_static");
         std::fs::write(&static_tool, []).unwrap();
         let found = look("mke2fs", &bin, &legacy_bin, &system_bin).unwrap();
-        assert_eq!(found, Tool { program: static_tool, libraries: Vec::new() });
+        assert_eq!(
+            found,
+            Tool {
+                program: static_tool,
+                libraries: Vec::new()
+            }
+        );
         std::fs::create_dir_all(&system_bin).unwrap();
         std::fs::write(system_bin.join("mke2fs"), []).unwrap();
-        assert!(look("mke2fs", &bin, &legacy_bin, &system_bin).unwrap().libraries.is_empty());
+        assert!(
+            look("mke2fs", &bin, &legacy_bin, &system_bin)
+                .unwrap()
+                .libraries
+                .is_empty()
+        );
         std::fs::write(bin.join("mke2fs"), []).unwrap();
-        assert_eq!(look("mke2fs", &bin, &legacy_bin, &system_bin).unwrap().program, bin.join("mke2fs"));
+        assert_eq!(
+            look("mke2fs", &bin, &legacy_bin, &system_bin)
+                .unwrap()
+                .program,
+            bin.join("mke2fs")
+        );
     }
 
     #[test]
@@ -166,8 +211,13 @@ mod tests {
         let legacy_bin = bin.join("sbin");
         std::fs::create_dir_all(&legacy_bin).unwrap();
         std::fs::write(legacy_bin.join("e2fsck"), []).unwrap();
-        assert_eq!(look("e2fsck", &bin, &legacy_bin, &system_bin).unwrap(),
-            Tool { program: legacy_bin.join("e2fsck"), libraries: Vec::new() });
+        assert_eq!(
+            look("e2fsck", &bin, &legacy_bin, &system_bin).unwrap(),
+            Tool {
+                program: legacy_bin.join("e2fsck"),
+                libraries: Vec::new()
+            }
+        );
     }
 
     #[test]
@@ -177,19 +227,34 @@ mod tests {
         std::fs::write(system_bin.join("e2fsck"), []).unwrap();
         let found = look("e2fsck", &bin, &bin.join("sbin"), &system_bin).unwrap();
         assert_eq!(found.program, system_bin.join("e2fsck"));
-        assert_eq!(found.libraries, ["/mnt/system/system/lib64", "/system/lib64"]);
-        assert_eq!(look("tune2fs", &bin, &bin.join("sbin"), &system_bin), Err(Missing::Absent("tune2fs".into())));
+        assert_eq!(
+            found.libraries,
+            ["/mnt/system/system/lib64", "/system/lib64"]
+        );
+        assert_eq!(
+            look("tune2fs", &bin, &bin.join("sbin"), &system_bin),
+            Err(Missing::Absent("tune2fs".into()))
+        );
     }
 
     #[test]
     fn an_unmounted_system_holds_its_programs_out_of_reach() {
         let (bin, system_bin) = dirs("unmounted");
-        assert_eq!(look("e2fsck", &bin, &bin.join("sbin"), &system_bin), Err(Missing::Unmounted("system")));
+        assert_eq!(
+            look("e2fsck", &bin, &bin.join("sbin"), &system_bin),
+            Err(Missing::Unmounted("system"))
+        );
     }
 
     #[test]
     fn a_program_is_named_with_its_arguments() {
-        let tool = Tool { program: PathBuf::from("/system/bin/fsck.f2fs"), libraries: Vec::new() };
-        assert_eq!(tool.describe(&["-f".into(), "/dev/block/dm-8".into()]), "/system/bin/fsck.f2fs -f /dev/block/dm-8");
+        let tool = Tool {
+            program: PathBuf::from("/system/bin/fsck.f2fs"),
+            libraries: Vec::new(),
+        };
+        assert_eq!(
+            tool.describe(&["-f".into(), "/dev/block/dm-8".into()]),
+            "/system/bin/fsck.f2fs -f /dev/block/dm-8"
+        );
     }
 }

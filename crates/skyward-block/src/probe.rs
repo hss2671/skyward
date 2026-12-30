@@ -33,15 +33,18 @@ const HEAD: usize = 1082;
 /// how a partition reads after it has been discarded.
 pub fn filesystem(device: &Path) -> Result<Option<String>> {
     let file = File::open(device).with_context(|| format!("open {}", device.display()))?;
+    filesystem_in(file).with_context(|| format!("read {}", device.display()))
+}
+
+/// Identify a filesystem from a reader positioned at the start of its image.
+pub fn filesystem_in(image: impl Read) -> Result<Option<String>> {
     // A partition shorter than a superblock reads short, and a magic only
     // counts where all of it was read: `head.len()` is what came back.
     let mut head = Vec::with_capacity(HEAD);
-    file.take(HEAD as u64)
-        .read_to_end(&mut head)
-        .with_context(|| format!("read {}", device.display()))?;
+    image.take(HEAD as u64).read_to_end(&mut head)?;
     for (at, magic, name) in [EROFS, EXT4, F2FS] {
         if head.len() >= at + magic.len() && &head[at..at + magic.len()] == magic {
-        return Ok(Some(name.to_string()));
+            return Ok(Some(name.to_string()));
         }
     }
     Ok(None)
@@ -61,7 +64,11 @@ pub fn uuid(device: &Path) -> Result<[u8; 16]> {
     file.seek(SeekFrom::Start(offset))?;
     let mut uuid = [0; 16];
     file.read_exact(&mut uuid)?;
-    anyhow::ensure!(uuid.iter().any(|&b| b != 0), "{} has an empty filesystem UUID", device.display());
+    anyhow::ensure!(
+        uuid.iter().any(|&b| b != 0),
+        "{} has an empty filesystem UUID",
+        device.display()
+    );
     Ok(uuid)
 }
 
@@ -84,7 +91,10 @@ mod tests {
         for ((at, magic, _), uuid_at) in [(EXT4, 1128), (F2FS, 1132)] {
             let dir = holding(at, magic, 4096);
             let path = dir.path().join("partition");
-            assert!(uuid(&path).is_err(), "no fabricated identity for a zero UUID");
+            assert!(
+                uuid(&path).is_err(),
+                "no fabricated identity for a zero UUID"
+            );
             let mut bytes = std::fs::read(&path).unwrap();
             bytes[uuid_at..uuid_at + 16].fill(1);
             std::fs::write(&path, &bytes).unwrap();
@@ -100,7 +110,11 @@ mod tests {
         for (at, magic, name) in [EROFS, EXT4, F2FS] {
             let dir = holding(at, magic, 4096);
             let device = dir.path().join("partition");
-            assert_eq!(filesystem(&device).unwrap().as_deref(), Some(name), "{name}");
+            assert_eq!(
+                filesystem(&device).unwrap().as_deref(),
+                Some(name),
+                "{name}"
+            );
         }
     }
 
@@ -122,7 +136,11 @@ mod tests {
         // partition's first byte. A partition holding f2fs has zeroes there.
         let dir = holding(0, F2FS.1, 4096);
         let device = dir.path().join("partition");
-        assert_eq!(filesystem(&device).unwrap(), None, "the magic at 0 is not f2fs's");
+        assert_eq!(
+            filesystem(&device).unwrap(),
+            None,
+            "the magic at 0 is not f2fs's"
+        );
         // And where it really is, it is named.
         let dir = holding(F2FS.0, F2FS.1, 4096);
         let device = dir.path().join("partition");

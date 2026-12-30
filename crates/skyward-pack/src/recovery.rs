@@ -20,14 +20,20 @@ pub fn import_legacy_rc(rd: &mut Ramdisk, import: &str) -> Result<()> {
         .find(|path| rd.find(path).is_some())
         .context("non-A/B recovery has neither init.rc nor system/etc/init/hw/init.rc")?;
     let entry = rd.find(path).expect("the selected init script exists");
-    anyhow::ensure!(entry.mode & 0o170000 == 0o100000,
-        "recovery init script /{path} is not a regular file");
-    let text = std::str::from_utf8(&entry.data)
-        .with_context(|| format!("/{path} is not UTF-8 text"))?;
+    anyhow::ensure!(
+        entry.mode & 0o170000 == 0o100000,
+        "recovery init script /{path} is not a regular file"
+    );
+    let text =
+        std::str::from_utf8(&entry.data).with_context(|| format!("/{path} is not UTF-8 text"))?;
     let target = format!("/{import}");
     let imported = text.lines().any(|line| {
-        let words: Vec<_> = line.split('#').next().unwrap_or_default()
-            .split_whitespace().collect();
+        let words: Vec<_> = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
         words == ["import", target.as_str()]
     });
     if !imported {
@@ -53,7 +59,9 @@ pub fn install_shell(rd: &mut Ramdisk, shell: Option<Vec<u8>>) -> Result<()> {
         }
     }
     let Some(shell) = shell else {
-        eprintln!("warning: no recovery shell found; adb shell requires --shell with a static ARM64 shell (BusyBox must include ash)");
+        eprintln!(
+            "warning: no recovery shell found; adb shell requires --shell with a static ARM64 shell (BusyBox must include ash)"
+        );
         return Ok(());
     };
     validate_shell(&shell)?;
@@ -66,29 +74,51 @@ fn validate_shell(data: &[u8]) -> Result<()> {
     anyhow::ensure!(data[4] == ELFCLASS64, "--shell must be a 64-bit ELF");
     anyhow::ensure!(data[5] == ELFDATA2LSB, "--shell must be little-endian");
     let kind = elf_u16(data, 16)?;
-    anyhow::ensure!(kind == ET_EXEC || kind == ET_DYN, "--shell must be ET_EXEC or ET_DYN");
-    anyhow::ensure!(elf_u16(data, 18)? == EM_AARCH64, "--shell must target AArch64");
+    anyhow::ensure!(
+        kind == ET_EXEC || kind == ET_DYN,
+        "--shell must be ET_EXEC or ET_DYN"
+    );
+    anyhow::ensure!(
+        elf_u16(data, 18)? == EM_AARCH64,
+        "--shell must target AArch64"
+    );
     let phoff = usize::try_from(elf_u64(data, 32)?)?;
     let phentsize = usize::from(elf_u16(data, 54)?);
     let phnum = usize::from(elf_u16(data, 56)?);
-    anyhow::ensure!(phentsize >= 56, "--shell has invalid ELF64 program-header size");
-    let phdrs = phentsize.checked_mul(phnum).context("--shell program headers overflow")?;
-    let end = phoff.checked_add(phdrs).context("--shell program headers overflow")?;
-    anyhow::ensure!(end <= data.len(), "--shell program headers are outside the file");
+    anyhow::ensure!(
+        phentsize >= 56,
+        "--shell has invalid ELF64 program-header size"
+    );
+    let phdrs = phentsize
+        .checked_mul(phnum)
+        .context("--shell program headers overflow")?;
+    let end = phoff
+        .checked_add(phdrs)
+        .context("--shell program headers overflow")?;
+    anyhow::ensure!(
+        end <= data.len(),
+        "--shell program headers are outside the file"
+    );
     for header in data[phoff..end].chunks_exact(phentsize) {
-        anyhow::ensure!(u32::from_le_bytes(header[..4].try_into().unwrap()) != PT_INTERP,
-            "--shell has PT_INTERP and is dynamically linked");
+        anyhow::ensure!(
+            u32::from_le_bytes(header[..4].try_into().unwrap()) != PT_INTERP,
+            "--shell has PT_INTERP and is dynamically linked"
+        );
     }
     Ok(())
 }
 
 fn elf_u16(data: &[u8], at: usize) -> Result<u16> {
-    let bytes = data.get(at..at + 2).context("--shell ELF header is truncated")?;
+    let bytes = data
+        .get(at..at + 2)
+        .context("--shell ELF header is truncated")?;
     Ok(u16::from_le_bytes(bytes.try_into().unwrap()))
 }
 
 fn elf_u64(data: &[u8], at: usize) -> Result<u64> {
-    let bytes = data.get(at..at + 8).context("--shell ELF header is truncated")?;
+    let bytes = data
+        .get(at..at + 8)
+        .context("--shell ELF header is truncated")?;
     Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
 }
 
@@ -100,34 +130,57 @@ pub fn install_adbd(rd: &mut Ramdisk, binary: Vec<u8>) -> Result<String> {
         if entry.name.ends_with(".rc") && entry.mode & 0o170000 == 0o100000 {
             let text = std::str::from_utf8(&entry.data).context("--adbd init rc is not UTF-8")?;
             for line in text.lines() {
-                let words: Vec<_> = line.split('#').next().unwrap_or_default().split_whitespace().collect();
+                let words: Vec<_> = line
+                    .split('#')
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect();
                 if words.first() == Some(&"service") && words.get(1) == Some(&"adbd") {
                     let path = *words.get(2).context("--adbd service has no executable")?;
-                    anyhow::ensure!(matches!(path, "/sbin/adbd" | "/system/bin/adbd"),
-                        "--adbd unsupported stock service path: {path}");
+                    anyhow::ensure!(
+                        matches!(path, "/sbin/adbd" | "/system/bin/adbd"),
+                        "--adbd unsupported stock service path: {path}"
+                    );
                     services.push(path.trim_start_matches('/').to_owned());
                 }
             }
         }
     }
-    anyhow::ensure!(services.len() == 1, "--adbd requires exactly one stock service adbd definition, found {}", services.len());
+    anyhow::ensure!(
+        services.len() == 1,
+        "--adbd requires exactly one stock service adbd definition, found {}",
+        services.len()
+    );
     let path = services.remove(0);
     // 禁止目标或父目录为链接、重复条目或可由非 root 改写的目录。
     let mut component = String::new();
     let parts: Vec<_> = path.split('/').collect();
     for part in &parts[..parts.len() - 1] {
-        if !component.is_empty() { component.push('/'); }
+        if !component.is_empty() {
+            component.push('/');
+        }
         component.push_str(part);
         let entries: Vec<_> = rd.entries.iter().filter(|e| e.name == component).collect();
-        anyhow::ensure!(entries.len() == 1, "--adbd requires a unique parent directory /{component}");
+        anyhow::ensure!(
+            entries.len() == 1,
+            "--adbd requires a unique parent directory /{component}"
+        );
         let entry = entries[0];
-        anyhow::ensure!(entry.is_dir() && entry.uid == 0 && entry.mode & 0o022 == 0 && entry.mode & 0o100 != 0,
-            "--adbd parent /{component} must be a root-owned, non-writable, traversable directory");
+        anyhow::ensure!(
+            entry.is_dir() && entry.uid == 0 && entry.mode & 0o022 == 0 && entry.mode & 0o100 != 0,
+            "--adbd parent /{component} must be a root-owned, non-writable, traversable directory"
+        );
     }
     let entries: Vec<_> = rd.entries.iter().filter(|e| e.name == path).collect();
-    anyhow::ensure!(entries.len() == 1, "--adbd requires a unique existing /{path}");
-    anyhow::ensure!(entries[0].mode & 0o170000 == 0o100000 && entries[0].nlink == 1,
-        "--adbd target /{path} must be a regular file without hard links");
+    anyhow::ensure!(
+        entries.len() == 1,
+        "--adbd requires a unique existing /{path}"
+    );
+    anyhow::ensure!(
+        entries[0].mode & 0o170000 == 0o100000 && entries[0].nlink == 1,
+        "--adbd target /{path} must be a regular file without hard links"
+    );
     rd.replace(&path, binary)?;
     let entry = rd.entries.iter_mut().find(|e| e.name == path).unwrap();
     entry.mode = 0o100755;
@@ -146,53 +199,94 @@ fn validate_static_adbd(data: &[u8]) -> Result<()> {
 pub(crate) fn validate_static_program(data: &[u8], option: &str) -> Result<()> {
     let invalid = || anyhow::anyhow!("{option} ELF is truncated or overflows");
     let u16_at = |at: usize| -> Result<u16> {
-        Ok(u16::from_le_bytes(data.get(at..at + 2).ok_or_else(invalid)?.try_into()?))
+        Ok(u16::from_le_bytes(
+            data.get(at..at + 2).ok_or_else(invalid)?.try_into()?,
+        ))
     };
     let u32_at = |at: usize| -> Result<u32> {
-        Ok(u32::from_le_bytes(data.get(at..at + 4).ok_or_else(invalid)?.try_into()?))
+        Ok(u32::from_le_bytes(
+            data.get(at..at + 4).ok_or_else(invalid)?.try_into()?,
+        ))
     };
     let u64_at = |at: usize| -> Result<u64> {
-        Ok(u64::from_le_bytes(data.get(at..at + 8).ok_or_else(invalid)?.try_into()?))
+        Ok(u64::from_le_bytes(
+            data.get(at..at + 8).ok_or_else(invalid)?.try_into()?,
+        ))
     };
-    anyhow::ensure!(data.len() >= 64 && &data[..4] == b"\x7fELF", "{option} requires an ELF64 executable");
-    anyhow::ensure!(data[4] == ELFCLASS64 && data[5] == ELFDATA2LSB && data[6] == 1 && u32_at(20)? == 1,
-        "{option} requires a little-endian ELF64 version 1");
-    anyhow::ensure!(matches!(u16_at(16)?, ET_EXEC | ET_DYN) && u16_at(18)? == EM_AARCH64 && u16_at(52)? == 64,
-        "{option} requires an AArch64 ET_EXEC or static PIE executable");
+    anyhow::ensure!(
+        data.len() >= 64 && &data[..4] == b"\x7fELF",
+        "{option} requires an ELF64 executable"
+    );
+    anyhow::ensure!(
+        data[4] == ELFCLASS64 && data[5] == ELFDATA2LSB && data[6] == 1 && u32_at(20)? == 1,
+        "{option} requires a little-endian ELF64 version 1"
+    );
+    anyhow::ensure!(
+        matches!(u16_at(16)?, ET_EXEC | ET_DYN) && u16_at(18)? == EM_AARCH64 && u16_at(52)? == 64,
+        "{option} requires an AArch64 ET_EXEC or static PIE executable"
+    );
     let phoff = usize::try_from(u64_at(32)?)?;
     let size = usize::from(u16_at(54)?);
     let count = usize::from(u16_at(56)?);
-    anyhow::ensure!(phoff >= 64 && size == 56 && count > 0 && count < 0xffff, "{option} invalid program-header table");
-    let end = phoff.checked_add(size.checked_mul(count).ok_or_else(invalid)?).ok_or_else(invalid)?;
-    anyhow::ensure!(end <= data.len(), "{option} program headers are outside the file");
+    anyhow::ensure!(
+        phoff >= 64 && size == 56 && count > 0 && count < 0xffff,
+        "{option} invalid program-header table"
+    );
+    let end = phoff
+        .checked_add(size.checked_mul(count).ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    anyhow::ensure!(
+        end <= data.len(),
+        "{option} program headers are outside the file"
+    );
     let entry = u64_at(24)?;
     let mut executable_entry = false;
     for at in (phoff..end).step_by(size) {
         let kind = u32_at(at)?;
-        anyhow::ensure!(kind != PT_INTERP, "{option} has PT_INTERP; a static executable is required");
+        anyhow::ensure!(
+            kind != PT_INTERP,
+            "{option} has PT_INTERP; a static executable is required"
+        );
         let offset = usize::try_from(u64_at(at + 8)?)?;
         let filesz = usize::try_from(u64_at(at + 32)?)?;
         let file_end = offset.checked_add(filesz).ok_or_else(invalid)?;
-        anyhow::ensure!(file_end <= data.len(), "{option} segment is outside the file");
+        anyhow::ensure!(
+            file_end <= data.len(),
+            "{option} segment is outside the file"
+        );
         if kind == 1 {
             let start = u64_at(at + 16)?;
             let limit = start.checked_add(filesz as u64).ok_or_else(invalid)?;
-            anyhow::ensure!(u64_at(at + 40)? >= filesz as u64, "{option} PT_LOAD memory size is too small");
+            anyhow::ensure!(
+                u64_at(at + 40)? >= filesz as u64,
+                "{option} PT_LOAD memory size is too small"
+            );
             executable_entry |= u32_at(at + 4)? & 1 != 0 && entry >= start && entry < limit;
         }
         if kind == 2 {
-            anyhow::ensure!(filesz >= 16 && filesz % 16 == 0, "{option} invalid PT_DYNAMIC size");
+            anyhow::ensure!(
+                filesz >= 16 && filesz % 16 == 0,
+                "{option} invalid PT_DYNAMIC size"
+            );
             let mut terminated = false;
             for item in (offset..file_end).step_by(16) {
                 let tag = u64_at(item)?;
-                if tag == 0 { terminated = true; break; }
-                anyhow::ensure!(!matches!(tag, 1 | 0x7fff_fffd | 0x7fff_ffff),
-                    "{option} has DT_NEEDED/DT_AUXILIARY/DT_FILTER shared-library dependencies");
+                if tag == 0 {
+                    terminated = true;
+                    break;
+                }
+                anyhow::ensure!(
+                    !matches!(tag, 1 | 0x7fff_fffd | 0x7fff_ffff),
+                    "{option} has DT_NEEDED/DT_AUXILIARY/DT_FILTER shared-library dependencies"
+                );
             }
             anyhow::ensure!(terminated, "{option} unterminated PT_DYNAMIC");
         }
     }
-    anyhow::ensure!(entry != 0 && executable_entry, "{option} entry point is not in a file-backed executable PT_LOAD");
+    anyhow::ensure!(
+        entry != 0 && executable_entry,
+        "{option} entry point is not in a file-backed executable PT_LOAD"
+    );
     Ok(())
 }
 
@@ -230,23 +324,69 @@ pub fn install(rd: &mut Ramdisk, binary: Vec<u8>) -> Result<()> {
 pub fn trust_adb_key(rd: &mut Ramdisk, key: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(key).context("ADB public key is not UTF-8")?;
     let text = text.trim();
-    anyhow::ensure!(!text.contains("PRIVATE KEY"), "supply adbkey.pub, never the private adbkey");
+    anyhow::ensure!(
+        !text.contains("PRIVATE KEY"),
+        "supply adbkey.pub, never the private adbkey"
+    );
     anyhow::ensure!(text.lines().count() == 1, "expected one adbkey.pub line");
     let encoded = text.split_whitespace().next().unwrap_or_default();
     // Android's 2048-bit RSA public-key structure is 524 bytes, encoded
     // as 700 base64 characters. Reject PEM, OpenSSH and private keys.
-    anyhow::ensure!(encoded.len() == 700 && encoded.starts_with("QAAAA") &&
-        encoded.ends_with('=') && encoded.bytes().take(699).all(|b|
-            b.is_ascii_alphanumeric() || b == b'+' || b == b'/'),
-        "expected an Android adbkey.pub (2048-bit RSA public key)");
-    let mut keys = rd.find("adb_keys").map(|e| e.data.clone()).unwrap_or_default();
-    if !keys.is_empty() && !keys.ends_with(b"\n") { keys.push(b'\n'); }
-    keys.extend_from_slice(text.as_bytes());
-    keys.push(b'\n');
-    if rd.find("adb_keys").is_some() {
-        rd.replace("adb_keys", keys)?;
+    anyhow::ensure!(
+        encoded.len() == 700
+            && encoded.starts_with("QAAAA")
+            && encoded.ends_with('=')
+            && encoded
+                .bytes()
+                .take(699)
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/'),
+        "expected an Android adbkey.pub (2048-bit RSA public key)"
+    );
+    let destination = match rd.find("adb_keys") {
+        Some(entry) if entry.mode & 0o170000 == 0o120000 => {
+            // Keep the stock product alias, and only accept the known ADB
+            // key paths. A stock link must not redirect this write elsewhere.
+            match entry.data.as_slice() {
+                b"/product/etc/security/adb_keys" => match rd.find("product") {
+                    Some(product) if product.mode & 0o170000 == 0o120000 => {
+                        anyhow::ensure!(
+                            product.data == b"/system/product",
+                            "unsupported /product link for adb_keys"
+                        );
+                        "system/product/etc/security/adb_keys"
+                    }
+                    _ => "product/etc/security/adb_keys",
+                },
+                b"/system/product/etc/security/adb_keys" => "system/product/etc/security/adb_keys",
+                _ => anyhow::bail!("unsupported /adb_keys link target"),
+            }
+        }
+        _ => "adb_keys",
+    };
+    let mut keys = if let Some(entry) = rd.find(destination) {
+        anyhow::ensure!(
+            entry.mode & 0o170000 == 0o100000,
+            "/{destination} is not a regular file"
+        );
+        entry.data.clone()
     } else {
-        rd.add("adb_keys", 0o644, keys)?;
+        Vec::new()
+    };
+    if !keys.split(|&byte| byte == b'\n').any(|line| {
+        line.split(|byte| byte.is_ascii_whitespace())
+            .find(|word| !word.is_empty())
+            == Some(encoded.as_bytes())
+    }) {
+        if !keys.is_empty() && !keys.ends_with(b"\n") {
+            keys.push(b'\n');
+        }
+        keys.extend_from_slice(text.as_bytes());
+        keys.push(b'\n');
+    }
+    if rd.find(destination).is_some() {
+        rd.replace(destination, keys)?;
+    } else {
+        rd.add(destination, 0o644, keys)?;
     }
     Ok(())
 }
@@ -258,38 +398,62 @@ mod tests {
     #[test]
     fn legacy_mtp_import_supports_both_init_locations_and_is_idempotent() {
         for path in ["init.rc", "system/etc/init/hw/init.rc"] {
-            let mut rd = Ramdisk { entries: Vec::new() };
-            rd.add(path, 0o644, b"on init\n    start recovery\n".to_vec()).unwrap();
+            let mut rd = Ramdisk {
+                entries: Vec::new(),
+            };
+            rd.add(path, 0o644, b"on init\n    start recovery\n".to_vec())
+                .unwrap();
             import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap();
             let expected = b"import /skyward-mtp.rc\non init\n    start recovery\n";
             assert_eq!(rd.find(path).unwrap().data, expected);
             import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap();
             assert_eq!(rd.find(path).unwrap().data, expected);
-            if path != "init.rc" { assert!(rd.find("init.rc").is_none()); }
+            if path != "init.rc" {
+                assert!(rd.find("init.rc").is_none());
+            }
         }
     }
 
     #[test]
     fn legacy_mtp_import_keeps_root_init_precedence() {
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk {
+            entries: Vec::new(),
+        };
         for path in ["init.rc", "system/etc/init/hw/init.rc"] {
             rd.add(path, 0o644, b"on init\n".to_vec()).unwrap();
         }
         import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap();
-        assert!(rd.find("init.rc").unwrap().data.starts_with(b"import /skyward-mtp.rc\n"));
-        assert_eq!(rd.find("system/etc/init/hw/init.rc").unwrap().data, b"on init\n");
+        assert!(
+            rd.find("init.rc")
+                .unwrap()
+                .data
+                .starts_with(b"import /skyward-mtp.rc\n")
+        );
+        assert_eq!(
+            rd.find("system/etc/init/hw/init.rc").unwrap().data,
+            b"on init\n"
+        );
     }
 
     #[test]
     fn legacy_mtp_import_checks_exact_directives() {
-        for text in ["# import /skyward-mtp.rc\n", "import /skyward-mtp.rc.backup\n"] {
-            let mut rd = Ramdisk { entries: Vec::new() };
+        for text in [
+            "# import /skyward-mtp.rc\n",
+            "import /skyward-mtp.rc.backup\n",
+        ] {
+            let mut rd = Ramdisk {
+                entries: Vec::new(),
+            };
             rd.add("init.rc", 0o644, text.as_bytes().to_vec()).unwrap();
             import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap();
-            assert_eq!(rd.find("init.rc").unwrap().data,
-                format!("import /skyward-mtp.rc\n{text}").into_bytes());
+            assert_eq!(
+                rd.find("init.rc").unwrap().data,
+                format!("import /skyward-mtp.rc\n{text}").into_bytes()
+            );
         }
-        let mut rd = Ramdisk { entries: Vec::new() };
+        let mut rd = Ramdisk {
+            entries: Vec::new(),
+        };
         let text = b"import  /skyward-mtp.rc # already imported\n";
         rd.add("init.rc", 0o644, text.to_vec()).unwrap();
         import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap();
@@ -298,12 +462,23 @@ mod tests {
 
     #[test]
     fn legacy_mtp_import_rejects_missing_or_invalid_main_script() {
-        let mut rd = Ramdisk { entries: Vec::new() };
-        assert!(import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap_err().to_string()
-            .contains("neither init.rc nor system/etc/init/hw/init.rc"));
-        rd.add("system/etc/init/hw/init.rc", 0o644, vec![0xff]).unwrap();
-        assert!(import_legacy_rc(&mut rd, "skyward-mtp.rc").unwrap_err().to_string()
-            .contains("not UTF-8 text"));
+        let mut rd = Ramdisk {
+            entries: Vec::new(),
+        };
+        assert!(
+            import_legacy_rc(&mut rd, "skyward-mtp.rc")
+                .unwrap_err()
+                .to_string()
+                .contains("neither init.rc nor system/etc/init/hw/init.rc")
+        );
+        rd.add("system/etc/init/hw/init.rc", 0o644, vec![0xff])
+            .unwrap();
+        assert!(
+            import_legacy_rc(&mut rd, "skyward-mtp.rc")
+                .unwrap_err()
+                .to_string()
+                .contains("not UTF-8 text")
+        );
     }
 
     fn stock(path: &str) -> Ramdisk {
@@ -387,7 +562,32 @@ mod tests {
         assert_eq!(rd.find("adb_keys").unwrap().data, expected.as_bytes());
         rd.replace("adb_keys", b"stock-key".to_vec()).unwrap();
         trust_adb_key(&mut rd, key.as_bytes()).unwrap();
-        assert_eq!(rd.find("adb_keys").unwrap().data, format!("stock-key\n{key}\n").as_bytes());
+        assert_eq!(
+            rd.find("adb_keys").unwrap().data,
+            format!("stock-key\n{key}\n").as_bytes()
+        );
+    }
+
+    #[test]
+    fn trusted_adb_key_follows_the_stock_product_alias_and_keeps_existing_keys() {
+        let key = format!("QAAAAA{}= computer", "A".repeat(693));
+        let mut rd = stock("system/bin/recovery");
+        rd.link("adb_keys", "/product/etc/security/adb_keys")
+            .unwrap();
+        rd.link("product", "/system/product").unwrap();
+        let path = "system/product/etc/security/adb_keys";
+        rd.add(path, 0o644, b"stock-key".to_vec()).unwrap();
+        trust_adb_key(&mut rd, key.as_bytes()).unwrap();
+        trust_adb_key(&mut rd, key.as_bytes()).unwrap();
+        assert_eq!(
+            rd.find(path).unwrap().data,
+            format!("stock-key\n{key}\n").as_bytes()
+        );
+        assert_eq!(
+            rd.find("adb_keys").unwrap().data,
+            b"/product/etc/security/adb_keys"
+        );
+        assert_eq!(rd.find("product").unwrap().data, b"/system/product");
     }
 
     #[test]
@@ -457,7 +657,11 @@ mod tests {
         let mut rd = stock("sbin/recovery");
         rd.add(path, 0o750, b"stock adbd".to_vec()).unwrap();
         // Wayne 原厂 /sbin 为 0750，root 服务可遍历，无需放宽目录权限。
-        rd.entries.iter_mut().find(|e| e.name == "sbin").unwrap().mode = 0o040750;
+        rd.entries
+            .iter_mut()
+            .find(|e| e.name == "sbin")
+            .unwrap()
+            .mode = 0o040750;
         rd.add("init.rc", 0o644, format!("service adbd /{path} --device_banner=recovery\n    disabled\n    seclabel u:r:adbd:s0\n").into_bytes()).unwrap();
         rd
     }
@@ -467,7 +671,11 @@ mod tests {
         for path in ["sbin/adbd", "system/bin/adbd"] {
             let mut rd = stock_adbd(path);
             let init = rd.find("init.rc").unwrap().data.clone();
-            let other = if path == "sbin/adbd" { "system/bin/adbd" } else { "sbin/adbd" };
+            let other = if path == "sbin/adbd" {
+                "system/bin/adbd"
+            } else {
+                "sbin/adbd"
+            };
             rd.add(other, 0o755, b"unused adbd".to_vec()).unwrap();
             let target = rd.entries.iter_mut().find(|e| e.name == path).unwrap();
             target.mode = 0o106777;
@@ -489,14 +697,50 @@ mod tests {
         for case in 0..8 {
             let mut rd = stock_adbd("sbin/adbd");
             match case {
-                0 => { rd.drop_at("init.rc"); }
-                1 => { rd.add("extra.rc", 0o644, b"service adbd /system/bin/adbd\n".to_vec()).unwrap(); }
-                2 => { rd.replace("init.rc", b"service adbd /vendor/bin/adbd\n".to_vec()).unwrap(); }
-                3 => { rd.drop_at("sbin/adbd"); rd.link("sbin/adbd", "/other").unwrap(); }
-                4 => { rd.entries.iter_mut().find(|e| e.name == "sbin").unwrap().mode = 0o040777; }
-                5 => { rd.entries.iter_mut().find(|e| e.name == "sbin").unwrap().mode = 0o120755; }
-                6 => { let duplicate = rd.find("sbin/adbd").unwrap().clone(); rd.entries.push(duplicate); }
-                7 => { rd.entries.iter_mut().find(|e| e.name == "sbin/adbd").unwrap().nlink = 2; }
+                0 => {
+                    rd.drop_at("init.rc");
+                }
+                1 => {
+                    rd.add(
+                        "extra.rc",
+                        0o644,
+                        b"service adbd /system/bin/adbd\n".to_vec(),
+                    )
+                    .unwrap();
+                }
+                2 => {
+                    rd.replace("init.rc", b"service adbd /vendor/bin/adbd\n".to_vec())
+                        .unwrap();
+                }
+                3 => {
+                    rd.drop_at("sbin/adbd");
+                    rd.link("sbin/adbd", "/other").unwrap();
+                }
+                4 => {
+                    rd.entries
+                        .iter_mut()
+                        .find(|e| e.name == "sbin")
+                        .unwrap()
+                        .mode = 0o040777;
+                }
+                5 => {
+                    rd.entries
+                        .iter_mut()
+                        .find(|e| e.name == "sbin")
+                        .unwrap()
+                        .mode = 0o120755;
+                }
+                6 => {
+                    let duplicate = rd.find("sbin/adbd").unwrap().clone();
+                    rd.entries.push(duplicate);
+                }
+                7 => {
+                    rd.entries
+                        .iter_mut()
+                        .find(|e| e.name == "sbin/adbd")
+                        .unwrap()
+                        .nlink = 2;
+                }
                 _ => unreachable!(),
             }
             let before = rd.archive().unwrap();
@@ -508,12 +752,19 @@ mod tests {
     #[test]
     fn adbd_rejects_invalid_elf_headers_segments_and_entry_points() {
         for (at, bytes) in [
-            (4, vec![1]), (5, vec![2]), (6, vec![0]),
-            (16, 1u16.to_le_bytes().to_vec()), (18, 62u16.to_le_bytes().to_vec()),
-            (24, 0u64.to_le_bytes().to_vec()), (32, u64::MAX.to_le_bytes().to_vec()),
-            (54, 8u16.to_le_bytes().to_vec()), (56, 0u16.to_le_bytes().to_vec()),
-            (64, PT_INTERP.to_le_bytes().to_vec()), (68, 4u32.to_le_bytes().to_vec()),
-            (72, u64::MAX.to_le_bytes().to_vec()), (96, u64::MAX.to_le_bytes().to_vec()),
+            (4, vec![1]),
+            (5, vec![2]),
+            (6, vec![0]),
+            (16, 1u16.to_le_bytes().to_vec()),
+            (18, 62u16.to_le_bytes().to_vec()),
+            (24, 0u64.to_le_bytes().to_vec()),
+            (32, u64::MAX.to_le_bytes().to_vec()),
+            (54, 8u16.to_le_bytes().to_vec()),
+            (56, 0u16.to_le_bytes().to_vec()),
+            (64, PT_INTERP.to_le_bytes().to_vec()),
+            (68, 4u32.to_le_bytes().to_vec()),
+            (72, u64::MAX.to_le_bytes().to_vec()),
+            (96, u64::MAX.to_le_bytes().to_vec()),
         ] {
             let mut data = static_adbd();
             data[at..at + bytes.len()].copy_from_slice(&bytes);
@@ -535,7 +786,11 @@ mod tests {
             data[128..136].copy_from_slice(&176u64.to_le_bytes());
             data[152..160].copy_from_slice(&16u64.to_le_bytes());
             data[176..184].copy_from_slice(&tag.to_le_bytes());
-            assert_eq!(validate_static_adbd(&data).is_ok(), tag == 0, "dynamic tag {tag}");
+            assert_eq!(
+                validate_static_adbd(&data).is_ok(),
+                tag == 0,
+                "dynamic tag {tag}"
+            );
         }
     }
 
@@ -551,7 +806,8 @@ mod tests {
     fn shell_aliases_each_executable_stock_candidate() {
         for candidate in STOCK_SHELLS {
             let mut rd = stock(paths::RECOVERY);
-            rd.add(candidate, 0o755, candidate.as_bytes().to_vec()).unwrap();
+            rd.add(candidate, 0o755, candidate.as_bytes().to_vec())
+                .unwrap();
             install_shell(&mut rd, None).unwrap();
             let shell = rd.find(SHELL).unwrap();
             assert_eq!(shell.mode & 0o170000, 0o120000);

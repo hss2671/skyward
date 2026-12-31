@@ -1,11 +1,12 @@
 //! Erasing what the system, the wipe page or an update asks to erase, the
 //! way a phone's own recovery erases it, on a thread of its own.
 
-use anyhow::{ensure, Context, Result};
+use crate::reset;
+use anyhow::{Context, Result, ensure};
 use skyward_block::fstab::{self, Entry};
 use skyward_block::{erase, mount};
 use skyward_crypto::data::{self, Opening};
-use skyward_sys::bcb;
+use skyward_sys::bcb::{self, Keeps};
 use skyward_sys::worker::Worker;
 use skyward_vab::Hold;
 use std::ffi::CString;
@@ -14,7 +15,8 @@ use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,14 +51,22 @@ const SHARED_APP_FOLDERS: [&str; 2] = ["Android/data", "Android/media"];
 /// The caches the system keeps for itself: the apps it has parsed, the
 /// resources of the overlays it applies, and /cache, which on phones with
 /// no cache partition is this folder.
-const SYSTEM_CACHES: [&str; 3] = ["/data/system/package_cache", "/data/resource-cache", "/data/cache"];
+const SYSTEM_CACHES: [&str; 3] = [
+    "/data/system/package_cache",
+    "/data/resource-cache",
+    "/data/cache",
+];
 
 /// Where ART keeps on the data partition what it compiles ahead of time:
 /// the system's own apps, what the ART module compiles for the boot
 /// classpath and the system server, and what is compiled for the slot an
 /// update was installed to. The system compiles all of it again as it
 /// needs it.
-const ART_CACHES: [&str; 3] = ["/data/dalvik-cache", "/data/misc/apexdata/com.android.art/dalvik-cache", "/data/ota"];
+const ART_CACHES: [&str; 3] = [
+    "/data/dalvik-cache",
+    "/data/misc/apexdata/com.android.art/dalvik-cache",
+    "/data/ota",
+];
 
 /// Where every Android phone keeps logs and dumps: crashes, programs that
 /// stopped answering, the system's dropbox of reports, logcat kept across
@@ -80,6 +90,13 @@ const BUG_REPORTS: &str = "com.android.shell/files/bugreports";
 /// Where the system downloads an update before it installs it.
 const UPDATES: &str = "/data/ota_package";
 
+/// Where a root tool keeps the modules it loads, and the ones it is to
+/// put in their place as the system next starts.
+const MODULES: [&str; 2] = ["/data/adb/modules", "/data/adb/modules_update"];
+
+/// The folder that holds the second system.
+const SYSTEMS: &str = "/data/skyward";
+
 /// The folder on the cache partition the recovery's logs are kept in, and
 /// the most of each one kept while the partition is made afresh, as
 /// Android's own recovery keeps them.
@@ -99,11 +116,6 @@ pub enum Step {
     Cache,
     /// /metadata, which holds the key the data partition is opened with.
     Metadata,
-    /// The partition the system runs from, wherever the table mounts it.
-    System,
-    /// The partition the vendor files are on, which is named `cust` on some
-    /// phones and mounted at `/vendor` all the same.
-    Vendor,
     /// Each app's own data, for every user.
     AppData,
     /// The files users share between apps.
@@ -116,6 +128,18 @@ pub enum Step {
     Logs,
     /// The updates the system downloaded.
     Updates,
+    /// The modules a root tool loads as the system starts.
+    Modules,
+    /// The second system, in a reset that keeps the users' files and not
+    /// it.
+    Systems,
+    /// The apps and their data, in such a reset.
+    Apps,
+    /// The accounts, the settings and all else the system keeps, in such a
+    /// reset.
+    Settings,
+    /// What goes of shared storage in such a reset.
+    Storage,
 }
 
 impl Step {
@@ -136,10 +160,6 @@ pub enum Refusal {
     NotRebuilt,
     /// The phone has no cache partition.
     NoCache,
-    /// The phone has no /metadata partition.
-    NoMetadata,
-    /// The phone's table has no line for the partition asked for.
-    NoPartition(&'static str),
 }
 
 /// How erasing stopped short.
@@ -164,10 +184,8 @@ fn failed(step: Step) -> impl FnOnce(anyhow::Error) -> Stop {
 pub struct Plan {
     data: Entry,
     cache: Option<Entry>,
-    /// /metadata, where the phone has it: it holds the key the data
-    /// partition is opened with, and a phone whose table names no such
-    /// partition has nothing to remake, and nothing that rebuilds itself.
     metadata: Option<Entry>,
+    format_data_on_reset: bool,
     /// The filesystem each partition is made afresh as, where the system
     /// asked for one.
     reformat: Option<String>,
@@ -178,32 +196,52 @@ pub struct Plan {
 /// has still to finish holds it back, as Android's own recovery is held back
 /// by one it cannot finish for the system. The data partition is erased
 /// only as one the system makes afresh as it starts, unless `reformat`
-/// names the filesystem the system asked for it to be made as here.
-pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
+/// names the filesystem to make here, or a legacy device opts into making
+/// an ext4 filesystem after discarding userdata.
+pub fn factory_reset(reformat: Option<String>, format_data_on_reset: bool) -> Result<Plan, Stop> {
     let plan = (|| -> Result<Result<Plan, Refusal>> {
         if let Some(hold) = update_hold()? {
             return Ok(Err(Refusal::Update(hold)));
         }
-        let data = entry_for(DATA)?;
-        let formattable = formattable(DATA)?;
-        // Where the system keeps the key to the data partition in
-        // /metadata it makes the partition afresh itself as it starts, and
-        // the recovery only empties it. Where it keeps no such key -- a
-        // phone that encrypts nothing, or encrypts with a key of the
-        // partition's own -- nobody rebuilds it, so the recovery makes the
-        // filesystem here, as the table says it may, in the filesystem the
-        // partition is really in.
-        let reformat = match reformat {
-            Some(fs) => Some(fs),
-            None if !formattable => return Ok(Err(Refusal::NotRebuilt)),
-            None if data.extra("metadata_encryption").is_some() && data.extra("keydirectory").is_some() => None,
-            None => Some(data.filesystem.clone()),
+        let data = first(DATA)?;
+        let ab = skyward_vab::current_slot()?.is_some();
+        let metadata = if ab {
+            Some(first(METADATA)?)
+        } else {
+            fstab::read(METADATA)?.into_iter().next()
         };
-        let _ = skyward_sys::kmsg(&format!(
-            "a factory reset makes {DATA} afresh as {:?}",
-            reformat.as_deref()
-        ));
-        Ok(Ok(Plan { data, cache: cache()?, metadata: at(METADATA)?, reformat }))
+        let format_data_on_reset = format_data_on_reset && reformat.is_none();
+        if format_data_on_reset {
+            ensure!(
+                !ab && metadata.is_none()
+                    && data.filesystem == "ext4"
+                    && Path::new(&data.device).file_name()
+                        == Some(std::ffi::OsStr::new("userdata"))
+                    && data.extras.iter().any(|option| option == "formattable")
+                    && data.extra("metadata_encryption").is_none()
+                    && data.extra("keydirectory").is_none(),
+                "[wipe] format_data_on_reset requires a formattable legacy ext4 userdata partition without metadata encryption"
+            );
+        }
+        let reformat = if !ab
+            && reformat.is_none()
+            && data.extra("formattable").is_some()
+            && !skyward_crypto::encryption::made_afresh(&data)
+        {
+            Some(data.filesystem.clone())
+        } else {
+            if !skyward_crypto::encryption::made_afresh(&data) && reformat.is_none() {
+                return Ok(Err(Refusal::NotRebuilt));
+            }
+            reformat
+        };
+        Ok(Ok(Plan {
+            data,
+            cache: cache()?,
+            metadata,
+            format_data_on_reset,
+            reformat,
+        }))
     })();
     match plan {
         Ok(Ok(plan)) => Ok(plan),
@@ -212,110 +250,21 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
     }
 }
 
-/// The partitions the wipe page has chosen, made afresh one after another.
-pub struct Formatting {
-    parts: Vec<(Step, Entry, String)>,
-}
-
-/// Find the partition `step` names and what to make it as: the filesystem
-/// it really holds now, or the table's own where it holds nothing known.
-/// A phone whose table has no line for the cache or the metadata partition
-/// is refused by name, and the data partition is refused where the system
-/// would not start from a filesystem made here either.
-fn one(step: Step) -> Result<(Entry, String), Stop> {
-    let entry = match step {
-        Step::Data => entry_for(DATA).map_err(failed(step))?,
-        Step::Cache => at(CACHE)
-            .map_err(failed(step))?
-            .ok_or(Stop::Refused(Refusal::NoCache))?,
-        Step::Metadata => at(METADATA)
-            .map_err(failed(step))?
-            .ok_or(Stop::Refused(Refusal::NoMetadata))?,
-        // Newer systems run from the partition the table mounts at the root
-        // of everything, and put their vendor files under a name of their
-        // own; the table says which of the older places it still answers.
-        Step::System => at_one_of(&["/", "/system"])
-            .map_err(failed(step))?
-            .ok_or(Stop::Refused(Refusal::NoPartition("system")))?,
-        Step::Vendor => at_one_of(&["/vendor", "/system/vendor", "/cust"])
-            .map_err(failed(step))?
-            .ok_or(Stop::Refused(Refusal::NoPartition("vendor")))?,
-        other => unreachable!("{other:?} is not a partition made afresh on its own"),
-    };
-    if step == Step::Data && !formattable(DATA).map_err(failed(step))? {
-        return Err(Stop::Refused(Refusal::NotRebuilt));
-    }
-    let filesystem = entry.filesystem.clone();
-    Ok((entry, filesystem))
-}
-
-/// Several partitions, made afresh one after another, as the wipe page is
-/// asked to when more than one of its rows is chosen.
-///
-/// **Every one is looked up first**, and the whole choice is refused if any
-/// of them cannot be made afresh: a phone with no cache partition, or a data
-/// partition its system would not start from a filesystem made here, is
-/// turned down before anything has been written, so a choice that cannot be
-/// carried out leaves every partition as it was rather than half of them
-/// empty.
-pub fn format_all(steps: &[Step]) -> Result<Formatting, Stop> {
-    let mut parts = Vec::new();
-    for &step in steps {
-        let (entry, filesystem) = one(step)?;
-        parts.push((step, entry, filesystem));
-    }
-    Ok(Formatting { parts })
-}
-
-impl Formatting {
-    /// Let go of what is mounted from each, empty it, and make the
-    /// filesystem afresh on the partition itself.
-    pub fn carry_out(self, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
-        for (step, entry, filesystem) in self.parts {
-            tell(Event::At(step));
-            match step {
-                Step::Data => {
-                    release_data().map_err(failed(step))?;
-                    let device = fstab::device(&entry).map_err(failed(step))?;
-                    erase::make(Path::new(&device), &filesystem, &entry.extras, casefolds(&entry))
-                        .map_err(failed(step))?;
-                }
-                // The cache partition keeps what the recovery's own logs
-                // are, as a factory reset keeps them.
-                Step::Cache => remake_cache(&entry, &filesystem).map_err(failed(step))?,
-                // A partition the table mounts at more than one place -- the
-                // system's files under the recovery's own root, the vendor
-                // files under a name of their own -- comes off every one of
-                // them before it is made afresh, since what is read from a
-                // partition while it holds a filesystem is not what is
-                // written over it.
-                Step::System | Step::Vendor => {
-                    let name = Path::new(&entry.device)
-                        .file_name()
-                        .with_context(|| format!("{} names no partition", entry.device))
-                        .map_err(failed(step))?;
-                    fstab::unmount(name.to_string_lossy().as_ref()).map_err(failed(step))?;
-                    remake(&entry, &filesystem).map_err(failed(step))?;
-                }
-                _ => remake(&entry, &filesystem).map_err(failed(step))?,
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The update that keeps the data partition from being erased, if one does,
 /// as /metadata tells it: mounted already, or mounted read-only to tell. A
 /// /metadata that does not mount keeps track of no update to lose, and
 /// erasing makes it afresh.
-fn update_hold() -> Result<Option<Hold>> {
-    let Some(current) = skyward_vab::current_slot()? else { return Ok(None);
+pub fn update_hold() -> Result<Option<Hold>> {
+    let Some(current) = skyward_vab::current_slot()? else {
+        return Ok(None);
     };
     let at = Path::new(METADATA);
     if !mount::is_mount_point(at)? {
         let device = fstab::device(&first(METADATA)?)?;
         if let Err(e) = mount::mount_ro(Path::new(&device), at) {
-            skyward_sys::kmsg(&format!("{METADATA} does not mount, so it keeps no update: {e:#}"))?;
+            skyward_sys::kmsg(&format!(
+                "{METADATA} does not mount, so it keeps no update: {e:#}"
+            ))?;
             return Ok(None);
         }
     }
@@ -326,8 +275,10 @@ impl Plan {
     /// The parts, in the order they are erased.
     pub fn steps(&self) -> Vec<Step> {
         let cache = self.cache.as_ref().map(|_| Step::Cache);
-        let metadata = self.metadata.as_ref().map(|_| Step::Metadata);
-        std::iter::once(Step::Data).chain(cache).chain(metadata).collect()
+        std::iter::once(Step::Data)
+            .chain(cache)
+            .chain(self.metadata.as_ref().map(|_| Step::Metadata))
+            .collect()
     }
 
     /// Erase each part, telling `tell` of each as it begins. The programs
@@ -339,7 +290,11 @@ impl Plan {
     /// partition itself, which a system that encrypts it whole encrypts
     /// again as it next starts. Unless `keep_memtag_mode`, the memory
     /// tagging asked of the bootloader is forgotten too.
-    pub fn carry_out(self, keep_memtag_mode: bool, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
+    pub fn carry_out(
+        self,
+        keep_memtag_mode: bool,
+        tell: &mut dyn FnMut(Event),
+    ) -> Result<(), Stop> {
         tell(Event::At(Step::Data));
         // The second system's boot set, and what keeps it, go with the data
         // partition and /metadata: the installed system's goes back into
@@ -351,24 +306,42 @@ impl Plan {
         release_data().map_err(failed(Step::Data))?;
         let device = fstab::device(&self.data).map_err(failed(Step::Data))?;
         match &self.reformat {
-            Some(filesystem) => erase::make(Path::new(&device), filesystem, &self.data.extras, casefolds(&self.data)),
+            Some(filesystem) => erase::make(
+                Path::new(&device),
+                filesystem,
+                &self.data.extras,
+                casefolds(&self.data),
+            ),
+            None if self.format_data_on_reset => {
+                let _ = skyward_sys::kmsg(&format!(
+                    "factory reset: discard and remake {device} as {}",
+                    self.data.filesystem
+                ));
+                erase::discard_and_make(
+                    Path::new(&device),
+                    &self.data.filesystem,
+                    &self.data.extras,
+                    casefolds(&self.data),
+                )
+            }
             None => erase::discard(Path::new(&device)),
         }
         .map_err(failed(Step::Data))?;
-        let made_as = |entry: &Entry| self.reformat.clone().unwrap_or_else(|| entry.filesystem.clone());
+        let made_as = |entry: &Entry| {
+            self.reformat
+                .clone()
+                .unwrap_or_else(|| entry.filesystem.clone())
+        };
         if let Some(cache) = &self.cache {
             tell(Event::At(Step::Cache));
             remake_cache(cache, &made_as(cache)).map_err(failed(Step::Cache))?;
         }
         if let Some(metadata) = &self.metadata {
             tell(Event::At(Step::Metadata));
-        remake(metadata, &made_as(metadata)).map_err(failed(Step::Metadata))?;
+            remake(metadata, &made_as(metadata)).map_err(failed(Step::Metadata))?;
         }
         if !keep_memtag_mode {
-            // What is forgotten stands in misc, which goes with the last
-            // partition the reset takes in.
-            let part = self.metadata.as_ref().map_or(Step::Data, |_| Step::Metadata);
-            bcb::forget_memtag_mode(&bcb::misc()).map_err(failed(part))?;
+            bcb::forget_memtag_mode(&bcb::misc()).map_err(failed(Step::Metadata))?;
         }
         Ok(())
     }
@@ -384,22 +357,49 @@ pub struct Parts {
     /// The filesystem the cache partition is made afresh as, where the
     /// system asked for one.
     reformat: Option<String>,
+    /// The backups each user keeps in shared storage stay when it is
+    /// erased.
+    keep_backups: bool,
 }
 
 /// Find the parts to erase on their own, in the order given: the cache
 /// partition only where the phone has one, made afresh as `reformat` where
 /// the system asked for that filesystem. `logs` are the phone's own log
-/// folders in the data partition.
-pub fn parts(steps: Vec<Step>, logs: &[String], reformat: Option<String>) -> Result<Parts, Stop> {
+/// folders in the data partition. With `keep_backups`, erasing shared
+/// storage leaves the backups kept in it.
+pub fn parts(
+    steps: Vec<Step>,
+    logs: &[String],
+    reformat: Option<String>,
+    keep_backups: bool,
+) -> Result<Parts, Stop> {
     assert!(
-        steps.iter().all(|s| !matches!(s, Step::Data | Step::Metadata)),
-        "the data partition and /metadata are erased whole only by a factory reset, not {steps:?}"
+        steps.iter().all(|s| !matches!(
+            s,
+            Step::Data
+                | Step::Metadata
+                | Step::Systems
+                | Step::Apps
+                | Step::Settings
+                | Step::Storage
+        )),
+        "what only a factory reset erases is not erased on its own: {steps:?}"
     );
     let cache = match steps.contains(&Step::Cache) {
         false => None,
-        true => Some(cache().map_err(failed(Step::Cache))?.ok_or(Stop::Refused(Refusal::NoCache))?),
+        true => Some(
+            cache()
+                .map_err(failed(Step::Cache))?
+                .ok_or(Stop::Refused(Refusal::NoCache))?,
+        ),
     };
-    Ok(Parts { steps, cache, logs: logs.iter().map(PathBuf::from).collect(), reformat })
+    Ok(Parts {
+        steps,
+        cache,
+        logs: logs.iter().map(PathBuf::from).collect(),
+        reformat,
+        keep_backups,
+    })
 }
 
 impl Parts {
@@ -413,15 +413,22 @@ impl Parts {
     /// far as it opens without any user's credential. What users keep to
     /// themselves is deleted under the names it shows without their keys;
     /// the parts found only by name in users' own files wait for every
-    /// user's files to be open, and until they are, nothing is erased.
+    /// user's files to be open, and until they are, nothing is erased. So
+    /// does shared storage whose backups are to stay, which are told from
+    /// the rest by their folder's name.
     pub fn carry_out(self, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
         let in_data = self.steps.iter().any(|&s| s != Step::Cache);
-        if in_data && !mount::is_mount_point(Path::new(DATA)).map_err(|e| Stop::Closed(format!("{e:#}")))? {
-            let opening = crate::decrypt::open_data().map_err(Stop::Closed)?;
+        if in_data
+            && !mount::is_mount_point(Path::new(DATA))
+                .map_err(|e| Stop::Closed(format!("{e:#}")))?
+        {
+            let opening = crate::decrypt::with_data_keys(data::open_without_credential)
+                .map_err(Stop::Closed)?;
             tell(Event::Opened(opening));
         }
         let users = Users::of_the_phone();
-        if self.steps.iter().any(|s| s.needs_users()) {
+        let keeping = self.keep_backups && self.steps.contains(&Step::Media);
+        if keeping || self.steps.iter().any(|s| s.needs_users()) {
             let locked = users.locked().map_err(|e| Stop::Closed(format!("{e:#}")))?;
             if !locked.is_empty() {
                 return Err(Stop::Locked(locked));
@@ -434,24 +441,269 @@ impl Parts {
                     clear(&paths, tell)?;
                     forget_cache_inodes(&folders)
                 }),
-                Step::Media => shared_storage(&users.storage).and_then(|paths| clear(&paths, tell)),
+                Step::Media => shared_storage(&users.storage, self.keep_backups)
+                    .and_then(|paths| clear(&paths, tell)),
                 Step::AppCaches => users.app_caches().and_then(|paths| clear(&paths, tell)),
                 Step::SystemCaches => clear_files(&SYSTEM_CACHES.map(PathBuf::from), tell),
                 Step::Art => clear_files(&ART_CACHES.map(PathBuf::from), tell),
-                Step::Logs => users.logs(&self.logs).and_then(|folders| clear_files(&folders, tell)),
+                Step::Logs => users
+                    .logs(&self.logs)
+                    .and_then(|folders| clear_files(&folders, tell)),
                 Step::Updates => clear_files(&[PathBuf::from(UPDATES)], tell),
+                Step::Modules => modules().and_then(|paths| clear(&paths, tell)),
                 Step::Cache => {
-                    let cache = self.cache.as_ref().expect("the cache partition was found as the parts were");
+                    let cache = self
+                        .cache
+                        .as_ref()
+                        .expect("the cache partition was found as the parts were");
                     remake_cache(cache, self.reformat.as_deref().unwrap_or(&cache.filesystem))
                 }
-                Step::Data | Step::Metadata | Step::System | Step::Vendor => {
-                    unreachable!("only a factory reset or a format takes {step:?}")
-            }
+                Step::Data
+                | Step::Metadata
+                | Step::Systems
+                | Step::Apps
+                | Step::Settings
+                | Step::Storage => {
+                    unreachable!("only a factory reset erases {step:?}")
+                }
             };
             erased.map_err(failed(step))?;
         }
         Ok(())
     }
+}
+
+/// The modules a root tool keeps, each by its full path: what erasing them
+/// deletes, the tool itself staying.
+fn modules() -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for folder in MODULES {
+        out.extend(folder_contents(Path::new(folder))?);
+    }
+    Ok(out)
+}
+
+/// A factory reset that keeps the users' files, once it is known that it
+/// can start.
+pub struct Reset {
+    keeps: Keeps,
+    /// A second system is installed, and with `keep_systems` it stays.
+    second: bool,
+    keep_systems: bool,
+    cache: Option<Entry>,
+}
+
+/// Find what a factory reset that keeps `keeps` of the owner's internal
+/// storage erases; with `keep_systems`, a second system stays too. An
+/// update the system has still to finish holds it back, as it holds back
+/// one that erases everything: what the update wrote is in the data
+/// partition.
+pub fn reset(keeps: Keeps, keep_systems: bool) -> Result<Reset, Stop> {
+    let found = (|| -> Result<Result<Reset, Refusal>> {
+        if let Some(hold) = update_hold()? {
+            return Ok(Err(Refusal::Update(hold)));
+        }
+        // A /metadata that does not mount keeps track of no second system.
+        let second = match mount::is_mount_point(Path::new(METADATA))? {
+            true => {
+                let state = skyward_systems::install::state()?;
+                state.system.is_some() || state.store.is_some()
+            }
+            false => false,
+        };
+        Ok(Ok(Reset {
+            keeps,
+            second,
+            keep_systems,
+            cache: cache()?,
+        }))
+    })();
+    match found {
+        Ok(Ok(reset)) => Ok(reset),
+        Ok(Err(refusal)) => Err(Stop::Refused(refusal)),
+        Err(e) => Err(Stop::Failed(Step::Apps, e)),
+    }
+}
+
+impl Reset {
+    /// The parts, in the order they are erased.
+    pub fn steps(&self) -> Vec<Step> {
+        let systems = (self.second && !self.keep_systems).then_some(Step::Systems);
+        let cache = self.cache.as_ref().map(|_| Step::Cache);
+        systems
+            .into_iter()
+            .chain([Step::Apps, Step::Settings, Step::Storage])
+            .chain(cache)
+            .collect()
+    }
+
+    /// Erase each part, telling `tell` of each as it begins and how far it
+    /// has come. The owner's files have to be open: what goes of shared
+    /// storage is told from what stays by its names, and whoever opened
+    /// them knows the screen lock the system asks for afterwards. Before
+    /// the first file goes, misc is told to bring the phone back here
+    /// until every part is through, so a reset cut off part way is gone on
+    /// with, not started from by a system that finds half its files.
+    pub fn carry_out(self, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
+        let closed = |e: anyhow::Error| Stop::Closed(format!("{e:#}"));
+        let root = Path::new(DATA);
+        if !mount::is_mount_point(root).map_err(closed)? {
+            let opening = crate::decrypt::with_data_keys(data::open_without_credential)
+                .map_err(Stop::Closed)?;
+            tell(Event::Opened(opening));
+        }
+        let storage = Path::new(data::SHARED_STORAGE);
+        if !skyward_crypto::fscrypt::unlocked(&storage.join(reset::OWNER)).map_err(closed)? {
+            return Err(Stop::Locked(vec![0]));
+        }
+        let first = self.steps()[0];
+        let misc = bcb::misc();
+        bcb::write(&misc, &bcb::reset(self.keeps, self.keep_systems)).map_err(failed(first))?;
+        if self.second && !self.keep_systems {
+            tell(Event::At(Step::Systems));
+            skyward_systems::install::remove().map_err(failed(Step::Systems))?;
+        }
+        tell(Event::At(Step::Apps));
+        let sorted =
+            reset::sorted(root, self.second && self.keep_systems).map_err(failed(Step::Apps))?;
+        clear(&sorted.apps, tell).map_err(failed(Step::Apps))?;
+        tell(Event::At(Step::Settings));
+        let locks = Path::new(skyward_crypto::locksettings::DATABASE);
+        if locks.exists() {
+            skyward_crypto::locksettings::forget_others(locks, 0)
+                .map_err(failed(Step::Settings))?;
+        }
+        let keys = Path::new(skyward_crypto::keystore2::DATABASE);
+        if keys.exists() {
+            skyward_crypto::keystore2::forget_all_but_lock(keys, 0)
+                .map_err(failed(Step::Settings))?;
+        }
+        clear(&sorted.settings, tell).map_err(failed(Step::Settings))?;
+        tell(Event::At(Step::Storage));
+        reset::storage(storage, self.keeps)
+            .and_then(|paths| clear(&paths, tell))
+            .map_err(failed(Step::Storage))?;
+        if let Some(cache) = &self.cache {
+            tell(Event::At(Step::Cache));
+            remake_cache(cache, &cache.filesystem).map_err(failed(Step::Cache))?;
+        }
+        bcb::clear(&misc).map_err(failed(*self.steps().last().expect("a reset has parts")))
+    }
+}
+
+/// What the wipe pages are told of the data partition as it is found.
+pub enum Found {
+    /// How much a part takes.
+    Size(Step, u64),
+    /// The users besides the owner.
+    Others(Vec<u32>),
+    /// Whether a root tool keeps modules.
+    Modules(bool),
+}
+
+/// Measuring what each part of the data partition takes, on a thread of
+/// its own: walking all a user keeps takes a while.
+pub struct Measurer {
+    worker: Worker<Found>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Measurer {
+    /// Measure the parts of a data partition that is open; `logs` are the
+    /// phone's own log folders in it. What is found comes back as events,
+    /// the parts quick to measure first.
+    pub fn start(logs: &[String]) -> Result<Measurer> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (asked, logs) = (
+            stop.clone(),
+            logs.iter().map(PathBuf::from).collect::<Vec<_>>(),
+        );
+        let worker = Worker::start("measurer", move |teller| {
+            let measured = measure(&logs, &asked, &mut |found| {
+                teller.tell(found);
+            });
+            if let Err(e) = measured
+                && !e.is::<skyward_files::Cancelled>()
+            {
+                skyward_sys::kmsg(&format!(
+                    "the data partition was not measured through: {e:#}"
+                ))
+                .expect("the kernel log takes a line");
+            }
+        })?;
+        Ok(Measurer { worker, stop })
+    }
+
+    /// Readable while events wait.
+    pub fn fd(&self) -> RawFd {
+        self.worker.fd()
+    }
+
+    /// The events since the last call.
+    pub fn events(&self) -> Vec<Found> {
+        self.worker.events()
+    }
+
+    /// Whether everything is measured, or measuring stopped.
+    pub fn ended(&self) -> bool {
+        self.worker.ended()
+    }
+
+    /// Stop measuring and wait for the thread to let go of the partition.
+    pub fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Measure each part of the data partition the wipe pages tell the size
+/// of. The parts found only by name in users' own files are measured once
+/// those files are open.
+fn measure(logs: &[PathBuf], stop: &AtomicBool, tell: &mut dyn FnMut(Found)) -> Result<()> {
+    let root = Path::new(DATA);
+    if !mount::is_mount_point(root)? {
+        return Ok(());
+    }
+    tell(Found::Size(Step::Data, used(root)?));
+    tell(Found::Modules(!modules()?.is_empty()));
+    tell(Found::Others(reset::other_users(root)?));
+    let mut size = |step: Step, paths: &[PathBuf]| -> Result<()> {
+        tell(Found::Size(step, skyward_files::size(paths, stop)?));
+        Ok(())
+    };
+    let users = Users::of_the_phone();
+    let folders = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let modules = modules()?;
+    size(Step::Modules, &modules)?;
+    size(Step::Updates, &[PathBuf::from(UPDATES)])?;
+    size(Step::Logs, &users.logs(logs)?)?;
+    size(Step::SystemCaches, &folders(&SYSTEM_CACHES))?;
+    size(Step::Art, &folders(&ART_CACHES))?;
+    size(Step::Systems, &[PathBuf::from(SYSTEMS)])?;
+    if users.locked()?.is_empty() {
+        size(Step::AppCaches, &users.app_caches()?)?;
+        size(Step::AppData, &users.app_data()?.0)?;
+    }
+    if skyward_crypto::fscrypt::unlocked(&users.storage(0))? {
+        size(
+            Step::Storage,
+            &reset::storage(&users.storage, Keeps::Storage)?,
+        )?;
+    }
+    size(Step::Media, &shared_storage(&users.storage, false)?)?;
+    let sorted = reset::sorted(root, true)?;
+    size(Step::Settings, &sorted.settings)?;
+    size(Step::Apps, &sorted.apps)
+}
+
+/// The bytes in use on the filesystem mounted at `at`.
+fn used(at: &Path) -> Result<u64> {
+    let path = path_cstr(at)?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("measure {}", at.display()));
+    }
+    Ok((stat.f_blocks - stat.f_bfree) * stat.f_frsize)
 }
 
 /// Where the data partition keeps each user's apps' data and shared
@@ -484,7 +736,11 @@ impl Users {
     fn list(&self) -> Result<Vec<u32>> {
         let mut users: Vec<u32> = contents(&self.apps_early)?
             .iter()
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse().ok()))
+            .filter_map(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.parse().ok())
+            })
             .collect();
         users.sort_unstable();
         Ok(users)
@@ -553,7 +809,10 @@ impl Users {
     fn app_caches(&self) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for user in self.list()? {
-            for app in folders(&self.apps(user))?.into_iter().chain(folders(&self.apps_early(user))?) {
+            for app in folders(&self.apps(user))?
+                .into_iter()
+                .chain(folders(&self.apps_early(user))?)
+            {
                 for cache in APP_CACHES {
                     paths.extend(folder_contents(&app.join(cache))?);
                 }
@@ -582,7 +841,10 @@ impl Users {
 fn folders(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for entry in contents(folder)? {
-        if fs::symlink_metadata(&entry).with_context(|| format!("look at {}", entry.display()))?.is_dir() {
+        if fs::symlink_metadata(&entry)
+            .with_context(|| format!("look at {}", entry.display()))?
+            .is_dir()
+        {
             out.push(entry);
         }
     }
@@ -611,7 +873,9 @@ fn forget_cache_inodes(folders: &[PathBuf]) -> Result<()> {
             if unsafe { libc::lremovexattr(path.as_ptr(), name.as_ptr()) } != 0 {
                 let e = std::io::Error::last_os_error();
                 if e.raw_os_error() != Some(libc::ENODATA) {
-                    return Err(e).with_context(|| format!("forget the caches noted on {}", folder.display()));
+                    return Err(e).with_context(|| {
+                        format!("forget the caches noted on {}", folder.display())
+                    });
                 }
             }
         }
@@ -627,88 +891,25 @@ pub fn cache() -> Result<Option<Entry>> {
 /// The first entry the phone's table has for `mount_point`: the one the
 /// system tries first.
 fn first(mount_point: &str) -> Result<Entry> {
-    at(mount_point)?.with_context(|| format!("the phone's table has no {mount_point}"))
-}
-
-/// The table's entry for the first of `points` it has a line for.
-fn at_one_of(points: &[&str]) -> Result<Option<Entry>> {
-    for point in points {
-        if let Some(entry) = at(point)? {
-            return Ok(Some(entry));
-        }
-    }
-    Ok(None)
-}
-
-/// Whether the phone's table has a line for the partition `step` takes in,
-/// which is what decides whether a row for it is offered at all.
-pub fn has(step: Step) -> Result<bool> {
-    Ok(match step {
-        Step::Data => at(DATA)?.is_some(),
-        Step::Cache => at(CACHE)?.is_some(),
-        Step::Metadata => at(METADATA)?.is_some(),
-        Step::System => at_one_of(&["/", "/system"])?.is_some(),
-        Step::Vendor => at_one_of(&["/vendor", "/system/vendor", "/cust"])?.is_some(),
-        other => unreachable!("{other:?} is not a partition made afresh on its own"),
-    })
-}
-
-/// The entry the phone's table has for `mount_point`, where it has one.
-fn at(mount_point: &str) -> Result<Option<Entry>> {
-    Ok(fstab::read(mount_point)?.into_iter().next())
-}
-
-/// Whether the phone's table lets the partition at `mount_point` be made
-/// afresh. **Any** of its lines may say so: a table marks the filesystem the
-/// system would make the partition as `formattable` and leaves the others
-/// plain, so this phone's ext4 /data -- which is what it holds -- carries
-/// `fileencryption` and no `formattable`, while its f2fs line carries both.
-/// The partition is still made afresh as what is there; the flag only says it
-/// may be, which is why it is asked of every line rather than of the one that
-/// matches.
-fn formattable(mount_point: &str) -> Result<bool> {
-    Ok(fstab::read(mount_point)?
-        .iter().any(|e| e.extras.iter().any(|x| x == "formattable")))
-}
-
-/// The entry of the phone's table that says how the partition at
-/// `mount_point` is really put together now. A table may name one partition
-/// once for every filesystem it might hold, and its first line is only what
-/// the system would try first: what is erased has to be made afresh as the
-/// filesystem that is there, which is the same question opening the data
-/// partition asks. Where the partition holds nothing known -- it was
-/// discarded, or is empty -- the table's first line stands.
-fn entry_for(mount_point: &str) -> Result<Entry> {
-    let entries = fstab::read(mount_point)?;
-    let first = entries
-        .first()
-        .cloned()
-        .with_context(|| format!("the phone's table has no {mount_point}"))?;
-    if entries.len() < 2 {
-        return Ok(first);
-    }
-    let device = fstab::device(&first)?;
-    let now = skyward_block::probe::filesystem(Path::new(&device))?;
-    Ok(now
-        .as_deref()
-        .and_then(|fs| entries.iter().find(|e| e.filesystem == fs))
-        .cloned()
-        .unwrap_or(first))
-}
-
-/// The /metadata partition, where the phone has one.
-pub fn metadata() -> Result<Option<Entry>> {
-    at(METADATA)
+    fstab::read(mount_point)?
+        .into_iter()
+        .next()
+        .with_context(|| format!("the phone's table has no {mount_point}"))
 }
 
 /// Make the partition an entry names afresh as `filesystem`, with nothing
 /// mounted from it.
 pub fn remake(entry: &Entry, filesystem: &str) -> Result<()> {
-    let at = Path::new(fstab::point(&entry.mount_point));
+    let at = Path::new(&entry.mount_point);
     if mount::is_mount_point(at)? {
         mount::umount(at)?;
     }
-    erase::make(Path::new(&fstab::device(entry)?), filesystem, &entry.extras, casefolds(entry))
+    erase::make(
+        Path::new(&fstab::device(entry)?),
+        filesystem,
+        &entry.extras,
+        casefolds(entry),
+    )
 }
 
 /// Whether the filesystem made for an entry looks names up without regard
@@ -724,7 +925,9 @@ fn casefolds(entry: &Entry) -> bool {
 pub fn release_data() -> Result<()> {
     let at = Path::new(DATA);
     if mount::is_mount_point(at)? {
-        let device = mount::visible(at)?.with_context(|| format!("nothing shows at {DATA}"))?.device;
+        let device = mount::visible(at)?
+            .with_context(|| format!("nothing shows at {DATA}"))?
+            .device;
         end_holders(device)?;
     }
     data::close()
@@ -734,17 +937,16 @@ pub fn release_data() -> Result<()> {
 /// and wait for them to be gone.
 fn end_holders(device: (u32, u32)) -> Result<()> {
     let me = std::process::id() as i32;
-    // The recovery is not its own ending: init, and the shell that started
-    // this one and keeps its output, hold the data partition as the programs
-    // they serve do, and ending either takes the recovery down with them --
-    // which is what a reboot at the tap on a format asks of nobody. What is
-    // left holding the partition makes the unmount fail with what the kernel
-    // says, which is a thing the page can tell.
-    let group = unsafe { libc::getpgrp() };
-    let kin = |pid: i32| pid == 1 || pid == me || unsafe { libc::getpgid(pid) } == group;
-    let others = || -> Result<Vec<(i32, String)>> { Ok(mount::holding(device)?.into_iter().filter(|(pid, _)| !kin(*pid)).collect()) };
+    let others = || -> Result<Vec<(i32, String)>> {
+        Ok(mount::holding(device)?
+            .into_iter()
+            .filter(|(pid, _)| *pid != me)
+            .collect())
+    };
     for (pid, name) in others()? {
-        skyward_sys::kmsg(&format!("ending {name} ({pid}), which holds the data partition"))?;
+        skyward_sys::kmsg(&format!(
+            "ending {name} ({pid}), which holds the data partition"
+        ))?;
         if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
             let e = std::io::Error::last_os_error();
             if e.raw_os_error() != Some(libc::ESRCH) {
@@ -761,7 +963,10 @@ fn end_holders(device: (u32, u32)) -> Result<()> {
         ensure!(
             Instant::now() < until,
             "{} still hold the data partition",
-            left.iter().map(|(pid, name)| format!("{name} ({pid})")).collect::<Vec<_>>().join(", ")
+            left.iter()
+                .map(|(pid, name)| format!("{name} ({pid})"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -771,7 +976,10 @@ fn end_holders(device: (u32, u32)) -> Result<()> {
 /// that is not there.
 fn contents(folder: &Path) -> Result<Vec<PathBuf>> {
     match fs::read_dir(folder) {
-        Ok(entries) => entries.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>().with_context(|| format!("read {}", folder.display())),
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<_>>()
+            .with_context(|| format!("read {}", folder.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).with_context(|| format!("read {}", folder.display())),
     }
@@ -780,12 +988,19 @@ fn contents(folder: &Path) -> Result<Vec<PathBuf>> {
 /// What erasing the shared storage at `root` deletes: all that each user's
 /// folder in it holds, and the folder apps share their large files in, the
 /// folders themselves staying as the system made them, with their owners,
-/// labels and encryption.
-fn shared_storage(root: &Path) -> Result<Vec<PathBuf>> {
+/// labels and encryption. With `keep_backups`, the folder a user keeps
+/// backups in stays with all it holds, and so do the folders on the way to
+/// it, emptied of all else.
+fn shared_storage(root: &Path, keep_backups: bool) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for entry in contents(root)? {
-        let meta = fs::symlink_metadata(&entry).with_context(|| format!("look at {}", entry.display()))?;
+        let meta =
+            fs::symlink_metadata(&entry).with_context(|| format!("look at {}", entry.display()))?;
         match meta.is_dir() {
+            true if keep_backups => out.extend(skyward_files::all_but(
+                &entry,
+                Path::new(skyward_backup::FOLDER),
+            )?),
             true => out.extend(contents(&entry)?),
             false => out.push(entry),
         }
@@ -796,7 +1011,9 @@ fn shared_storage(root: &Path) -> Result<Vec<PathBuf>> {
 /// Delete `paths`, folders with all they hold, telling `tell` how many
 /// entries are gone of how many.
 fn clear(paths: &[PathBuf], tell: &mut dyn FnMut(Event)) -> Result<()> {
-    told(tell, |cancel, progress| skyward_files::delete(paths, cancel, progress))
+    told(tell, |cancel, progress| {
+        skyward_files::delete(paths, cancel, progress)
+    })
 }
 
 /// Delete every file under `folders`, leaving each folder in them as the
@@ -804,11 +1021,12 @@ fn clear(paths: &[PathBuf], tell: &mut dyn FnMut(Event)) -> Result<()> {
 fn clear_files(folders: &[PathBuf], tell: &mut dyn FnMut(Event)) -> Result<()> {
     told(tell, |cancel, progress| {
         skyward_files::delete_files(folders, cancel, progress)
-})
+    })
 }
 
-/// Do `work`, telling `tell` how far it has come at most every
-/// [`PROGRESS_EVERY`], and once more as it ends.
+/// Do `work`, telling `tell` how much it is to delete as it starts, how
+/// far it has come at most every [`PROGRESS_EVERY`], and once more as it
+/// ends.
 fn told(
     tell: &mut dyn FnMut(Event),
     work: impl FnOnce(&AtomicBool, &mut dyn FnMut(skyward_files::Progress)) -> Result<()>,
@@ -816,6 +1034,9 @@ fn told(
     let mut since = Instant::now() - PROGRESS_EVERY;
     let mut last = None;
     let done = work(&AtomicBool::new(false), &mut |p| {
+        if last.is_none() {
+            tell(Event::Size(p.total_bytes));
+        }
         last = Some((p.entries, p.total_entries));
         if since.elapsed() >= PROGRESS_EVERY {
             since = Instant::now();
@@ -849,7 +1070,12 @@ const LABEL: &str = "security.selinux";
 
 fn look(path: &Path) -> Result<Look> {
     let meta = fs::symlink_metadata(path).with_context(|| format!("look at {}", path.display()))?;
-    Ok(Look { uid: meta.uid(), gid: meta.gid(), mode: meta.mode() & 0o7777, label: label(path)? })
+    Ok(Look {
+        uid: meta.uid(),
+        gid: meta.gid(),
+        mode: meta.mode() & 0o7777,
+        label: label(path)?,
+    })
 }
 
 fn cstr(text: &str) -> CString {
@@ -857,7 +1083,8 @@ fn cstr(text: &str) -> CString {
 }
 
 fn path_cstr(path: &Path) -> Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).with_context(|| format!("{} holds a NUL", path.display()))
+    CString::new(path.as_os_str().as_bytes())
+        .with_context(|| format!("{} holds a NUL", path.display()))
 }
 
 /// The SELinux label `path` carries, as stored; none on a filesystem that
@@ -865,10 +1092,20 @@ fn path_cstr(path: &Path) -> Result<CString> {
 fn label(path: &Path) -> Result<Option<Vec<u8>>> {
     let (p, name) = (path_cstr(path)?, cstr(LABEL));
     let mut buf = vec![0u8; 256];
-    let n = unsafe { libc::lgetxattr(p.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    let n = unsafe {
+        libc::lgetxattr(
+            p.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
     if n < 0 {
         let e = std::io::Error::last_os_error();
-        if matches!(e.raw_os_error(), Some(libc::ENODATA) | Some(libc::EOPNOTSUPP)) {
+        if matches!(
+            e.raw_os_error(),
+            Some(libc::ENODATA) | Some(libc::EOPNOTSUPP)
+        ) {
             return Ok(None);
         }
         return Err(e).with_context(|| format!("read the label of {}", path.display()));
@@ -882,14 +1119,26 @@ fn give(path: &Path, look: &Look) -> Result<()> {
     let p = path_cstr(path)?;
     if let Some(label) = &look.label {
         let name = cstr(LABEL);
-        if unsafe { libc::lsetxattr(p.as_ptr(), name.as_ptr(), label.as_ptr().cast(), label.len(), 0) } != 0 {
-            return Err(std::io::Error::last_os_error()).with_context(|| format!("label {}", path.display()));
+        if unsafe {
+            libc::lsetxattr(
+                p.as_ptr(),
+                name.as_ptr(),
+                label.as_ptr().cast(),
+                label.len(),
+                0,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("label {}", path.display()));
         }
     }
     if unsafe { libc::lchown(p.as_ptr(), look.uid, look.gid) } != 0 {
-        return Err(std::io::Error::last_os_error()).with_context(|| format!("give {} its owner", path.display()));
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("give {} its owner", path.display()));
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(look.mode)).with_context(|| format!("give {} its permissions", path.display()))
+    fs::set_permissions(path, fs::Permissions::from_mode(look.mode))
+        .with_context(|| format!("give {} its permissions", path.display()))
 }
 
 /// Make the cache partition afresh as `filesystem`, keeping the recovery's
@@ -902,11 +1151,16 @@ pub fn remake_cache(entry: &Entry, filesystem: &str) -> Result<()> {
     let device = PathBuf::from(fstab::device(entry)?);
     let kept = read_logs(&device, at)?;
     remake(entry, filesystem)?;
-    let Some((folder, logs)) = kept else { return Ok(());
+    let Some((folder, logs)) = kept else {
+        return Ok(());
     };
-    mount::prepare(at)?;
+    fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
     // The table's options are for the filesystem it names.
-    let options: &[String] = if filesystem == entry.filesystem { &entry.options } else { &[] };
+    let options: &[String] = if filesystem == entry.filesystem {
+        &entry.options
+    } else {
+        &[]
+    };
     mount::mount(&device, at, filesystem, options)?;
     let written = (|| -> Result<()> {
         let dir = at.join(CACHE_LOGS);
@@ -931,9 +1185,12 @@ fn read_logs(device: &Path, at: &Path) -> Result<Option<(Look, Vec<Log>)>> {
     if mount::is_mount_point(at)? {
         mount::umount(at)?;
     }
-    mount::prepare(at)?;
+    fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
     if let Err(e) = mount::mount_ro(device, at) {
-        skyward_sys::kmsg(&format!("{} does not mount, so it keeps no logs: {e:#}", device.display()))?;
+        skyward_sys::kmsg(&format!(
+            "{} does not mount, so it keeps no logs: {e:#}",
+            device.display()
+        ))?;
         return Ok(None);
     }
     let read = (|| -> Result<Option<(Look, Vec<Log>)>> {
@@ -943,14 +1200,21 @@ fn read_logs(device: &Path, at: &Path) -> Result<Option<(Look, Vec<Log>)>> {
         }
         let mut logs = Vec::new();
         for path in contents(&dir)? {
-            let name = path.file_name().with_context(|| format!("{} has no name", path.display()))?.to_owned();
+            let name = path
+                .file_name()
+                .with_context(|| format!("{} has no name", path.display()))?
+                .to_owned();
             let text = name.to_string_lossy();
             if !(text.starts_with("last_") || text == "log") || !path.is_file() {
                 continue;
             }
             let mut data = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
             data.truncate(LOG_KEPT);
-            logs.push(Log { name: PathBuf::from(name), data, look: look(&path)? });
+            logs.push(Log {
+                name: PathBuf::from(name),
+                data,
+                look: look(&path)?,
+            });
         }
         Ok(Some((look(&dir)?, logs)))
     })();
@@ -963,6 +1227,8 @@ fn read_logs(device: &Path, at: &Path) -> Result<Option<(Look, Vec<Log>)>> {
 /// What erasing tells the screen.
 pub enum Event {
     At(Step),
+    /// How many bytes the part under way is deleting.
+    Size(u64),
     /// How far the part under way has come: entries done, of how many.
     Progress(u64, u64),
     /// Erasing opened the data partition, as far as it opens without any
@@ -983,7 +1249,9 @@ pub struct Eraser {
 impl Eraser {
     /// Run `work` on its thread; what it tells, and how it ends, come back
     /// as events.
-    pub fn start(work: impl FnOnce(&mut dyn FnMut(Event)) -> Result<(), Stop> + Send + 'static) -> Result<Eraser> {
+    pub fn start(
+        work: impl FnOnce(&mut dyn FnMut(Event)) -> Result<(), Stop> + Send + 'static,
+    ) -> Result<Eraser> {
         let worker = Worker::start("eraser", move |teller| {
             let mut tell = |event: Event| {
                 teller.tell(event);
@@ -1030,7 +1298,8 @@ mod tests {
     /// on the data partition, and encrypted under no key of its own, so a
     /// folder in it takes a key the way each user's own folder there does.
     fn scratch(test: &str) -> PathBuf {
-        let at = Path::new(data::SHARED_STORAGE).join(format!("skyward-wipe-{test}-{}", std::process::id()));
+        let at = Path::new(data::SHARED_STORAGE)
+            .join(format!("skyward-wipe-{test}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&at);
         fs::create_dir_all(&at).unwrap();
         at
@@ -1045,8 +1314,15 @@ mod tests {
         policy[..4].copy_from_slice(&[2, 1, 4, 2]);
         policy[8..].copy_from_slice(key);
         let dir = fs::File::open(folder).unwrap();
-        let set = unsafe { libc::ioctl(dir.as_raw_fd(), SET_POLICY as libc::Ioctl, policy.as_ptr()) };
-        assert_eq!(set, 0, "encrypt {}: {}", folder.display(), std::io::Error::last_os_error());
+        let set =
+            unsafe { libc::ioctl(dir.as_raw_fd(), SET_POLICY as libc::Ioctl, policy.as_ptr()) };
+        assert_eq!(
+            set,
+            0,
+            "encrypt {}: {}",
+            folder.display(),
+            std::io::Error::last_os_error()
+        );
     }
 
     /// Take the key the kernel names `key` out of the filesystem `folder` is
@@ -1058,15 +1334,24 @@ mod tests {
         arg[..4].copy_from_slice(&BY_IDENTIFIER.to_ne_bytes());
         arg[8..8 + NAME_BYTES].copy_from_slice(key);
         let dir = fs::File::open(folder).unwrap();
-        let removed = unsafe { libc::ioctl(dir.as_raw_fd(), REMOVE_KEY as libc::Ioctl, arg.as_mut_ptr()) };
-        assert_eq!(removed, 0, "remove the key: {}", std::io::Error::last_os_error());
+        let removed =
+            unsafe { libc::ioctl(dir.as_raw_fd(), REMOVE_KEY as libc::Ioctl, arg.as_mut_ptr()) };
+        assert_eq!(
+            removed,
+            0,
+            "remove the key: {}",
+            std::io::Error::last_os_error()
+        );
         assert_eq!(&arg[40..44], &[0; 4], "no file kept the key in use");
     }
 
     #[test]
     fn on_the_phone_what_a_user_keeps_under_a_key_that_is_gone_is_deleted_by_the_names_it_shows() {
         let root = scratch("locked");
-        assert!(contents(&root.join("absent")).unwrap().is_empty(), "a folder that is not there holds nothing");
+        assert!(
+            contents(&root.join("absent")).unwrap().is_empty(),
+            "a folder that is not there holds nothing"
+        );
         let locked = root.join("locked");
         fs::create_dir(&locked).unwrap();
         let raw: Vec<u8> = (0..64u8).map(|b| b ^ std::process::id() as u8).collect();
@@ -1078,7 +1363,12 @@ mod tests {
         remove_key(&root, &key);
         let entries = contents(&locked).unwrap();
         assert_eq!(entries.len(), 2);
-        assert!(!entries.iter().any(|e| e.ends_with("note.txt") || e.ends_with("DCIM")), "without the key the names do not read: {entries:?}");
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.ends_with("note.txt") || e.ends_with("DCIM")),
+            "without the key the names do not read: {entries:?}"
+        );
         let mut told = Vec::new();
         clear(&entries, &mut |e| {
             if let Event::Progress(done, total) = e {
@@ -1086,8 +1376,15 @@ mod tests {
             }
         })
         .unwrap();
-        assert!(contents(&locked).unwrap().is_empty(), "all of it is gone, the folder staying");
-        assert_eq!(told.last(), Some(&(4, 4)), "the folder, the one in it, and two files");
+        assert!(
+            contents(&locked).unwrap().is_empty(),
+            "all of it is gone, the folder staying"
+        );
+        assert_eq!(
+            told.last(),
+            Some(&(4, 4)),
+            "the folder, the one in it, and two files"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1105,7 +1402,13 @@ mod tests {
         for user in [0, 10] {
             let app = users.apps(user).join("com.example.notes");
             let early = users.apps_early(user).join("com.example.notes");
-            for folder in [app.join("cache/thumbnails"), app.join("code_cache"), app.join("databases"), early.join("cache"), early.join("files")] {
+            for folder in [
+                app.join("cache/thumbnails"),
+                app.join("code_cache"),
+                app.join("databases"),
+                early.join("cache"),
+                early.join("files"),
+            ] {
                 fs::create_dir_all(folder).unwrap();
             }
             fs::write(app.join("databases/notes.db"), b"notes").unwrap();
@@ -1117,14 +1420,35 @@ mod tests {
             fs::create_dir_all(shared.join("cache")).unwrap();
             fs::write(shared.join("cache/download.part"), b"part").unwrap();
             fs::write(shared.join("export.txt"), b"exported").unwrap();
-            fs::create_dir_all(users.storage(user).join("Android/media/com.example.notes")).unwrap();
-            fs::write(users.storage(user).join("Android/media/com.example.notes/voice.m4a"), b"voice").unwrap();
+            fs::create_dir_all(users.storage(user).join("Android/media/com.example.notes"))
+                .unwrap();
+            fs::write(
+                users
+                    .storage(user)
+                    .join("Android/media/com.example.notes/voice.m4a"),
+                b"voice",
+            )
+            .unwrap();
             fs::create_dir_all(users.storage(user).join("DCIM")).unwrap();
             fs::write(users.storage(user).join("DCIM/photo.jpg"), b"photo").unwrap();
-            for (name, inode) in CACHE_INODES.iter().zip([app.join("cache"), app.join("code_cache")]) {
+            for (name, inode) in CACHE_INODES
+                .iter()
+                .zip([app.join("cache"), app.join("code_cache")])
+            {
                 let ino = fs::metadata(inode).unwrap().ino().to_ne_bytes();
                 let (path, name) = (path_cstr(&app).unwrap(), cstr(name));
-                assert_eq!(unsafe { libc::lsetxattr(path.as_ptr(), name.as_ptr(), ino.as_ptr().cast(), ino.len(), 0) }, 0);
+                assert_eq!(
+                    unsafe {
+                        libc::lsetxattr(
+                            path.as_ptr(),
+                            name.as_ptr(),
+                            ino.as_ptr().cast(),
+                            ino.len(),
+                            0,
+                        )
+                    },
+                    0
+                );
             }
         }
         users
@@ -1137,16 +1461,33 @@ mod tests {
         let root = scratch("caches");
         let users = users_at(&root);
         assert_eq!(users.list().unwrap(), [0, 10]);
-        assert_eq!(users.apps(0), root.join("data"), "the owner's apps are where the system has always kept them");
+        assert_eq!(
+            users.apps(0),
+            root.join("data"),
+            "the owner's apps are where the system has always kept them"
+        );
         clear(&users.app_caches().unwrap(), &mut quiet).unwrap();
         for user in [0, 10] {
             let app = users.apps(user).join("com.example.notes");
             let early = users.apps_early(user).join("com.example.notes");
             let shared = users.storage(user).join("Android/data/com.example.notes");
-            for emptied in [app.join("cache"), app.join("code_cache"), early.join("cache"), shared.join("cache")] {
-                assert!(contents(&emptied).unwrap().is_empty(), "{} is emptied", emptied.display());
+            for emptied in [
+                app.join("cache"),
+                app.join("code_cache"),
+                early.join("cache"),
+                shared.join("cache"),
+            ] {
+                assert!(
+                    contents(&emptied).unwrap().is_empty(),
+                    "{} is emptied",
+                    emptied.display()
+                );
             }
-            for kept in [app.join("databases/notes.db"), early.join("files/alarm"), shared.join("export.txt")] {
+            for kept in [
+                app.join("databases/notes.db"),
+                early.join("files/alarm"),
+                shared.join("export.txt"),
+            ] {
                 assert!(kept.exists(), "{} stays", kept.display());
             }
         }
@@ -1169,14 +1510,31 @@ mod tests {
                 storage.join("Android/data/com.example.notes"),
                 storage.join("Android/media/com.example.notes"),
             ] {
-                assert!(emptied.is_dir() && contents(&emptied).unwrap().is_empty(), "{} is emptied and stays", emptied.display());
+                assert!(
+                    emptied.is_dir() && contents(&emptied).unwrap().is_empty(),
+                    "{} is emptied and stays",
+                    emptied.display()
+                );
             }
-            assert!(storage.join("DCIM/photo.jpg").exists(), "the user's own files stay");
+            assert!(
+                storage.join("DCIM/photo.jpg").exists(),
+                "the user's own files stay"
+            );
             for name in CACHE_INODES {
                 let (path, name) = (path_cstr(&app).unwrap(), cstr(name));
                 let mut buf = [0u8; 8];
-                let read = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-                assert_eq!(read, -1, "the note of a cache folder that went goes with it");
+                let read = unsafe {
+                    libc::lgetxattr(
+                        path.as_ptr(),
+                        name.as_ptr(),
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
+                    )
+                };
+                assert_eq!(
+                    read, -1,
+                    "the note of a cache folder that went goes with it"
+                );
             }
         }
         fs::remove_dir_all(&root).unwrap();
@@ -1189,13 +1547,22 @@ mod tests {
         let other = users.apps(10);
         fs::remove_dir_all(&other).unwrap();
         fs::create_dir(&other).unwrap();
-        let raw: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(3) ^ std::process::id() as u8).collect();
+        let raw: Vec<u8> = (0..64u8)
+            .map(|b| b.wrapping_mul(3) ^ std::process::id() as u8)
+            .collect();
         let key: [u8; NAME_BYTES] = fscrypt::add_key(&root, &raw, false, fscrypt::FileEncryptionMode::V2, None).unwrap().try_into().expect("16-byte v2 identifier");
         encrypt(&other, &key);
         fs::create_dir(other.join("com.example.notes")).unwrap();
-        assert!(users.locked().unwrap().is_empty(), "with the key in, every user reads");
+        assert!(
+            users.locked().unwrap().is_empty(),
+            "with the key in, every user reads"
+        );
         remove_key(&root, &key);
-        assert_eq!(users.locked().unwrap(), [10], "the owner's folder is not encrypted here; user 10's key is out");
+        assert_eq!(
+            users.locked().unwrap(),
+            [10],
+            "the owner's folder is not encrypted here; user 10's key is out"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1227,9 +1594,20 @@ mod tests {
     fn cache_with_logs(test: &str) -> Cache {
         let root = scratch(test);
         let image = root.join("cache.img");
-        fs::File::create(&image).unwrap().set_len(128 << 20).unwrap();
-        let out = std::process::Command::new("/system/bin/losetup").args(["-f", "--show"]).arg(&image).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        fs::File::create(&image)
+            .unwrap()
+            .set_len(128 << 20)
+            .unwrap();
+        let out = std::process::Command::new("/system/bin/losetup")
+            .args(["-f", "--show"])
+            .arg(&image)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let device = String::from_utf8(out.stdout).unwrap().trim().to_string();
         let held = fs::File::open(&device).unwrap();
         erase::make(Path::new(&device), "ext4", &[], false).unwrap();
@@ -1256,7 +1634,13 @@ mod tests {
         fs::write(at.join("stray"), b"cached").unwrap();
         let labelled = label(&logs.join("last_log.1")).unwrap();
         mount::umount(&at).unwrap();
-        Cache { root, device, entry, held, labelled }
+        Cache {
+            root,
+            device,
+            entry,
+            held,
+            labelled,
+        }
     }
 
     impl Cache {
@@ -1265,21 +1649,46 @@ mod tests {
         fn holds_the_logs_alone(self, filesystem: &str) {
             let at = PathBuf::from(&self.entry.mount_point);
             let logs = at.join(CACHE_LOGS);
-            assert_eq!(skyward_block::probe::filesystem(Path::new(&self.device)).unwrap().as_deref(), Some(filesystem));
+            assert_eq!(
+                skyward_block::probe::filesystem(Path::new(&self.device))
+                    .unwrap()
+                    .as_deref(),
+                Some(filesystem)
+            );
             mount::mount(Path::new(&self.device), &at, filesystem, &[]).unwrap();
             assert!(!at.join("stray").exists(), "the rest is gone");
             assert!(!logs.join("command").exists(), "only the logs are kept");
-            assert_eq!(fs::read(logs.join("last_kmsg")).unwrap().len(), LOG_KEPT, "each up to the most kept");
-            assert_eq!(fs::read(logs.join("last_log.1")).unwrap(), b"an earlier log");
+            assert_eq!(
+                fs::read(logs.join("last_kmsg")).unwrap().len(),
+                LOG_KEPT,
+                "each up to the most kept"
+            );
+            assert_eq!(
+                fs::read(logs.join("last_log.1")).unwrap(),
+                b"an earlier log"
+            );
             assert_eq!(fs::read(logs.join("log")).unwrap(), b"this one");
             let earlier = fs::metadata(logs.join("last_log.1")).unwrap();
-            assert_eq!((earlier.uid(), earlier.gid(), earlier.mode() & 0o7777), (1000, 2001, 0o640));
+            assert_eq!(
+                (earlier.uid(), earlier.gid(), earlier.mode() & 0o7777),
+                (1000, 2001, 0o640)
+            );
             let folder = fs::metadata(&logs).unwrap();
-            assert_eq!((folder.uid(), folder.gid(), folder.mode() & 0o7777), (1000, 2001, 0o770));
-            assert_eq!(label(&logs.join("last_log.1")).unwrap(), self.labelled, "with the label it had");
+            assert_eq!(
+                (folder.uid(), folder.gid(), folder.mode() & 0o7777),
+                (1000, 2001, 0o770)
+            );
+            assert_eq!(
+                label(&logs.join("last_log.1")).unwrap(),
+                self.labelled,
+                "with the label it had"
+            );
             mount::umount(&at).unwrap();
             drop(self.held);
-            let detached = std::process::Command::new("/system/bin/losetup").args(["-d", &self.device]).status().unwrap();
+            let detached = std::process::Command::new("/system/bin/losetup")
+                .args(["-d", &self.device])
+                .status()
+                .unwrap();
             assert!(detached.success(), "let {} go", self.device);
             fs::remove_dir_all(&self.root).unwrap();
         }

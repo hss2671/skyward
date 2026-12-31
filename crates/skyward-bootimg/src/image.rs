@@ -70,6 +70,20 @@ impl BootImage {
         BootImage::parse(&bytes).with_context(|| format!("read {}", path.display()))
     }
 
+
+    /// Copy only the OS version and security-patch word from another boot image.
+    /// Kernel, ramdisk, command line and all other target header fields remain unchanged.
+    pub fn copy_os_version_patch_from(&mut self, source: &Self) {
+        let version_patch = match &source.header {
+            Header::V0(h) => h.osversionpatch,
+            Header::V3(h) => h.osversionpatch,
+        };
+        match &mut self.header {
+            Header::V0(h) => h.osversionpatch = version_patch,
+            Header::V3(h) => h.osversionpatch = version_patch,
+        }
+    }
+
     /// The image `bytes` hold, as a partition holds it: the image, then
     /// whatever fills the partition after it. Version 0 to 2 headers carry
     /// the kernel and ramdisk beside each other; version 3 and 4 hold the

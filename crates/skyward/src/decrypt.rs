@@ -15,6 +15,47 @@ use std::io::ErrorKind;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
+/// The phone's key service: AIDL KeyMint where the vendor publishes it,
+/// and the older HIDL Keymaster 4 the Android 11-generation vendors use.
+pub enum Keys<'a> {
+    KeyMint(KeyMint<'a>),
+    Keymaster4(Keymaster4<'a>),
+}
+
+fn open_keys<'a>(binder: &'a Binder, hardware: &'a Binder) -> Result<Keys<'a>> {
+    match KeyMint::open(binder) {
+        Ok(service) => Ok(Keys::KeyMint(service)),
+        Err(keymint) => match Keymaster4::open(hardware) {
+            Ok(service) => Ok(Keys::Keymaster4(service)),
+            Err(keymaster) => Err(keymint.context(format!("no AIDL KeyMint; HIDL Keymaster 4: {keymaster:#}"))),
+        },
+    }
+}
+
+impl skyward_crypto::keystore::Decryptor for Keys<'_> {
+    fn gcm_decrypt(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
+            Keys::Keymaster4(service) => <Keymaster4 as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
+        }
+    }
+}
+
+impl KeyService for Keys<'_> {
+    fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as KeyService>::ephemeral_storage_key(service, key),
+            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::ephemeral_storage_key(service, key),
+        }
+    }
+    fn decrypt_with_token(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], token: Option<&skyward_crypto::token::Token>) -> Result<Vec<u8>> {
+        match self {
+            Keys::KeyMint(service) => <KeyMint as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
+            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
+        }
+    }
+}
+
 pub enum Job {
     /// Open the partition as far as it opens with nothing a user knows.
     Open,
@@ -84,9 +125,15 @@ impl Decryptor {
     }
 }
 
-/// Do `work` with the phone's key service, reached afresh for it, and say
-/// why it failed in words for the page.
-pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, String> {
+/// Open the own files of `user` with `credential`, what they entered at
+/// their screen lock, with the phone's key service reached afresh for it;
+/// give the users of `closed` whose own files are still closed, or why
+/// those of `user` did not open.
+pub(crate) fn unlock(
+    closed: &[Closed],
+    user: u32,
+    credential: &[u8],
+) -> Result<Vec<Closed>, NotOpened> {
     let done = (|| {
         let cfg = skyward_config::DeviceConfig::load("/skyward/device.toml")?;
         if cfg.recovery.uses_legacy_fbe() {
@@ -95,7 +142,7 @@ pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, S
         let binder = Binder::open()?;
         let hardware = Binder::hardware()?;
         let service = open_keys(&binder, &hardware)?;
-        work(&service)
+        data::unlock(&service, closed, user, credential)
     })();
     done.map_err(|e| match Refused::told_by(&e) {
         Some(how) => NotOpened::Refused {
@@ -106,55 +153,59 @@ pub fn with_key_service<T>(work: impl FnOnce(&Keys) -> Result<T>) -> Result<T, S
     })
 }
 
-/// The phone's key service: AIDL KeyMint where the vendor publishes it,
-/// and the older HIDL Keymaster 4 the Android 11-generation vendors use.
-pub enum Keys<'a> {
-    KeyMint(KeyMint<'a>),
-    Keymaster4(Keymaster4<'a>),
+/// Milliseconds on the clock that goes on while the phone sleeps, as the
+/// clocks of its secure hardware do.
+pub fn boottime_ms() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    assert_eq!(rc, 0, "read the clock that goes on while the phone sleeps");
+    ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
 }
 
-fn open_keys<'a>(binder: &'a Binder, hardware: &'a Binder) -> Result<Keys<'a>> {
-    match KeyMint::open(binder) {
-        Ok(service) => Ok(Keys::KeyMint(service)),
-        Err(keymint) => match Keymaster4::open(hardware) {
-            Ok(service) => Ok(Keys::Keymaster4(service)),
-            Err(keymaster) => Err(keymint.context(format!("no AIDL KeyMint; HIDL Keymaster 4: {keymaster:#}"))),
-        },
-    }
+/// Where the recovery service keeps when the phone's secure hardware next
+/// takes a try at a user's screen lock: a file named after each user it
+/// holds off, holding the time on [`boottime_ms`]'s clock. The hardware
+/// tells how long it holds off only as it answers a try, and asking again
+/// would be another try, so what it told is kept here, where a recovery
+/// service started again finds it for as long as the phone stays on.
+const HELD_OFF: &str = "/skyward/run/held-off";
+
+fn held_off_file(user: u32) -> PathBuf {
+    Path::new(HELD_OFF).join(user.to_string())
 }
 
-impl skyward_crypto::keystore::Decryptor for Keys<'_> {
-    fn gcm_decrypt(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<u8>> {
-        match self {
-            Keys::KeyMint(service) => <KeyMint as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
-            Keys::Keymaster4(service) => <Keymaster4 as skyward_crypto::keystore::Decryptor>::gcm_decrypt(service, blob, app_id, nonce, body),
-        }
-    }
+/// Keep that the secure hardware takes no try at the screen lock of
+/// `user` until `until` on [`boottime_ms`]'s clock.
+pub fn hold_off(user: u32, until: u64) -> Result<()> {
+    fs::create_dir_all(HELD_OFF).with_context(|| format!("make {HELD_OFF}"))?;
+    // Written beside the file and moved over it whole, so a recovery
+    // service ended meanwhile leaves no file cut short.
+    let (file, writing) = (
+        held_off_file(user),
+        held_off_file(user).with_extension("new"),
+    );
+    fs::write(&writing, until.to_string())
+        .with_context(|| format!("write {}", writing.display()))?;
+    fs::rename(&writing, &file)
+        .with_context(|| format!("move {} over {}", writing.display(), file.display()))
 }
 
-impl KeyService for Keys<'_> {
-    fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
-        match self {
-            Keys::KeyMint(service) => <KeyMint as KeyService>::ephemeral_storage_key(service, key),
-            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::ephemeral_storage_key(service, key),
-        }
-    }
-    fn decrypt_with_token(&self, blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], token: Option<&skyward_crypto::token::Token>) -> Result<Vec<u8>> {
-        match self {
-            Keys::KeyMint(service) => <KeyMint as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
-            Keys::Keymaster4(service) => <Keymaster4 as KeyService>::decrypt_with_token(service, blob, app_id, nonce, body, token),
-        }
-    }
-}
-
-/// Dispatch credential unlock through the same configured HAL as opening.
-/// Modern devices retain their existing KeyMint and profile-unlock path.
-pub fn unlock_data(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, String> {
-    let config = skyward_config::DeviceConfig::load("/skyward/device.toml").map_err(|e| format!("{e:#}"))?;
-    if config.recovery.uses_legacy_fbe() {
-        return data::unlock_legacy(closed, user, credential).map_err(|e| format!("{e:#}"));
-    }
-    with_key_service(|service| data::unlock(service, closed, user, credential))
+/// How many milliseconds the secure hardware still holds off tries at the
+/// screen lock of `user`, as far as it told; none once it takes them.
+pub fn held_off(user: u32) -> Result<Option<u64>> {
+    let file = held_off_file(user);
+    let kept = match fs::read_to_string(&file) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+    };
+    let until: u64 = kept
+        .parse()
+        .with_context(|| format!("{} holds {kept:?}, which is no time", file.display()))?;
+    Ok(until.checked_sub(boottime_ms()).filter(|left| *left > 0))
 }
 
 /// Plain legacy data needs no AIDL service. Preserve both failure reasons

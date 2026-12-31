@@ -39,12 +39,14 @@ impl Control {
     }
 
     #[cfg(feature = "wifi")]
+    #[allow(dead_code)]
     pub fn with_pid<T>(&self, inspect: impl FnOnce(u32) -> T) -> Option<T> {
         let state = self.state.lock().expect("service control poisoned");
         state.pid.map(inspect)
     }
 
     /// The process the service is running as, if it has one now.
+    #[allow(dead_code)]
     pub fn pid(&self) -> Option<u32> {
         self.state.lock().expect("service control poisoned").pid
     }

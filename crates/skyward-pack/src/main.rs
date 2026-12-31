@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
 use skyward_config::ramdisk as paths;
@@ -90,10 +90,6 @@ enum Cmd {
         /// AVB footer; legacy v0-v2 images may have no footer.
         #[arg(long)]
         stock: PathBuf,
-        /// A kernel to keep in the image instead of the stock one, an
-        /// uncompressed arm64 `Image`; the header and ramdisk stay.
-        #[arg(long)]
-        kernel: Option<PathBuf>,
         /// Actual recovery partition capacity in bytes, when known from
         /// the device. Checks that legacy output fits; never inferred from
         /// the size of a signed input file.
@@ -314,7 +310,78 @@ fn main() -> Result<()> {
             }
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, kernel, partition_size: capacity, binary, system_init, ntfs3g, awk, shell, adbd, adb_key, config, font, mono, mono_license, out } => {
+        Cmd::JasonWlanBase {
+            stock,
+            kernel_payload,
+            tools,
+            modules,
+            compact_module,
+            out,
+        } => {
+            ensure!(!out.exists(), "{} already exists", out.display());
+            let mut img = BootImage::read(&stock)?;
+            ensure!(
+                matches!(&img.header, abootimg_oxide::Header::V0(_))
+                    && partition_size(&stock).is_err(),
+                "expected a legacy Note 3 recovery base without an image footer"
+            );
+            let payload = std::fs::read(&kernel_payload)
+                .with_context(|| format!("read {}", kernel_payload.display()))?;
+            ensure!(
+                img.kernel == payload,
+                "the base kernel differs from the module's build"
+            );
+            let format = Format::of(&img.ramdisk)?;
+            let mut rd = Ramdisk::decode(&img.ramdisk)?;
+            ensure!(
+                rd.find(paths::CONFIG).is_none(),
+                "use the stock recovery base before adding Skyward"
+            );
+            install_jason_wlan_tools(&mut rd, Some(&tools))?;
+            if let Some(module) = compact_module {
+                let data = std::fs::read(&module)
+                    .with_context(|| format!("read {}", module.display()))?;
+                rd.add(JASON_COMPACT_WLAN, 0o644, data)?;
+            } else if let Some(modules) = modules {
+                install_ramdisk_modules(&mut rd, &modules)?;
+                ensure!(
+                    rd.find("lib/modules/wlan.ko").is_some(),
+                    "the module directory lacks wlan.ko"
+                );
+            }
+            img.ramdisk = rd.encode_as(format)?;
+            let bytes = img.to_bytes()?;
+            ensure!(
+                bytes.len() <= 64 * 1024 * 1024,
+                "the Note 3 base exceeds the recovery partition"
+            );
+            write(&out, &img, &bytes)
+        }
+        Cmd::Recovery {
+            stock,
+            partition_size: capacity,
+            boot_header_source,
+            kernel,
+            binary,
+            system_init,
+            ramdisk_modules,
+            jason_wlan_tools,
+            jason_wlan_compact_module,
+            ntfs3g,
+            awk,
+            shell,
+            adbd,
+            adb_key,
+            config,
+            font,
+            mono,
+            mono_license,
+            check,
+            test_boot_out,
+            test_installed_version,
+            runtime_tmpfs,
+            out,
+        } => {
             let mut img = BootImage::read(&stock)?;
             let size = match partition_size(&stock) {
                 Ok(size) => Some(size),
@@ -346,9 +413,20 @@ fn main() -> Result<()> {
                 |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             let partition = cfg.stock.as_ref().map(|s| s.partition.as_str()).unwrap_or("recovery").to_string();
-            if let Some(kernel) = &kernel {
-                img.kernel = read(kernel)?;
-                ensure!(!img.kernel.is_empty(), "{} holds an empty kernel", kernel.display());
+            if let Some(path) = boot_header_source.as_deref() {
+                let donor = BootImage::read(path)?;
+                img.copy_os_version_patch_from(&donor);
+                println!(
+                    "copied only OS version/security-patch metadata from {}",
+                    path.display()
+                );
+            }
+            let mut kernel_changed = false;
+            if let Some(path) = kernel.as_deref() {
+                let payload = read(&path.to_path_buf())?;
+                kernel_changed = img.kernel != payload;
+                img.kernel = payload;
+                println!("replaced recovery kernel payload from {}", path.display());
             }
             let format = match cfg.recovery.ramdisk_compression {
                 None => format,
@@ -515,12 +593,60 @@ fn main() -> Result<()> {
             }
             img.ramdisk = rd.encode_as(format)?;
             let bytes = img.to_bytes()?;
-            let bytes = match size.filter(|_| !cfg.recovery.no_avb) {
-                Some(size) => avb::footed(&bytes, &partition, size, &Sha256::digest(&bytes))?,
-                None => {
-                    println!("image: output is unsigned, without an AVB footer");
-                    bytes
-                }
+            if check {
+                // Reserve avbtool's maximum 64 KiB vbmeta and 4 KiB footer area
+                // for an AVB partition. This stage does not create a footer.
+                let reserved = if size.is_some() { 68 * 1024 } else { 0 };
+                let capacity = capacity
+                    .or(size)
+                    .context("--check needs a known recovery partition size")?;
+                let available = capacity
+                    .checked_sub(reserved)
+                    .context("recovery partition is too small for AVB metadata")?;
+                ensure!(
+                    bytes.len() <= available,
+                    "rebuilt recovery is {} bytes; only {available} bytes are available before signing",
+                    bytes.len()
+                );
+                println!(
+                    "preflight: {} byte payload, {available} bytes available before signing; stock properties retained",
+                    bytes.len()
+                );
+                println!("payload SHA-256: {:x}", Sha256::digest(&bytes));
+                return Ok(());
+            }
+            if let Some(path) = test_boot_out {
+                ensure!(
+                    matches!(&img.header, abootimg_oxide::Header::V0(_)),
+                    "--test-boot-out supports only legacy boot headers (v0–v2)"
+                );
+                let capacity = capacity
+                    .or(size)
+                    .context("--test-boot-out needs a known recovery partition size")?;
+                ensure!(
+                    bytes.len() <= capacity,
+                    "temporary boot payload is {} bytes, exceeding the {capacity}-byte partition",
+                    bytes.len()
+                );
+                return write(&path, &img, &bytes);
+            }
+            let bytes = if let Some(size) = size.filter(|_| !cfg.recovery.no_avb) {
+                let rollback_index =
+                    avb::stock_rollback_index(&read(&stock)?).with_context(|| {
+                        format!(
+                            "{} has no vbmeta image the rollback index is read of",
+                            stock.display()
+                        )
+                    })?;
+                avb::footed(
+                    &bytes,
+                    &partition,
+                    size,
+                    &Sha256::digest(&bytes),
+                    rollback_index,
+                )?
+            } else {
+                bytes
             };
             if let Some(capacity) = capacity {
                 ensure!(
@@ -533,7 +659,9 @@ fn main() -> Result<()> {
         }
         Cmd::Stock { config, out } => {
             let cfg = skyward_config::DeviceConfig::load(&config)?;
-            let stock = cfg.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            let stock = cfg
+                .stock
+                .with_context(|| format!("{} names no stock build", config.display()))?;
             println!("version={}\nrecovery={}\npartition={}", stock.version, stock.recovery, stock.partition);
             if let Some(package) = &stock.package {
                 println!("package={package}");
@@ -549,10 +677,24 @@ fn main() -> Result<()> {
                 None => Ok(()),
             }
         }
-        Cmd::Described { config, partitions, out } => {
-            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
-            let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
-            let package = stock.package.as_deref().with_context(|| format!("{} serves its stock image on its own, not in a package", config.display()))?;
+        Cmd::Described {
+            config,
+            partitions,
+            out,
+        } => {
+            let stock = skyward_config::DeviceConfig::load(&config)?
+                .stock
+                .with_context(|| format!("{} names no stock build", config.display()))?;
+            let partitions = if partitions.is_empty() {
+                skyward_programs::phone::PARTITIONS
+                    .map(str::to_string)
+                    .to_vec()
+            } else {
+                partitions
+            };
+            let package = stock.package.as_deref().with_context(|| {
+                format!("{} serves its stock image on its own, not in a package", config.display())
+            })?;
             described::take(package, &partitions, &out)
         }
     }
@@ -569,14 +711,24 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
             stock.image.as_deref().unwrap_or_default()
         );
     };
-    let package = package.as_str();
     let partition = stock.partition.as_str();
-    let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
     // Taken out beside where it goes, so it is moved there whole.
-    let work = tempfile::Builder::new().prefix(".stock").tempdir_in(parent).with_context(|| format!("make a folder in {}", parent.display()))?;
-    let payload = unpayload::Payload::open_url(package).with_context(|| format!("open {package}"))?;
-    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions: vec![partition.into()], ..Default::default() };
+    let work = tempfile::Builder::new()
+        .prefix(".stock")
+        .tempdir_in(parent)
+        .with_context(|| format!("make a folder in {}", parent.display()))?;
+    let payload = unpayload::Payload::open_url(package)
+        .with_context(|| format!("open {package}"))?;
+    let options = unpayload::ExtractOptions {
+        output_dir: work.path().to_path_buf(),
+        partitions: vec![partition.into()],
+        ..Default::default()
+    };
     let report = |event: unpayload::Event<'_>| match event {
         unpayload::Event::Started { partitions } => {
             for (name, bytes) in partitions {
@@ -588,12 +740,31 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
         }
         unpayload::Event::Progress { .. } => {}
     };
-    let taken = payload.extract(&options, &report).with_context(|| format!("take {partition} out of {package}"))?;
-    let image = taken.iter().find(|i| i.partition == partition).with_context(|| format!("{package} holds no {partition} partition"))?;
-    let sum = hex::encode(image.sha256.as_deref().context("the package's own sum of the image was not checked")?);
-    ensure!(sum == stock.recovery, "the {partition} partition in {package} has the SHA-256 {sum}, where the configuration names {}", stock.recovery);
-    std::fs::rename(&image.path, out).with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
-    println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), image.size);
+    let taken = payload
+        .extract(&options, &report)
+        .with_context(|| format!("take {partition} out of {package}"))?;
+    let image = taken
+        .iter()
+        .find(|i| i.partition == partition)
+        .with_context(|| format!("{package} holds no {partition} partition"))?;
+    let sum = hex::encode(
+        image
+            .sha256
+            .as_deref()
+            .context("the package's own sum of the image was not checked")?,
+    );
+    ensure!(
+        sum == stock.recovery,
+        "the {partition} partition in {package} has the SHA-256 {sum}, where the configuration names {}",
+        stock.recovery
+    );
+    std::fs::rename(&image.path, out)
+        .with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
+    println!(
+        "wrote {} ({} bytes), its SHA-256 the one the configuration names",
+        out.display(),
+        image.size
+    );
     Ok(())
 }
 

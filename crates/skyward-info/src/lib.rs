@@ -358,8 +358,8 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
             .or_else(|| system.get("ro.vendor.build.security_patch"))
             .map(|s| s.parse())
             .transpose()?,
-        kernel: kernel_release()?,
-        storage: storage()?,
+        kernel: Some(kernel_release()?),
+        storage: Some(storage()?),
         battery,
         slot: skyward_vab::current_slot()?,
         snapshot: skyward_vab::snapshot_state()?,

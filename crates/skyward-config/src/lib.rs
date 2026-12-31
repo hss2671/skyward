@@ -2797,10 +2797,10 @@ codename = "sample"
                 .stock
                 .expect("a stock build to build on");
             assert_eq!(stock.version, version);
+            let package = stock.package.as_deref().expect("a package");
             assert!(
-                stock.package.ends_with(".zip") && stock.package.contains(&format!("/{version}/")),
-                "{}",
-                stock.package
+                package.ends_with(".zip") && package.contains(&format!("/{version}/")),
+                "{package}"
             );
         }
     }

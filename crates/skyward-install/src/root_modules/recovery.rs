@@ -242,13 +242,12 @@ impl Install {
                 command.env("KSU_VER", String::from_utf8_lossy(&output.stdout).trim());
             }
             let output = Command::new(&program).args(["debug", "version"]).output()?;
-            if output.status.success() {
-                if let Some(code) = String::from_utf8_lossy(&output.stdout)
+            if output.status.success()
+                && let Some(code) = String::from_utf8_lossy(&output.stdout)
                     .split_whitespace()
                     .find(|v| v.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    command.env("KSU_VER_CODE", code);
-                }
+            {
+                command.env("KSU_VER_CODE", code);
             }
             use std::os::unix::process::CommandExt;
             unsafe {

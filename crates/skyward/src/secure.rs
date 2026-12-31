@@ -261,6 +261,11 @@ pub fn prepare_hardware_directory(wanted: &[String], legacy_fde: bool) -> Result
     }
     fs::create_dir_all(RECOVERY_DESCRIPTIONS)
         .context("make recovery service description directory")?;
+    fs::set_permissions(
+        RECOVERY_DESCRIPTIONS,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .context("let the service directory read the phone's descriptions")?;
     let manifest_dir = Path::new(RECOVERY_MANIFEST)
         .parent()
         .expect("manifest directory");

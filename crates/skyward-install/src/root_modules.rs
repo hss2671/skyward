@@ -195,13 +195,13 @@ impl Store {
         } else {
             None
         };
-        if let Some(ap) = &ap {
-            if let Some(mode) = mode_at(ap, "update")? {
-                ensure!(
-                    mode & libc::S_IFMT == libc::S_IFREG,
-                    "APatch update marker is not a regular file"
-                );
-            }
+        if let Some(ap) = &ap
+            && let Some(mode) = mode_at(ap, "update")?
+        {
+            ensure!(
+                mode & libc::S_IFMT == libc::S_IFREG,
+                "APatch update marker is not a regular file"
+            );
         }
         // Check all marker types before changing either active or staged copy.
         for dir in &dirs {

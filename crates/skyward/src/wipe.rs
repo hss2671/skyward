@@ -416,13 +416,14 @@ impl Parts {
     /// user's files to be open, and until they are, nothing is erased. So
     /// does shared storage whose backups are to stay, which are told from
     /// the rest by their folder's name.
+    #[allow(clippy::redundant_closure)]
     pub fn carry_out(self, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
         let in_data = self.steps.iter().any(|&s| s != Step::Cache);
         if in_data
             && !mount::is_mount_point(Path::new(DATA))
                 .map_err(|e| Stop::Closed(format!("{e:#}")))?
         {
-            let opening = crate::decrypt::with_data_keys(data::open_without_credential)
+            let opening = crate::decrypt::with_data_keys(|keys| data::open_without_credential(keys))
                 .map_err(Stop::Closed)?;
             tell(Event::Opened(opening));
         }
@@ -544,11 +545,12 @@ impl Reset {
     /// the first file goes, misc is told to bring the phone back here
     /// until every part is through, so a reset cut off part way is gone on
     /// with, not started from by a system that finds half its files.
+    #[allow(clippy::redundant_closure)]
     pub fn carry_out(self, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
         let closed = |e: anyhow::Error| Stop::Closed(format!("{e:#}"));
         let root = Path::new(DATA);
         if !mount::is_mount_point(root).map_err(closed)? {
-            let opening = crate::decrypt::with_data_keys(data::open_without_credential)
+            let opening = crate::decrypt::with_data_keys(|keys| data::open_without_credential(keys))
                 .map_err(Stop::Closed)?;
             tell(Event::Opened(opening));
         }

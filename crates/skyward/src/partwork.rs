@@ -334,11 +334,12 @@ fn name(part: &Part) -> String {
 
 /// Do `work` with the device the partition's filesystem is reached through,
 /// nothing mounted from it.
+#[allow(clippy::redundant_closure)]
 fn reach<T>(part: &Part, work: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     match part {
         Part::Data => {
             crate::wipe::release_data()?;
-            let reached = crate::decrypt::with_data_keys(data::reach_unmounted)
+            let reached = crate::decrypt::with_data_keys(|keys| data::reach_unmounted(keys))
                 .map_err(anyhow::Error::msg)?;
             let done = work(&reached.device);
             reached.close()?;

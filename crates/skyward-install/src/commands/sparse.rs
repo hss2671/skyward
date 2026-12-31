@@ -247,7 +247,7 @@ impl<'a> Output<'a> {
                     } else {
                         let count = chunk.output_size.min(FILL_BUFFER as u64) as usize;
                         let mut fill = vec![0; count];
-                        for four in fill.chunks_exact_mut(4) {
+                        for four in fill.as_chunks_mut::<4>().0 {
                             four.copy_from_slice(&chunk.pattern);
                         }
                         write_repeated(self.output, &mut self.checksum, &fill, chunk.output_size)?;

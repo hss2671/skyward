@@ -52,6 +52,9 @@ pub mod ramdisk {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceConfig {
     pub device: Device,
+    /// Capabilities of the bootloader's verified boot on this phone.
+    #[serde(default)]
+    pub avb: Avb,
     /// Compatibility choices applied while packing the stock ramdisk.
     #[serde(default)]
     pub recovery: Recovery,
@@ -113,6 +116,27 @@ pub struct DeviceConfig {
     /// image's own: one built from the phone's kernel sources.
     #[serde(default)]
     pub kernel: Option<Kernel>,
+}
+
+/// Whether the phone's bootloader takes the vbmeta flags a recovery writes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Avb {
+    /// False where the bootloader checks vbmeta itself: a flag written here
+    /// leaves the phone at the bootloader instead of starting, so the flags
+    /// may only be restored to enabled.
+    #[serde(default = "default_true")]
+    pub writable: bool,
+    /// False where turning the bootloader's verification off leaves the
+    /// phone at the bootloader: dm-verity may still be turned off, which is
+    /// the flag a recovery writes to install over a verified system.
+    #[serde(default = "default_true")]
+    pub verification: bool,
+}
+
+impl Default for Avb {
+    fn default() -> Self {
+        Self { writable: true, verification: true }
+    }
 }
 
 /// Opt-in changes to the stock recovery runtime.

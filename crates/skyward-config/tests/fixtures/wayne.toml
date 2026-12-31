@@ -252,7 +252,6 @@ mode = 0o664
 [wlan]
 qcom_remote_storage = true
 qcom_remote_storage_zram = true
-jason_miui_pie = true
 modules = ["wlan"]
 writes = [{ path = "/sys/kernel/boot_adsp/boot", value = "1" }, { path = "/dev/wlan", value = "ON\u0000" }]
 firmware = [

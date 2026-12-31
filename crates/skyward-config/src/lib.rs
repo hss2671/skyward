@@ -3158,16 +3158,12 @@ codename = "sample"
         ] {
             assert!(DeviceConfig::parse(&bad).is_err());
         }
-        for text in [
-            include_str!("../tests/fixtures/diting.toml"),
-        ] {
-            assert!(
-                !DeviceConfig::parse(text)
-                    .unwrap()
-                    .wlan
-                    .is_some_and(|w| w.qcom_remote_storage)
-            );
-        }
+        assert!(
+            !DeviceConfig::parse(include_str!("../tests/fixtures/diting.toml"))
+                .unwrap()
+                .wlan
+                .is_some_and(|w| w.qcom_remote_storage)
+        );
         // The Note 3 and Mi 6X Wi-Fi configurations opt in, and parsing them
         // holds the complete ordered SDM660 remote storage stack in place.
         for (text, codename) in [

@@ -214,6 +214,14 @@ extras = "wait"
 # previously verified system/vendor. Do not run these paths on MIUI 12.
 [[service]]
 when = { property = "ro.build.version.sdk", value = "35" }
+path = "/system/bin/sh"
+args = ["-c", "test -c /dev/mmcblk0rpmb && { test -e /dev/block/mmcblk0rpmb || ln -s /dev/mmcblk0rpmb /dev/block/mmcblk0rpmb; }"]
+oneshot = true
+user = "root"
+groups = ["root"]
+
+[[service]]
+when = { property = "ro.build.version.sdk", value = "35" }
 path = "/system_root/system/system_ext/bin/hwservicemanager"
 loader = "/apex/com.android.runtime/bin/linker64"
 libraries = ["/apex/com.android.runtime/lib64/bionic", "/system_root/system/lib64", "/system_root/system/system_ext/lib64"]

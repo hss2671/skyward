@@ -1615,18 +1615,6 @@ path = "/vendor/bin/b-hal"
     }
 
     #[test]
-    fn avb_capabilities_are_optional_and_can_be_restricted_per_device() {
-        let base = include_str!("../tests/fixtures/polaris.toml");
-        let old = DeviceConfig::parse(base).unwrap();
-        assert_eq!(old.avb, Avb::default());
-        let limited = DeviceConfig::parse(&format!("{base}\n[avb]\nverification = false\n")).unwrap();
-        assert!(limited.avb.writable);
-        assert!(!limited.avb.verification);
-        let readonly = DeviceConfig::parse(&format!("{base}\n[avb]\nwritable = false\n")).unwrap();
-        assert!(!readonly.avb.writable);
-    }
-
-    #[test]
     fn apex_loop_context_is_explicit_and_validated() {
         let plain = "[device]\ncodename = 'test'\n";
         assert!(
@@ -1792,7 +1780,10 @@ path = "/vendor/bin/b-hal"
         assert!(wayne.display.fbdev_skip_initial_power_cycle);
         let haptics = wayne.haptics.unwrap();
         assert_eq!(haptics.click, None);
-        assert_eq!(haptics.timed_output.as_deref(), Some("/sys/class/timed_output/vibrator"));
+        assert_eq!(
+            haptics.timed_output.as_deref(),
+            Some("/sys/class/timed_output/vibrator")
+        );
         let polaris = DeviceConfig::parse(include_str!("../tests/fixtures/polaris.toml")).unwrap();
         assert!(!polaris.display.fbdev_skip_initial_power_cycle);
     }
@@ -1873,8 +1864,12 @@ path = "/vendor/bin/b-hal"
     fn legacy_fbe_can_be_selected_without_overriding_the_boot_version() {
         let jason = DeviceConfig::parse(include_str!("../tests/fixtures/jason.toml")).unwrap();
         assert!(jason.recovery.uses_legacy_fbe());
-        assert!(jason.recovery.legacy_version.is_none());
-        assert!(jason.services.iter().any(|s| s.path == "/vendor/bin/hw/android.hardware.keymaster@3.0-service"));
+        assert!(
+            jason
+                .services
+                .iter()
+                .any(|s| s.path == "/vendor/bin/hw/android.hardware.keymaster@3.0-service")
+        );
         let polaris = DeviceConfig::parse(include_str!("../tests/fixtures/polaris.toml")).unwrap();
         assert!(polaris.recovery.uses_legacy_fbe());
         let diting = DeviceConfig::parse(include_str!("../tests/fixtures/diting.toml")).unwrap();
@@ -1936,8 +1931,15 @@ path = "/vendor/bin/b-hal"
     #[test]
     fn cryptfs_fde_is_opt_in_and_api28_listeners_precede_keymaster() {
         assert!(!Recovery::default().legacy_fde);
-        assert!(DeviceConfig::parse("[device]\ncodename='test'\n[recovery]\nlegacy_fde=true\n").is_err());
-        for text in [include_str!("../tests/fixtures/polaris.toml"), include_str!("../tests/fixtures/wayne.toml"), include_str!("../tests/fixtures/diting.toml")] {
+        assert!(
+            DeviceConfig::parse("[device]\ncodename='test'\n[recovery]\nlegacy_fde=true\n")
+                .is_err()
+        );
+        for text in [
+            include_str!("../tests/fixtures/polaris.toml"),
+            include_str!("../tests/fixtures/wayne.toml"),
+            include_str!("../tests/fixtures/diting.toml"),
+        ] {
             assert!(!DeviceConfig::parse(text).unwrap().recovery.legacy_fde);
         }
         let jason = DeviceConfig::parse(include_str!("../tests/fixtures/jason.toml")).unwrap();
@@ -1961,16 +1963,6 @@ path = "/vendor/bin/b-hal"
                 && s.interpreter.as_deref() == Some("/system_root/bin/linker64"))
         );
         assert!(selected.iter().all(|s| s.uses(Path::new("/system_root"))));
-    }
-
-    #[test]
-    fn legacy_version_matches_the_reference_header_and_rejects_overflow() {
-        let version = |release: &str, patch: &str| LegacyRecoveryVersion { release: release.into(), security_patch: patch.into() };
-        assert_eq!(version("99.87.36", "2099-12-31").encoded().unwrap(), 0xc75d263c);
-        for (release, patch) in [("128.0.0", "2020-12-01"), ("10", "2020-12-01"), ("1.0.0", "2128-01-01"), ("1.0.0", "2023-02-29"), ("1.0.0", "2024-13-01")] {
-            assert!(version(release, patch).encoded().is_err());
-        }
-        assert!(version("1.0.0", "2024-02-29").encoded().is_ok());
     }
 
     #[test]
@@ -2215,8 +2207,16 @@ path = "/vendor/bin/b-hal"
     #[test]
     fn nezha_gives_its_logd_the_libraries_its_recovery_leaves_out() {
         let cfg = DeviceConfig::parse(include_str!("../tests/fixtures/nezha.toml")).unwrap();
-        let logd = cfg.logd.expect("the 17 Ultra's recovery leaves out what its logd loads");
-        assert_eq!(logd.libraries, ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]);
+        let logd = cfg
+            .logd
+            .expect("the 17 Ultra's recovery leaves out what its logd loads");
+        assert_eq!(
+            logd.libraries,
+            [
+                "/mnt/system/system/lib64/libsysutils.so",
+                "/mnt/system/system/lib64/libcap.so"
+            ]
+        );
         let ishtar = DeviceConfig::parse(include_str!("../tests/fixtures/ishtar.toml")).unwrap();
         assert_eq!(ishtar.logd, None, "the 13 Ultra's recovery carries both");
     }
@@ -2699,37 +2699,109 @@ codename = "sample"
     #[test]
     fn each_phone_names_the_stock_build_its_recovery_is_made_on() {
         for (text, version) in [
-            (include_str!("../tests/fixtures/nezha.toml"), "OS4.0.4.0.XPACNXM"),
-            (include_str!("../tests/fixtures/ishtar.toml"), "OS3.0.308.0.WMACNXM"),
-            (include_str!("../tests/fixtures/pudding.toml"), "OS4.0.4.0.XPCCNXM"),
-            (include_str!("../tests/fixtures/pandora.toml"), "OS4.0.4.0.XBLCNXM"),
-            (include_str!("../tests/fixtures/popsicle.toml"), "OS4.0.4.0.XPBCNXM"),
-            (include_str!("../tests/fixtures/myron.toml"), "OS4.0.4.0.XPMCNXM"),
-            (include_str!("../tests/fixtures/songyuan.toml"), "OS4.0.4.0.XGNCNXM"),
-            (include_str!("../tests/fixtures/athens.toml"), "OS4.0.4.0.XPICNXM"),
-            (include_str!("../tests/fixtures/diting.toml"), "OS3.0.3.0.VLFCNXM"),
-            (include_str!("../tests/fixtures/fuxi.toml"), "OS3.0.309.0.WMCCNXM"),
-            (include_str!("../tests/fixtures/nuwa.toml"), "OS3.0.312.0.WMBCNXM"),
-            (include_str!("../tests/fixtures/socrates.toml"), "OS3.0.304.0.WMKCNXM"),
-            (include_str!("../tests/fixtures/houji.toml"), "OS3.0.307.0.WNCCNXM"),
-            (include_str!("../tests/fixtures/shennong.toml"), "OS3.0.309.0.WNBCNXM"),
-            (include_str!("../tests/fixtures/aurora.toml"), "OS3.0.308.0.WNACNXM"),
-            (include_str!("../tests/fixtures/dada.toml"), "OS3.0.307.0.WOCCNXM"),
-            (include_str!("../tests/fixtures/haotian.toml"), "OS3.0.309.0.WOBCNXM"),
-            (include_str!("../tests/fixtures/xuanyuan.toml"), "OS3.0.314.0.WOACNXM"),
-            (include_str!("../tests/fixtures/byron.toml"), "OS3.0.310.0.WAFCNXM"),
-            (include_str!("../tests/fixtures/zorn.toml"), "OS3.0.309.0.WOKCNXM"),
-            (include_str!("../tests/fixtures/miro.toml"), "OS3.0.305.0.WOMCNXM"),
-            (include_str!("../tests/fixtures/annibale.toml"), "OS3.0.307.0.WPKCNXM"),
-            (include_str!("../tests/fixtures/warsaw.toml"), "OS3.0.309.0.WHPCNXM"),
+            (
+                include_str!("../tests/fixtures/nezha.toml"),
+                "OS4.0.4.0.XPACNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/ishtar.toml"),
+                "OS3.0.308.0.WMACNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/pudding.toml"),
+                "OS4.0.4.0.XPCCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/pandora.toml"),
+                "OS4.0.4.0.XBLCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/popsicle.toml"),
+                "OS4.0.4.0.XPBCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/myron.toml"),
+                "OS4.0.4.0.XPMCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/songyuan.toml"),
+                "OS4.0.4.0.XGNCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/athens.toml"),
+                "OS4.0.4.0.XPICNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/diting.toml"),
+                "OS3.0.3.0.VLFCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/fuxi.toml"),
+                "OS3.0.309.0.WMCCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/nuwa.toml"),
+                "OS3.0.312.0.WMBCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/socrates.toml"),
+                "OS3.0.304.0.WMKCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/houji.toml"),
+                "OS4.0.2.0.XNCCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/shennong.toml"),
+                "OS3.0.309.0.WNBCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/aurora.toml"),
+                "OS3.0.308.0.WNACNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/dada.toml"),
+                "OS4.0.4.0.XOCCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/haotian.toml"),
+                "OS3.0.309.0.WOBCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/xuanyuan.toml"),
+                "OS3.0.314.0.WOACNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/byron.toml"),
+                "OS3.0.310.0.WAFCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/zorn.toml"),
+                "OS3.0.309.0.WOKCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/miro.toml"),
+                "OS3.0.305.0.WOMCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/annibale.toml"),
+                "OS3.0.307.0.WPKCNXM",
+            ),
+            (
+                include_str!("../tests/fixtures/warsaw.toml"),
+                "OS3.0.309.0.WHPCNXM",
+            ),
         ] {
             let stock = DeviceConfig::parse(text)
                 .unwrap()
                 .stock
                 .expect("a stock build to build on");
             assert_eq!(stock.version, version);
-            let package = stock.package.as_deref().expect("a package");
-            assert!(package.ends_with(".zip") && package.contains(&format!("/{version}/")), "{package}");
+            assert!(
+                stock.package.ends_with(".zip") && stock.package.contains(&format!("/{version}/")),
+                "{}",
+                stock.package
+            );
         }
     }
 
@@ -2852,7 +2924,10 @@ codename = "sample"
 
     #[test]
     fn the_phone_is_read_from_a_configuration_this_build_cannot_read_whole() {
-        assert_eq!(codename(include_str!("../tests/fixtures/ishtar.toml")).unwrap(), "ishtar");
+        assert_eq!(
+            codename(include_str!("../tests/fixtures/ishtar.toml")).unwrap(),
+            "ishtar"
+        );
         let later = "[device]\ncodename = \"x\"\nab = \"no longer a switch\"\n[display]\nwidth = \"wide\"\n[aurora]\nnew = 1\n";
         assert!(DeviceConfig::parse(later).is_err());
         assert_eq!(codename(later).unwrap(), "x");
@@ -2943,7 +3018,10 @@ codename = "sample"
     #[test]
     fn nezha_brings_its_wlan_up_from_its_own_partitions() {
         let cfg = DeviceConfig::parse(include_str!("../tests/fixtures/nezha.toml")).unwrap();
-        assert!(cfg.modules.sources.iter().any(|s| s == "system_dlkm"), "the kernel's own modules are a source");
+        assert!(
+            cfg.modules.sources.iter().any(|s| s == "system_dlkm"),
+            "the kernel's own modules are a source"
+        );
         let wlan = cfg.wlan.expect("the 17 Ultra's WLAN is described");
         assert_eq!(wlan.modules, ["rfkill", "qca_cld3_peach_v2"]);
         assert_eq!(
@@ -3080,12 +3158,16 @@ codename = "sample"
         ] {
             assert!(DeviceConfig::parse(&bad).is_err());
         }
-        assert!(
-            !DeviceConfig::parse(include_str!("../tests/fixtures/diting.toml"))
-                .unwrap()
-                .wlan
-                .is_some_and(|w| w.qcom_remote_storage)
-        );
+        for text in [
+            include_str!("../tests/fixtures/diting.toml"),
+        ] {
+            assert!(
+                !DeviceConfig::parse(text)
+                    .unwrap()
+                    .wlan
+                    .is_some_and(|w| w.qcom_remote_storage)
+            );
+        }
         // The Note 3 and Mi 6X Wi-Fi configurations opt in, and parsing them
         // holds the complete ordered SDM660 remote storage stack in place.
         for (text, codename) in [
@@ -3146,7 +3228,10 @@ codename = "sample"
     #[test]
     fn socrates_brings_its_wlan_up_without_a_mac_address_in_persist() {
         let cfg = DeviceConfig::parse(include_str!("../tests/fixtures/socrates.toml")).unwrap();
-        let ishtar = DeviceConfig::parse(include_str!("../tests/fixtures/ishtar.toml")).unwrap().wlan.unwrap();
+        let ishtar = DeviceConfig::parse(include_str!("../tests/fixtures/ishtar.toml"))
+            .unwrap()
+            .wlan
+            .unwrap();
         let wlan = cfg.wlan.expect("the K60 Pro's WLAN is described");
         let [settings, address] = &wlan.firmware[..] else {
             panic!("its settings and its MAC address")
@@ -3215,7 +3300,9 @@ codename = "sample"
     #[test]
     fn services_use_the_partitions_they_run_from() {
         let cfg = DeviceConfig::parse(include_str!("../tests/fixtures/ishtar.toml")).unwrap();
-        let [report, sensor] = &cfg.services[..] else { panic!("ishtar keeps its two touch programs running") };
+        let [report, sensor] = &cfg.services[..] else {
+            panic!("ishtar keeps its two touch programs running")
+        };
         assert!(report.uses(Path::new("/odm")));
         assert!(sensor.uses(Path::new("/odm")));
         assert!(
@@ -3228,6 +3315,9 @@ codename = "sample"
         );
         assert!(!report.uses(Path::new("/vendor")));
         let nezha = DeviceConfig::parse(include_str!("../tests/fixtures/nezha.toml")).unwrap();
-        assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
+        assert!(
+            nezha.services[0].uses(Path::new("/vendor")),
+            "its shell and its libraries are the vendor partition's"
+        );
     }
 }

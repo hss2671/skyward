@@ -69,7 +69,6 @@ fn main() -> anyhow::Result<()> {
     println!("fixture import status: {result}");
     ensure!(result == 0, "fixture import rejected");
     let blob = answer.bytes()?;
-    drop(answer);
     ensure!(
         skyward.gcm_decrypt(blob, &binding, &nonce, &ciphertext)? == plaintext,
         "fixture plaintext mismatch"

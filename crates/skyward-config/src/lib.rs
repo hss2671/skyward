@@ -1504,6 +1504,117 @@ path = "/vendor/bin/b-hal"
 "#;
 
     #[test]
+    fn selects_one_service_profile_from_the_installed_rom() {
+        let cfg = DeviceConfig::parse(SERVICE_PROFILES).unwrap();
+        let properties = |revision: &str, port: &str| {
+            HashMap::from([
+                (
+                    "ro.build.fingerprint".into(),
+                    "brand/test/test:16/BUILD/A:user/release-keys".into(),
+                ),
+                ("ro.build.version.incremental".into(), revision.into()),
+                ("ro.test.port".into(), port.into()),
+            ])
+        };
+        // Both ROMs reuse the same fingerprint; the installed build distinguishes them.
+        let a = cfg
+            .service_profile(&properties("rom-build-1", "port_a"), |p| {
+                p == Path::new("/vendor/etc/init/a.rc") || p == Path::new("/vendor/bin/a-hal")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.name, "rom_a");
+        assert_eq!(
+            a.services
+                .iter()
+                .map(|s| s.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/vendor/bin/a-hal"]
+        );
+
+        let b = cfg
+            .service_profile(&properties("rom-build-2", "port_a"), |p| {
+                p == Path::new("/vendor/etc/init/b.rc")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.name, "rom_b");
+        assert_eq!(
+            b.services
+                .iter()
+                .map(|s| s.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/vendor/bin/b-hal"]
+        );
+        assert!(
+            cfg.service_profile(&properties("rom-build-3", "port_a"), |_| panic!(
+                "unknown build checked vendor"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            cfg.service_profile(&properties("rom-build-1", "other_port"), |_| panic!(
+                "wrong port checked vendor"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            cfg.service_profile(&HashMap::new(), |_| panic!(
+                "missing fingerprint checked vendor"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(cfg.services[0].path, "/vendor/bin/default-hal");
+        let missing = cfg
+            .service_profile(&properties("rom-build-1", "port_a"), |p| {
+                p == Path::new("/vendor/etc/init/a.rc")
+            })
+            .unwrap_err();
+        assert!(missing.to_string().contains("/vendor/bin/a-hal"));
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_invalid_service_profiles() {
+        for (old, new, expected) in [
+            (
+                "rom-build-2",
+                "rom-build-1",
+                "duplicate build fingerprint and incremental version",
+            ),
+            (
+                "ro.test.port",
+                "persist.test.port",
+                "installed read-only property",
+            ),
+            (
+                "name = \"rom_b\"",
+                "name = \"rom_a\"",
+                "duplicate service profile name",
+            ),
+            (
+                "/vendor/etc/init/b.rc",
+                "/vendor/../system/etc/b.rc",
+                "not a file path under /vendor",
+            ),
+            ("ab = false", "ab = true", "only for non-A/B"),
+            (
+                "path = \"/vendor/bin/b-hal\"",
+                "path = \"/vendor/bin/b-hal\"\nuser = \"system\"",
+                "given its group too",
+            ),
+        ] {
+            let error = DeviceConfig::parse(&SERVICE_PROFILES.replace(old, new)).unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "expected {expected}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
     fn avb_capabilities_are_optional_and_can_be_restricted_per_device() {
         let base = include_str!("../tests/fixtures/polaris.toml");
         let old = DeviceConfig::parse(base).unwrap();
@@ -2969,16 +3080,12 @@ codename = "sample"
         ] {
             assert!(DeviceConfig::parse(&bad).is_err());
         }
-        for text in [
-            include_str!("../tests/fixtures/diting.toml"),
-        ] {
-            assert!(
-                !DeviceConfig::parse(text)
-                    .unwrap()
-                    .wlan
-                    .is_some_and(|w| w.qcom_remote_storage)
-            );
-        }
+        assert!(
+            !DeviceConfig::parse(include_str!("../tests/fixtures/diting.toml"))
+                .unwrap()
+                .wlan
+                .is_some_and(|w| w.qcom_remote_storage)
+        );
         // The Note 3 and Mi 6X Wi-Fi configurations opt in, and parsing them
         // holds the complete ordered SDM660 remote storage stack in place.
         for (text, codename) in [

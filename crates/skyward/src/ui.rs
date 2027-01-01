@@ -4371,10 +4371,11 @@ impl Pages<'_> {
                 };
                 let device = self.info.report(&skyward_info::reported_props());
                 let outcome = export_logs(&logs, &device, &into, self.app.state.zone());
-                if usb && !self.app.state.usb_writable {
-                    if let Err(e) = mount::remount_writable(Path::new(USB_DRIVE), false) {
-                        skyward_sys::kmsg(&format!("USB drive did not go read-only again: {e:#}"))?;
-                    }
+                if usb
+                    && !self.app.state.usb_writable
+                    && let Err(e) = mount::remount_writable(Path::new(USB_DRIVE), false)
+                {
+                    skyward_sys::kmsg(&format!("USB drive did not go read-only again: {e:#}"))?;
                 }
                 match outcome {
                     Ok(folder) => self.app.report(
@@ -5107,6 +5108,7 @@ impl Pages<'_> {
     }
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
